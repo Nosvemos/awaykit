@@ -389,7 +389,7 @@ Python 3.10–3.12 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
 ## License
 
-[MIT](LICENSE) © 2026 Samet Ozturk
+[MIT](LICENSE) © 2026 Nosvemos
 
 ## Disclaimer
 
