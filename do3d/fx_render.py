@@ -1,10 +1,10 @@
 """Render an Away3D '.awp' particle effect to a sprite-frame sequence.
 
 Usage:
-    python -m src.fx_render explosion0
-    python -m src.fx_render explosion0 --frames 24 --resolution 256
-    python -m src.fx_render explosion0 --queue
-    python -m src.fx_render --all
+    python -m do3d.fx_render explosion0
+    python -m do3d.fx_render explosion0 --frames 24 --resolution 256
+    python -m do3d.fx_render explosion0 --queue
+    python -m do3d.fx_render --all
 
 Outputs are isolated under out/fx/effects/<name>/sprites/.
 """
@@ -21,9 +21,9 @@ import zlib
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import config
-from src.fx import awp as awp_mod
-from src.fx import render as fx_render
+from do3d import config
+from do3d.fx import awp as awp_mod
+from do3d.fx import render as fx_render
 
 
 def _archive_name(name: str) -> str:
@@ -180,7 +180,7 @@ def render(name: str, frames: int, resolution: int, margin: float,
 
 
 def main():
-    from src.cli import main as cli_main
+    from do3d.cli import main as cli_main
     cli_main(["fx", *sys.argv[1:]])
 
 

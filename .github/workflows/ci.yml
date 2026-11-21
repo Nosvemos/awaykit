@@ -73,10 +73,10 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
       - name: Byte-compile Blender scripts (bpy is not importable outside Blender)
-        run: python -m compileall -q src/blender
+        run: python -m compileall -q do3d/blender
 
       - name: CLI smoke test
-        run: python -m src --help
+        run: python -m do3d --help
 
       - name: Run tests
         run: python -m pytest

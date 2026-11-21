@@ -4,7 +4,49 @@ from __future__ import annotations
 import os
 from copy import deepcopy
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+#: Directory of the installed ``do3d`` package. Code that ships with the tool
+#: (the Blender scripts, the web UI page) is always resolved from here.
+PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+#: Name of the environment variable that selects the asset/work root.
+ROOT_ENV_VAR = "DO3D_ROOT"
+_PROJECT_NAME = "darkorbit-3d-model-tool"
+
+
+def _is_source_checkout(package_dir: str) -> bool:
+    """True when ``package_dir`` sits directly inside this project's checkout.
+
+    That is the case for a plain clone and for an editable install. A regular
+    (non-editable) install copies the package into site-packages, whose parent
+    directory has no ``pyproject.toml`` for this project.
+    """
+    pyproject = os.path.join(os.path.dirname(package_dir), "pyproject.toml")
+    try:
+        with open(pyproject, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    return f'name = "{_PROJECT_NAME}"' in text
+
+
+def resolve_root(environ=None, package_dir: str = PACKAGE_DIR, cwd=None) -> str:
+    """Resolve the asset/work root holding meshes/, textures/, fx/ and out/.
+
+    1. ``$DO3D_ROOT`` when set to a non-empty value (``~`` is expanded);
+    2. otherwise the checkout root when running from a source checkout
+       (plain clone or ``pip install -e .``);
+    3. otherwise the current working directory (regular ``pip install .``).
+    """
+    environ = os.environ if environ is None else environ
+    override = (environ.get(ROOT_ENV_VAR) or "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    if _is_source_checkout(package_dir):
+        return os.path.dirname(package_dir)
+    return os.path.abspath(cwd if cwd is not None else os.getcwd())
+
+
+ROOT = resolve_root()
 MESHES_DIR = os.path.join(ROOT, "meshes")
 TEXTURES_DIR = os.path.join(ROOT, "textures")
 FX_DIR = os.path.join(ROOT, "fx")
@@ -84,8 +126,9 @@ BLENDER_EXE = os.environ.get(
     r"C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe",
 )
 
-BUILD_SCENE_SCRIPT = os.path.join(ROOT, "src", "blender", "build_scene.py")
-RENDER_SCRIPT = os.path.join(ROOT, "src", "blender", "render_sprites.py")
+BUILD_SCENE_SCRIPT = os.path.join(PACKAGE_DIR, "blender", "build_scene.py")
+RENDER_SCRIPT = os.path.join(PACKAGE_DIR, "blender", "render_sprites.py")
+WEB_DIR = os.path.join(PACKAGE_DIR, "web")
 MODEL_BUILD_VERSION = 10  # appearance data and scene-bounds-aware mesh effects
 
 # PET appearance presets reconstructed from reference/client ships.xml. These
@@ -408,7 +451,7 @@ RENDER_PROFILES = {
     },
 }
 
-# Default render settings. Override per-run via src.render CLI flags; the whole
+# Default render settings. Override per-run via do3d.render CLI flags; the whole
 # dict is passed to Blender as JSON so every knob is configurable in one place.
 RENDER_DEFAULTS = {
     "profile": "darkorbit",

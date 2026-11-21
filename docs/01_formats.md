@@ -2,7 +2,7 @@
 
 > This file was derived from hexdump + decompress experiments performed on the actual files,
 > before the parsers were written. The implemented behaviour is authoritative:
-> `src/awd/parser.py` (AWD2) and `src/atf/decoder.py` (ATF, whose module docstring documents
+> `do3d/awd/parser.py` (AWD2) and `do3d/atf/decoder.py` (ATF, whose module docstring documents
 > the format 2 DXT1 + LZMA + JPEG-XR layout). See also `03_roadmap.md`, Phases 1–2.
 
 ## AWD (`meshes/*.awd`)
@@ -83,7 +83,7 @@ format/width/height/mip fields at 0x06, and data blocks prefixed with a **UI24**
 BE length instead of UI32.
 
 ### Known facts
-- Formats decoded by `src/atf/decoder.py` (mip 0 only):
+- Formats decoded by `do3d/atf/decoder.py` (mip 0 only):
   - 0 / 1 — raw RGB / RGBA, one JPEG-XR image per block;
   - 2 — compressed DXT1: block 0 = raw LZMA colour indices, block 1 = JPEG-XR
     colour endpoints (this is what the DarkOrbit textures use);

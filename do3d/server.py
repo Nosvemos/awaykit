@@ -1,10 +1,10 @@
 """Tiny local web UI for the toolkit — Python stdlib only (no web framework).
 
-Serves a single static page (web/index.html) plus a small JSON API that drives
+Serves a single static page (do3d/web/index.html) plus a small JSON API that drives
 the existing pipeline / render / fx functions and exposes the output files so the
 browser can preview sprite turntables and download the glb.
 
-    python -m src ui            # then open http://127.0.0.1:8765
+    python -m do3d ui            # then open http://127.0.0.1:8765
 """
 from __future__ import annotations
 
@@ -29,16 +29,16 @@ from concurrent.futures import CancelledError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit
 
-from src import config, fx_render, pipeline
-from src import render as render_mod
-from src.awd import parse_file
+from do3d import config, fx_render, pipeline
+from do3d import render as render_mod
+from do3d.awd import parse_file
 
 if os.name == "nt":
     import msvcrt
 else:
     import fcntl
 
-WEB_DIR = os.path.join(config.ROOT, "web")
+WEB_DIR = config.WEB_DIR  # ships inside the package (do3d/web/index.html)
 _NUM = re.compile(r"(\d+)")
 _PROFILE_OVERRIDE_KEYS = {
     key for profile in config.RENDER_PROFILES.values() for key in profile

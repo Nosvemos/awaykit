@@ -1,11 +1,11 @@
-"""Edge-case tests for the .awp parser and value samplers (src/fx/awp.py)."""
+"""Edge-case tests for the .awp parser and value samplers (do3d/fx/awp.py)."""
 import json
 import math
 import random
 
 import pytest
 
-from src.fx import awp
+from do3d.fx import awp
 
 
 def test_load_tolerates_utf8_bom(tmp_path):

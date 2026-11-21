@@ -1,5 +1,5 @@
 """Tests for the AWD intermediate model dataclasses."""
-from src.awd.model import Geometry, Material, MeshInstance, Scene, SubMesh
+from do3d.awd.model import Geometry, Material, MeshInstance, Scene, SubMesh
 
 
 def test_submesh_counts():

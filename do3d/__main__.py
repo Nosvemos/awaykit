@@ -1,4 +1,4 @@
-from src.cli import main
+from do3d.cli import main
 
 if __name__ == "__main__":
     main()

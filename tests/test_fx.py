@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from src.fx import awp
-from src.fx import render as fxr
+from do3d.fx import awp
+from do3d.fx import render as fxr
 
 IDENTITY_INST = ((0.0, 0.0, 0.0), (1.0, 1.0), 0.0, 1.0, 0.0)
 

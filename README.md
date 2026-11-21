@@ -49,14 +49,20 @@ git clone https://github.com/Nosvemos/darkorbit-3d-model-tool.git
 cd darkorbit-3d-model-tool
 python -m venv .venv && .venv\Scripts\activate   # optional; `source .venv/bin/activate` on Linux/macOS
 pip install -r requirements.txt     # runtime dependencies
-pip install -e .                    # optional: install the `do3d` command
+pip install .                       # optional: install the `do3d` command (`-e .` also works)
 ```
 
-Install in editable mode (`-e`): the tool resolves `meshes/`, `textures/`, `fx/`,
-`out/` and `web/` relative to the checkout, so a regular (non-editable) install
-cannot find them.
+The web UI page and the Blender scripts ship inside the `do3d` package. Game
+assets and output live in a separate *asset root* that holds `meshes/`,
+`textures/`, `fx/` and `out/`, chosen in this order:
 
-Place the game assets in the repository root, next to `src/`:
+1. `DO3D_ROOT`, when set;
+2. the repository root, when running from a source checkout (a clone, or an
+   editable install) — no setup needed;
+3. otherwise (regular `pip install .`), the current working directory.
+
+Place the game assets in the asset root (for a checkout: the repository root,
+next to `do3d/`):
 
 ```
 meshes/     *.awd ship/NPC/object meshes
@@ -68,7 +74,8 @@ fx/         fx_*.awd meshes, their .atf textures, and <effect>.zip particle arch
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `BLENDER` | `C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe` | Path to the Blender executable ([`src/config.py`](src/config.py)). |
+| `BLENDER` | `C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe` | Path to the Blender executable ([`do3d/config.py`](do3d/config.py)). |
+| `DO3D_ROOT` | repository root in a source checkout, else the current directory | Asset root containing `meshes/`, `textures/`, `fx/` and `out/` (see Installation). |
 | `DO3D_QUEUE_URL` | `http://127.0.0.1:8766` | Standalone CLI queue service used by `--queue` and `do3d queue`. |
 | `DARKORBIT_REFERENCE_CLIENT` | unset (then `../NosGalaxy_2012/client` is tried) | Optional DarkOrbit client folder whose sprite atlases are used for reference-size fitting with `--design … --mode ship` (see [the reference guide](docs/06_darkorbit_profile_reference.md)). |
 
@@ -88,8 +95,8 @@ do3d render goliath --queue --frames 32   # add to the standalone CLI queue
 do3d queue list                      # inspect CLI jobs (queue serve must run)
 ```
 
-Every command is also available as `python -m src <command>`, and the individual
-modules (`python -m src.pipeline` / `src.render` / `src.fx_render`) accept the
+Every command is also available as `python -m do3d <command>`, and the individual
+modules (`python -m do3d.pipeline` / `do3d.render` / `do3d.fx_render`) accept the
 same options as their subcommand.
 
 ## Commands
@@ -224,7 +231,7 @@ Bundled HDRIs: `studio` · `city` · `courtyard` · `forest` · `interior` · `n
 with the configured world HDRI. Camera, light, color, and HDRI controls remain
 available without a studio profile.
 All defaults live in `RENDER_DEFAULTS`
-([`src/config.py`](src/config.py)).
+([`do3d/config.py`](do3d/config.py)).
 
 ### `fx`
 
@@ -282,9 +289,13 @@ A custom yellow `pet-legend` is available. No ordinary PET Legend recipe exists 
 entries belong to other meshes and are deliberately not substituted.
 
 `convert` and `render` also write a packed **`.blend`** with the camera and source
-material nodes. The `.blend` contains the selected particle-time snapshot;
-rendering a sequence samples the effects per frame. Portable GLB/glTF/OBJ retain
-the base model/material, and do not carry the custom shader or particle system.
+material nodes: the scene exactly as set up for the first frame, including the
+selected particle-time snapshot; rendering a sequence samples the effects per
+frame. The file is rewritten only when its inputs change (model, scene/appearance
+or render settings that shape the scene; crop and coordinate options do not
+count); `work/<name>_blend.json` records what the current file was built from.
+Portable GLB/glTF/OBJ retain the base model/material, and do not carry the
+custom shader or particle system.
 
 The default DarkOrbit profile uses map **1-1** light values, a 1740-unit camera
 distance and a cropped sprite projection. `--camera-framing native` retains the
@@ -374,7 +385,7 @@ an animation-clip selector picks which clip to play. Every action maps to the
 same functions as the CLI.
 
 The queue panel shows the active job, waiting jobs, and recent results. The
-unified CLI (`do3d` or `python -m src`) has the same queue controls, but runs an
+unified CLI (`do3d` or `python -m do3d`) has the same queue controls, but runs an
 independent queue service (`do3d queue serve`) so web and CLI jobs stay separate.
 Jobs run
 one at a time per queue; you can keep browsing and enqueue more work while one is running,
@@ -440,7 +451,7 @@ through JSON, so neither depends on the other's libraries.
 ## Project layout
 
 ```
-src/
+do3d/
   cli.py          unified CLI entry point
   pipeline.py     AWD/ATF -> glb conversion orchestrator
   render.py       mesh turntable render orchestrator
@@ -451,7 +462,7 @@ src/
   awd/            AWD2 mesh parser + scene model
   blender/        headless scene builder + sprite renderer (run inside Blender)
   fx/             .awp particle parser + 2D billboard renderer
-web/              single-page web UI
+  web/            single-page web UI (package data)
 tools/            standalone inspection / preview helpers
 docs/             format research, architecture, roadmap
 tests/            unit tests (synthetic assets, no Blender)
@@ -478,8 +489,8 @@ Ruff lint gate ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). See
 | Symptom | Fix |
 |---------|-----|
 | `executable not found: ...blender.exe (set the BLENDER environment variable)` | Set `BLENDER` to the full path of `blender.exe` (or `blender` on Linux/macOS). |
-| `error: not found: .../meshes/<name>.awd` | Asset folders must sit in the repository root; check the name with `do3d list meshes`. |
-| `do3d` command not found | Run `pip install -e .` in the active environment, or use `python -m src`. |
+| `error: not found: .../meshes/<name>.awd` | Asset folders must sit in the asset root (repository root for a checkout, else the current directory or `DO3D_ROOT`); check the name with `do3d list meshes`. |
+| `do3d` command not found | Run `pip install .` in the active environment, or use `python -m do3d` from the checkout. |
 | `--queue` reports a connection error | Start `do3d queue serve` in another terminal, or point `DO3D_QUEUE_URL` / `--queue-server` at a running queue. |
 | `do3d ui` fails because the port is in use | Pick another port with `do3d ui --port 8770`. |
 | `fx` reports missing textures (white fallback) | The effect references an `.atf`/`.png` that is not in `fx/` or `textures/`. |

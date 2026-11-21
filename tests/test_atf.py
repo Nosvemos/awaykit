@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from src.atf.decoder import (ATFError, _decode_alpha, _decode_dxt1, _decode_dxt5_raw,
+from do3d.atf.decoder import (ATFError, _decode_alpha, _decode_dxt1, _decode_dxt5_raw,
                              _lzma_raw, _parse_header, decode)
 from tests import synth
 
@@ -212,7 +212,7 @@ def test_decode_format2_missing_blocks():
 def test_atf_to_png_roundtrip(tmp_path):
     from PIL import Image
 
-    from src.atf import atf_to_png
+    from do3d.atf import atf_to_png
     blk = synth.dxt1_block(RED565, BLACK565, [0] * 16)
     src = tmp_path / "t.atf"
     src.write_bytes(synth.atf_raw_file(3, 4, 4, blk))

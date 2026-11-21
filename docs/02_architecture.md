@@ -4,7 +4,7 @@
 Hybrid pipeline: pure-Python preprocessing (parse + decode) + Blender headless (scene + export).
 
 ```
-src/
+do3d/
   atf/
     decoder.py        # ATF → RGBA → PNG, including the BC1/BC3 (DXT1/5) decode
   awd/
@@ -26,9 +26,9 @@ src/
     awp.py            # AWP JSON parser and value samplers
     render.py         # particle simulation and 2D billboard compositor
     scene.py          # samples AWP layers for the in-Blender particle scene
-web/
-  index.html          # local UI for meshes, FX meshes, and particle effects
-out/
+  web/
+    index.html        # local UI for meshes, FX meshes, and particle effects (package data)
+out/                  # under the asset root ($DO3D_ROOT, checkout root, or cwd)
   <export-name>/  # defaults to the source mesh name
     model/   <export-name>.glb, <export-name>.blend (+textures/, gltf/, obj/)
     sprites/ <export-name>_1.png ... + <export-name>_Coords.json   # engine_/laserpoint_ coordinates

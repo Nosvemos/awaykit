@@ -2,7 +2,7 @@
 import os
 import zipfile
 
-from src import config, fx_render
+from do3d import config, fx_render
 
 
 def test_ensure_awp_uses_zip_when_named_directly(tmp_path, monkeypatch):

@@ -1,10 +1,10 @@
 """Blender headless scene builder (Blender 5.x).
 
 Run via:
-    blender --background --python src/blender/build_scene.py -- \
+    blender --background --python do3d/blender/build_scene.py -- \
         <scene.json> <out.glb> [--gltf] [--obj] [--preview]
 
-Reads a scene JSON emitted by src/pipeline.py (geometry in local space + a
+Reads a scene JSON emitted by do3d/pipeline.py (geometry in local space + a
 4x4 world matrix per object + texture paths), builds meshes and PBR materials,
 converts engine_/laserpoint_/light_position nodes into PLAIN_AXES Empties
 parented to the main body, then exports glb (and optionally gltf/obj).

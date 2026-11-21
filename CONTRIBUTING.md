@@ -41,7 +41,7 @@ feature change.
 
 ## Blender scripts
 
-Files in `src/blender/` run inside Blender's bundled Python. They may import only
+Files in `do3d/blender/` run inside Blender's bundled Python. They may import only
 `bpy`, `mathutils`, the standard library and sibling modules in that folder, and
 they receive their inputs as JSON written by the system-side Python. CI
 byte-compiles them but cannot execute them; test rendering changes locally with a
@@ -50,4 +50,4 @@ real Blender install.
 ## Documentation
 
 Update `README.md` when a CLI flag, default or output path changes; defaults live
-in `RENDER_DEFAULTS` and `RENDER_PROFILES` in `src/config.py`.
+in `RENDER_DEFAULTS` and `RENDER_PROFILES` in `do3d/config.py`.

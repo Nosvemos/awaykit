@@ -1,10 +1,10 @@
-"""Tests for the stable-crop / coordinate-adjustment logic in src.render.
+"""Tests for the stable-crop / coordinate-adjustment logic in do3d.render.
 
-Imports src.render (which pulls in pipeline + PIL but NOT bpy), so it runs in CI.
+Imports do3d.render (which pulls in pipeline + PIL but NOT bpy), so it runs in CI.
 """
 from PIL import Image
 
-from src.render import stable_crop
+from do3d.render import stable_crop
 
 
 def _frame(path, size=32, box=(8, 8, 20, 16)):
@@ -59,7 +59,7 @@ def test_stable_crop_with_align_box(tmp_path):
 
 def test_render_args_overrides():
     import argparse
-    from src.render import overrides_from_args, add_render_args
+    from do3d.render import overrides_from_args, add_render_args
     parser = argparse.ArgumentParser()
     add_render_args(parser)
     args = parser.parse_args([
@@ -94,8 +94,8 @@ def test_render_args_overrides():
 def test_render_preset_application(tmp_path, monkeypatch):
     import json
     import os
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     # Mock pipeline.convert and run_cmd to prevent actual Blender executions
     monkeypatch.setattr(render_mod, "convert", lambda *args, **kwargs: "/mocked.glb")
@@ -131,8 +131,8 @@ def test_render_preset_application(tmp_path, monkeypatch):
 def test_render_uses_custom_output_name(tmp_path, monkeypatch):
     import json
     import os
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     monkeypatch.setattr(render_mod, "convert", lambda *args, **kwargs: "/mocked.glb")
     monkeypatch.setattr(render_mod, "run_cmd", lambda *args, **kwargs: None)
@@ -154,8 +154,8 @@ def test_render_uses_custom_output_name(tmp_path, monkeypatch):
 def test_render_resolves_crop_align(tmp_path, monkeypatch):
     import json
     import os
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     monkeypatch.setattr(render_mod, "convert", lambda *args, **kwargs: "/mocked.glb")
     monkeypatch.setattr(render_mod, "run_cmd", lambda *args, **kwargs: None)
@@ -187,8 +187,8 @@ def test_render_resolves_crop_align(tmp_path, monkeypatch):
 def test_render_scales_crop_align_resolutions(tmp_path, monkeypatch):
     import json
     import os
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     monkeypatch.setattr(render_mod, "convert", lambda *args, **kwargs: "/mocked.glb")
     monkeypatch.setattr(render_mod, "run_cmd", lambda *args, **kwargs: None)
@@ -252,8 +252,8 @@ def test_stable_crop_keeps_point_pixel_inside_crop(tmp_path):
 def test_render_no_crop_honours_bottom_left_origin(tmp_path, monkeypatch):
     import json
     import os
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     _mock_blender_free(monkeypatch, render_mod)
     monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
@@ -271,8 +271,8 @@ def test_render_no_crop_honours_bottom_left_origin(tmp_path, monkeypatch):
 
 def test_render_rejects_bad_settings_before_building(tmp_path, monkeypatch):
     import pytest
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     calls = []
     _mock_blender_free(monkeypatch, render_mod, calls)
@@ -293,8 +293,8 @@ def test_render_rejects_bad_settings_before_building(tmp_path, monkeypatch):
 def test_render_accepts_integral_float_settings(tmp_path, monkeypatch):
     import json
     import os
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     _mock_blender_free(monkeypatch, render_mod)
     monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
@@ -309,8 +309,8 @@ def test_render_accepts_integral_float_settings(tmp_path, monkeypatch):
 
 def test_render_missing_crop_align_reference_fails_early(tmp_path, monkeypatch):
     import pytest
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     calls = []
     _mock_blender_free(monkeypatch, render_mod, calls)
@@ -323,8 +323,8 @@ def test_render_missing_crop_align_reference_fails_early(tmp_path, monkeypatch):
 def test_render_self_crop_align_scales_from_previous_run(tmp_path, monkeypatch):
     import json
     import os
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     _mock_blender_free(monkeypatch, render_mod)
     monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
@@ -351,8 +351,8 @@ def test_render_self_crop_align_scales_from_previous_run(tmp_path, monkeypatch):
 
 def test_render_clears_old_frames_in_bracketed_path(tmp_path, monkeypatch):
     import os
-    from src import render as render_mod
-    from src import config
+    from do3d import render as render_mod
+    from do3d import config
 
     _mock_blender_free(monkeypatch, render_mod)
     out = tmp_path / "out[1]"
@@ -364,3 +364,33 @@ def test_render_clears_old_frames_in_bracketed_path(tmp_path, monkeypatch):
 
     render_mod.render("dummy", {})
     assert not os.path.exists(stale)
+
+
+def test_render_saves_blend_only_when_scene_inputs_change(tmp_path, monkeypatch):
+    import json
+    import os
+    from do3d import render as render_mod
+    from do3d import config
+
+    monkeypatch.setattr(render_mod, "convert", lambda *args, **kwargs: "/mocked.glb")
+    monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
+    sprites = config.sprites_dir("dummy", str(tmp_path))
+    blend = os.path.join(config.model_dir("dummy", str(tmp_path)), "dummy.blend")
+    saved = []
+
+    def fake_blender(cmd, *args, **kwargs):
+        with open(cmd[-1], encoding="utf-8") as f:
+            cfg = json.load(f)
+        saved.append(cfg.get("blend_path"))
+        if cfg.get("blend_path"):
+            os.makedirs(os.path.dirname(cfg["blend_path"]), exist_ok=True)
+            with open(cfg["blend_path"], "wb") as f:
+                f.write(b"blend")
+        _write_raw(sprites, "dummy", {"resolution": 32, "frames": [], "points": {}})
+    monkeypatch.setattr(render_mod, "run_cmd", fake_blender)
+
+    render_mod.render("dummy", {"stable_crop": False})
+    render_mod.render("dummy", {"stable_crop": False})           # unchanged scene
+    render_mod.render("dummy", {"stable_crop": False, "crop_padding": 9})  # post-only
+    render_mod.render("dummy", {"stable_crop": False, "resolution": 128})  # new scene
+    assert saved == [blend, None, None, blend]

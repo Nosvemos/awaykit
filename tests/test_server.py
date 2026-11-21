@@ -8,7 +8,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from src import config, server
+from do3d import config, server
 
 
 def test_natural_sort_orders_frames_numerically():

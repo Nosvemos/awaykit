@@ -1,8 +1,8 @@
 """Tests for the unified CLI argument parser and override mapping."""
 import pytest
 
-from src import render as render_mod
-from src.cli import build_parser
+from do3d import render as render_mod
+from do3d.cli import build_parser
 
 
 def test_subcommand_dispatch():
@@ -60,7 +60,7 @@ def test_render_overrides_only_set_flags():
 
 
 def test_new_log_lines_follows_sliding_server_window():
-    from src.cli import _new_log_lines
+    from do3d.cli import _new_log_lines
     assert _new_log_lines([], ["a", "b"]) == ["a", "b"]
     assert _new_log_lines(["a", "b"], ["a", "b", "c"]) == ["c"]
     # the server trimmed "a" and appended a repeated "b": it must still print
@@ -69,7 +69,7 @@ def test_new_log_lines_follows_sliding_server_window():
 
 
 def test_queue_client_normalizes_and_validates_server_url():
-    from src.queue_client import QueueClient, QueueClientError
+    from do3d.queue_client import QueueClient, QueueClientError
     assert QueueClient("127.0.0.1:8766/").server == "http://127.0.0.1:8766"
     assert QueueClient("localhost:9000").server == "http://localhost:9000"
     assert QueueClient("https://host:1/").server == "https://host:1"
@@ -79,8 +79,8 @@ def test_queue_client_normalizes_and_validates_server_url():
 
 def test_queue_client_rejects_non_object_json(monkeypatch):
     import io
-    from src import queue_client
-    from src.queue_client import QueueClient, QueueClientError
+    from do3d import queue_client
+    from do3d.queue_client import QueueClient, QueueClientError
 
     class FakeResponse(io.BytesIO):
         def __enter__(self):
@@ -96,7 +96,7 @@ def test_queue_client_rejects_non_object_json(monkeypatch):
 
 
 def test_main_reports_process_failure_without_traceback(monkeypatch, capsys):
-    from src import cli, pipeline
+    from do3d import cli, pipeline
 
     def failing(_args):
         raise pipeline.ProcessFailedError(1, ["C:/Blender Foundation/blender.exe", "-b"])
@@ -108,7 +108,7 @@ def test_main_reports_process_failure_without_traceback(monkeypatch, capsys):
 
 
 def test_stems_handles_glob_characters_in_directory(tmp_path):
-    from src.cli import _stems
+    from do3d.cli import _stems
     directory = tmp_path / "assets[2024]"
     directory.mkdir()
     (directory / "ship.awd").write_bytes(b"")

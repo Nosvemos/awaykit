@@ -4,14 +4,15 @@ System-Python side: decode ATF textures to PNG, parse the AWD into a scene,
 emit an intermediate JSON, then invoke Blender headless to build and export.
 
 Usage:
-    python -m src.pipeline cubikon              # one mesh
-    python -m src.pipeline --all                # every mesh in meshes/
-    python -m src.pipeline cubikon --gltf --obj # extra formats
-    python -m src.pipeline cubikon --queue      # enqueue on the web UI worker
+    python -m do3d.pipeline cubikon              # one mesh
+    python -m do3d.pipeline --all                # every mesh in meshes/
+    python -m do3d.pipeline cubikon --gltf --obj # extra formats
+    python -m do3d.pipeline cubikon --queue      # enqueue on the web UI worker
 """
 from __future__ import annotations
 
 from concurrent.futures import CancelledError
+import hashlib
 import json
 import os
 import subprocess
@@ -24,9 +25,9 @@ from PIL import Image
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import config
-from src.atf import atf_to_png
-from src.awd import parse_file
+from do3d import config
+from do3d.atf import atf_to_png
+from do3d.awd import parse_file
 
 
 def write_json_atomic(path: str, data, **dump_kwargs) -> None:
@@ -482,6 +483,67 @@ def run_blender(scene_json: str, out_glb: str, gltf: bool, obj: bool,
             process_callback=process_callback)
 
 
+# --- packed .blend provenance ---------------------------------------------
+# model/<name>.blend is the scene exactly as Blender set it up for frame 1
+# (source shaders, camera, lights, particle snapshot). Only render_sprites.py
+# saves it; convert's scene-only pass and render pass ``blend_path`` to it only
+# when the file on disk was not already produced from the same inputs.
+# Settings applied after Blender (crop, coordinate origin, filename numbering)
+# do not change the saved scene and are left out of the fingerprint.
+_BLEND_IGNORED_KEYS = frozenset({
+    "blend_path", "frame_start", "stable_crop", "crop_padding", "coord_origin",
+    "crop_align", "pixel_match_reference",
+})
+BLEND_STAMP_VERSION = 1
+
+
+def _file_digest(path: str | None) -> str | None:
+    if not path or not os.path.isfile(path):
+        return None
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def blend_fingerprint(cfg: dict, glb: str) -> str:
+    """Hash every input that shapes the saved .blend scene."""
+    inputs = {
+        "version": BLEND_STAMP_VERSION,
+        "cfg": {k: v for k, v in cfg.items() if k not in _BLEND_IGNORED_KEYS},
+        "glb": _file_digest(glb),
+        "source_scene": _file_digest(cfg.get("source_scene")),
+        "particle_scene": _file_digest(cfg.get("particle_scene")),
+    }
+    blob = json.dumps(inputs, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def blend_stamp_path(work: str, export_name: str) -> str:
+    return os.path.join(work, f"{export_name}_blend.json")
+
+
+def blend_is_current(blend_path: str, stamp_path: str, fingerprint: str) -> bool:
+    """True when ``blend_path`` exists and was saved from ``fingerprint``."""
+    if not os.path.isfile(blend_path):
+        return False
+    try:
+        with open(stamp_path, encoding="utf-8") as f:
+            stamp = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(stamp, dict) and stamp.get("fingerprint") == fingerprint
+
+
+def discard_blend_stamp(stamp_path: str) -> None:
+    """Forget the stamp before Blender rewrites the .blend (it may fail midway)."""
+    try:
+        os.remove(stamp_path)
+    except FileNotFoundError:
+        pass
+
+
 def convert(mesh_name: str, gltf: bool = False, obj: bool = False,
             run: bool = True, fx: bool = False, textures: dict | None = None,
             clip: str | None = None, overlay: str | None = None,
@@ -527,26 +589,35 @@ def convert(mesh_name: str, gltf: bool = False, obj: bool = False,
             raise RuntimeError(
                 f"Blender finished without creating the expected GLB: {out_glb}")
         if save_blend:
+            blend_path = os.path.join(model, f'{export_name}.blend')
             cfg = {**config.RENDER_DEFAULTS, **config.RENDER_PROFILES['darkorbit'],
-                   'frames': 1, 'source_scene': scene_json, 'effect_style': effect_style,
-                   'blend_path': os.path.join(model, f'{export_name}.blend')}
+                   'frames': 1, 'source_scene': scene_json, 'effect_style': effect_style}
             def check_cancelled():
                 if cancel_event is not None and cancel_event.is_set():
                     raise CancelledError('job cancelled')
             if appearance is not None:
                 cfg['appearance'] = appearance
             if appearance_preset and cfg.get('design_particles', True):
-                from src.fx.scene import prepare
+                from do3d.fx.scene import prepare
                 recipes = config.design_particles(appearance_preset, appearance,
                                                   mesh_radius=mesh_radius)
                 if recipes:
                     cfg['particle_scene'] = prepare(recipes, work, cfg, check_cancelled)
-            cfg_path = os.path.join(work, f'{export_name}_scene_cfg.json')
-            write_json_atomic(cfg_path, cfg)
-            run_cmd([config.BLENDER_EXE, '--background', '--python-exit-code', '1',
-                     '--python', config.RENDER_SCRIPT, '--', out_glb, work,
-                     cfg_path, '--scene-only'], progress, cancel_event=cancel_event,
-                    process_callback=process_callback)
+            # The scene-only pass exists solely to save the .blend; skip the
+            # whole Blender launch when an identical one is already on disk.
+            fingerprint = blend_fingerprint(cfg, out_glb)
+            blend_stamp = blend_stamp_path(work, export_name)
+            if not blend_is_current(blend_path, blend_stamp, fingerprint):
+                discard_blend_stamp(blend_stamp)
+                cfg['blend_path'] = blend_path
+                cfg_path = os.path.join(work, f'{export_name}_scene_cfg.json')
+                write_json_atomic(cfg_path, cfg)
+                run_cmd([config.BLENDER_EXE, '--background', '--python-exit-code', '1',
+                         '--python', config.RENDER_SCRIPT, '--', out_glb, work,
+                         cfg_path, '--scene-only'], progress, cancel_event=cancel_event,
+                        process_callback=process_callback)
+                if os.path.isfile(blend_path):
+                    write_json_atomic(blend_stamp, {'fingerprint': fingerprint})
         write_json_atomic(build_stamp, {
             "version": config.MODEL_BUILD_VERSION,
             **build_inputs(mesh_name, fx=fx, textures=textures, clip=clip,
@@ -556,7 +627,7 @@ def convert(mesh_name: str, gltf: bool = False, obj: bool = False,
 
 
 def main():
-    from src.cli import main as cli_main
+    from do3d.cli import main as cli_main
     cli_main(["convert", *sys.argv[1:]])
 
 

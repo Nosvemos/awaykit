@@ -4,8 +4,8 @@ import math
 import os
 from copy import deepcopy
 
-from src import config
-from src.fx_render import ensure_awp
+from do3d import config
+from do3d.fx_render import ensure_awp
 from . import awp
 from .render import _build_particles, _layer_transform, _state, TextureCache
 

@@ -1,7 +1,7 @@
 """Headless turntable sprite renderer (Blender 5.x).
 
 Run via:
-    blender --background --python src/blender/render_sprites.py -- \
+    blender --background --python do3d/blender/render_sprites.py -- \
         <model.glb> <out_dir> <config.json>
 
 Imports a glb produced by the pipeline, sets up world-HDRI lighting + a sun +
@@ -16,7 +16,7 @@ explicitly so renders are reproducible from the command line.
 
 Blender renders full-resolution frames and writes raw per-frame point pixel
 coordinates; the stable crop + coordinate adjustment happens afterwards in
-src/render.py (system Python + Pillow), so this script needs only bpy + stdlib.
+do3d/render.py (system Python + Pillow), so this script needs only bpy + stdlib.
 """
 import json
 import math
@@ -428,6 +428,9 @@ def main():
         bpy.context.view_layer.update()
         if particles:
             particles.update(f)
+        # The one place the packed .blend is written: the frame-1 scene with
+        # camera, lights and particle snapshot. The orchestrators pass
+        # blend_path only when no .blend from identical inputs exists.
         if f == 0 and cfg.get("blend_path"):
             bpy.context.preferences.filepaths.save_version = 0
             bpy.ops.file.pack_all()
@@ -442,7 +445,7 @@ def main():
         for p in points:
             coords[p.name].append(cam_coord(sc, cam, p.matrix_world.translation, res))
 
-    # Raw, full-resolution data; src/render.py does the stable crop + origin flip.
+    # Raw, full-resolution data; do3d/render.py does the stable crop + origin flip.
     raw = {"name": name, "resolution": res, "frames": frame_paths, "points": coords}
     with open(os.path.join(out_dir, f"{name}_render_raw.json"), "w",
               encoding="utf-8") as f:

@@ -1,5 +1,5 @@
 # --- Asset data (game-owned / large binaries, not for distribution) ---
-# anchored to repo root so they don't also match src/fx/, etc.
+# anchored to repo root so they don't also match do3d/fx/, etc.
 /meshes/
 /textures/
 /models/

@@ -75,7 +75,7 @@ Default profile is specifically **map 1-1**, from `spacemap/graphics/maps-config
 Other maps can have different values. The former cool ambient AED3FF, diffuse
 0.4, specular 0.4 and extra glossy-lobe calibration factor were removed.
 
-`src/blender/away_material.py` constructs explicit arithmetic shader nodes.
+`do3d/blender/away_material.py` constructs explicit arithmetic shader nodes.
 Blender emission is used only to output the calculated result; EEVEE's PBR BRDF
 and world irradiation do not light these materials a second time.
 
@@ -135,7 +135,7 @@ is not presented as a discovered original asset.
 
 ## Particles and outputs
 
-`src/fx/scene.py` samples the original AWP data; `away_particles.py` builds the
+`do3d/fx/scene.py` samples the original AWP data; `away_particles.py` builds the
 quads in the same scene. XYZ motion, plane sizes, original ATFs, colour tracks,
 rotation, emitter transforms and depth occlusion are retained. Billboard
 rotation follows the view; nonuniform emitter scale stays in emitter axes.
@@ -156,10 +156,10 @@ saved .blend snapshot is not an exported procedural AWP simulator.
 Examples:
 
 ```powershell
-python -m src render pet-15 --design pet-frozen --frames 32 --resolution 768 --output-name pet-frozen
-python -m src render pet-15 --design pet-inferno --effect-time 2 --effect-fps 30 --frames 32 --output-name pet-inferno
-python -m src convert pet-15 --design pet-inferno --output-name pet-inferno-model
-python -m src render goliath --camera-framing native --cam-zoom 1 --resolution 1024
+python -m do3d render pet-15 --design pet-frozen --frames 32 --resolution 768 --output-name pet-frozen
+python -m do3d render pet-15 --design pet-inferno --effect-time 2 --effect-fps 30 --frames 32 --output-name pet-inferno
+python -m do3d convert pet-15 --design pet-inferno --output-name pet-inferno-model
+python -m do3d render goliath --camera-framing native --cam-zoom 1 --resolution 1024
 ```
 
 ## Scope of parity
@@ -219,10 +219,10 @@ are no longer sent back as manual overrides masking a design's textures.
 Examples:
 
 ```powershell
-python -m src render pet-15 --design pet-legend --frames 4 --output-name pet-legend
-python -m src render goliath-sentinel --design sentinel-frozen --frames 4
-python -m src render goliath-spectrum --design spectrum-legend --frames 4
-python -m src render goliath-solace --design solace-inferno --effect-style source --frames 4
+python -m do3d render pet-15 --design pet-legend --frames 4 --output-name pet-legend
+python -m do3d render goliath-sentinel --design sentinel-frozen --frames 4
+python -m do3d render goliath-spectrum --design spectrum-legend --frames 4
+python -m do3d render goliath-solace --design solace-inferno --effect-style source --frames 4
 ```
 
 
@@ -260,9 +260,9 @@ preserves peak-channel brightness instead of luminance-weighted darkening.
 Source recipes retain their original values.
 
 ```powershell
-python -m src render goliath-venom --design venom-legend --design-color '#FFD135' --body-tint .8 --rim-strength 1.8 --particle-intensity 1.2
-python -m src convert goliath-spectrum --design spectrum-legend --particle-color '#FFC850' --particle-scale 1.1
-python -m src render goliath-spectrum --design spectrum-legend-source --effect-style source
+python -m do3d render goliath-venom --design venom-legend --design-color '#FFD135' --body-tint .8 --rim-strength 1.8 --particle-intensity 1.2
+python -m do3d convert goliath-spectrum --design spectrum-legend --particle-color '#FFC850' --particle-scale 1.1
+python -m do3d render goliath-spectrum --design spectrum-legend-source --effect-style source
 ```
 
 
@@ -277,8 +277,8 @@ field at the hull centre. Mesh point markers and hidden parts are excluded from
 the bounds. They work on textured and untextured meshes.
 
 ```powershell
-python -m src render liberator --effect-preset frost --frames 72
-python -m src render aegis-repair-pod --effect-preset legend --design-color '#E5C020' --rim-strength 5.5
+python -m do3d render liberator --effect-preset frost --frames 72
+python -m do3d render aegis-repair-pod --effect-preset legend --design-color '#E5C020' --rim-strength 5.5
 ```
 
 Particle effects and the view-dependent rim are stored in the packed Blender

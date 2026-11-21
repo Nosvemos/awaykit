@@ -3,8 +3,8 @@ import struct
 
 import pytest
 
-from src.awd import parse
-from src.awd.parser import _Reader, decompress
+from do3d.awd import parse
+from do3d.awd.parser import _Reader, decompress
 from tests import synth
 
 # a unit cube-ish geometry: 3 verts, 1 triangle, with UVs
@@ -266,7 +266,7 @@ def test_unresolved_instance_dropped():
 
 
 def test_parse_file(tmp_path):
-    from src.awd import parse_file
+    from do3d.awd import parse_file
     p = tmp_path / "ship.awd"
     p.write_bytes(_single_mesh_awd())
     scene = parse_file(str(p))

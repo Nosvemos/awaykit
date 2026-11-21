@@ -1,7 +1,7 @@
 """Shared mesh appearance presets and scale-to-bounds behavior."""
 import json
 
-from src import config, pipeline, server
+from do3d import config, pipeline, server
 
 
 def test_mesh_effect_presets_are_available_without_a_design():

@@ -7,7 +7,7 @@
     do3d list    [meshes|fx|effects|textures|all]
     do3d info    <mesh> [--fx]
 
-Also available as `python -m src <command>`.
+Also available as `python -m do3d <command>`.
 """
 from __future__ import annotations
 
@@ -21,10 +21,10 @@ from urllib.parse import urljoin
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import config, fx_render, pipeline
-from src import render as render_mod
-from src.awd import parse_file
-from src.queue_client import DEFAULT_SERVER_URL, QueueClient, QueueClientError
+from do3d import config, fx_render, pipeline
+from do3d import render as render_mod
+from do3d.awd import parse_file
+from do3d.queue_client import DEFAULT_SERVER_URL, QueueClient, QueueClientError
 
 
 def _stems(directory: str, pattern: str) -> list[str]:
@@ -363,7 +363,7 @@ def cmd_queue_watch(args):
 
 
 def cmd_queue_serve(args):
-    from src import server
+    from do3d import server
     server.serve_queue(host=args.host, port=args.port)
 
 
@@ -391,7 +391,7 @@ def cmd_list(args):
 
 
 def cmd_ui(args):
-    from src import server
+    from do3d import server
     server.serve(host=args.host, port=args.port, open_browser=not args.no_browser)
 
 

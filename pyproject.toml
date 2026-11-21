@@ -47,13 +47,15 @@ Repository = "https://github.com/Nosvemos/darkorbit-3d-model-tool"
 Issues = "https://github.com/Nosvemos/darkorbit-3d-model-tool/issues"
 
 [project.scripts]
-do3d = "src.cli:main"
+do3d = "do3d.cli:main"
 
-[tool.setuptools]
-# The import package is literally named `src`. The tool resolves meshes/,
-# textures/, fx/, out/ and web/ relative to the checkout (src/config.py ROOT),
-# so only editable installs (`pip install -e .`) are supported.
-packages = ["src", "src.atf", "src.awd", "src.blender", "src.fx"]
+[tool.setuptools.packages.find]
+include = ["do3d", "do3d.*"]
+
+[tool.setuptools.package-data]
+# The web UI page ships inside the package; the Blender scripts under
+# do3d/blender/ are ordinary modules and are picked up with the package.
+do3d = ["web/*.html"]
 
 # --- Ruff ---------------------------------------------------------------------
 # Lint rules are chosen for signal (bugs, dead code, py3.10+ idioms), not style.

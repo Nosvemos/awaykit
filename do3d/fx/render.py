@@ -396,7 +396,7 @@ def _state(p: Particle, layer, inst, t, depth=False):
         angle = 0.0
     if p.rot_cycle > 0.0:
         # Away3D stores PI / cycle because its shader builds a quaternion from
-        # the half angle; one full turn per cycle (as src/fx/scene.py uses).
+        # the half angle; one full turn per cycle (as do3d/fx/scene.py uses).
         angle += math.degrees(TWO_PI * age / p.rot_cycle * p.rot_axis[2])
     angle += inst_rot
 
@@ -452,7 +452,7 @@ class TextureCache:
             return self.cache[url]
         base = os.path.splitext(os.path.basename(url))[0]
         img = None
-        from src.atf import decode_file
+        from do3d.atf import decode_file
         for d in self.dirs:
             atf = os.path.join(d, base + ".atf")
             if os.path.exists(atf):

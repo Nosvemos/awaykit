@@ -5,11 +5,11 @@ to render frames + raw point coordinates, then does the stable crop and
 coordinate adjustment in system Python (Pillow).
 
 Usage:
-    python -m src.render sibelon
-    python -m src.render sibelon --frames 36 --resolution 512
-    python -m src.render sibelon --camera-model orbit --light-model blender --hdri city.exr
-    python -m src.render sibelon --queue --follow
-    python -m src.render --all
+    python -m do3d.render sibelon
+    python -m do3d.render sibelon --frames 36 --resolution 512
+    python -m do3d.render sibelon --camera-model orbit --light-model blender --hdri city.exr
+    python -m do3d.render sibelon --queue --follow
+    python -m do3d.render --all
 """
 from __future__ import annotations
 
@@ -27,9 +27,10 @@ from PIL import Image
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import config
-from src.pipeline import (build_inputs, convert, resolve_design, run_cmd,
-                          write_json_atomic)
+from do3d import config
+from do3d.pipeline import (blend_fingerprint, blend_is_current, blend_stamp_path,
+                          build_inputs, convert, discard_blend_stamp, resolve_design,
+                          run_cmd, write_json_atomic)
 
 
 def _clamp(v, lo, hi):
@@ -339,16 +340,24 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
     if appearance is not None:
         cfg["appearance"] = appearance
     cfg["source_scene"] = os.path.join(work, f"{export_name}.scene.json")
-    cfg["blend_path"] = os.path.join(config.model_dir(export_name, base), f"{export_name}.blend")
     cfg["effect_preset"] = effect_preset
     if appearance_preset and cfg.get("design_particles", True):
-        from src.fx.scene import prepare
+        from do3d.fx.scene import prepare
         with open(cfg["source_scene"], encoding="utf-8") as f:
             mesh_radius = json.load(f).get("bounds_radius", 100.)
         recipes = config.design_particles(appearance_preset, appearance,
                                           mesh_radius=mesh_radius)
         if recipes:
             cfg["particle_scene"] = prepare(recipes, work, cfg, check_cancelled)
+    # Re-save the packed .blend (frame-1 scene) only when it is missing or was
+    # produced from different inputs; packing + saving on every render is waste.
+    blend_path = os.path.join(config.model_dir(export_name, base), f"{export_name}.blend")
+    blend_stamp = blend_stamp_path(work, export_name)
+    fingerprint = blend_fingerprint(cfg, glb)
+    save_blend = not blend_is_current(blend_path, blend_stamp, fingerprint)
+    if save_blend:
+        discard_blend_stamp(blend_stamp)
+        cfg["blend_path"] = blend_path
     write_json_atomic(cfg_path, cfg)
 
     if progress:
@@ -357,6 +366,8 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
              config.RENDER_SCRIPT, "--", glb, sprites, cfg_path], progress,
             cancel_event=cancel_event, process_callback=process_callback)
     check_cancelled()
+    if save_blend and os.path.isfile(blend_path):
+        write_json_atomic(blend_stamp, {"fingerprint": fingerprint})
 
     raw_path = os.path.join(sprites, f"{export_name}_render_raw.json")
     if not os.path.isfile(raw_path):
@@ -661,7 +672,7 @@ def overrides_from_args(args) -> dict:
 
 
 def main():
-    from src.cli import main as cli_main
+    from do3d.cli import main as cli_main
     cli_main(["render", *sys.argv[1:]])
 
 

@@ -1,5 +1,5 @@
 """Tests for texture resolution / detection (no decoding, no Blender)."""
-from src import config, pipeline
+from do3d import config, pipeline
 
 
 def test_safe_output_name_sanitizes_user_basename():
@@ -234,3 +234,63 @@ def test_scene_bounds_radius_applies_matrix_and_ignores_partial_triple():
     assert abs(pipeline._scene_bounds_radius(objects) - 2.0) < 1e-9
     assert isinstance(pipeline._scene_bounds_radius(objects), float)
     assert pipeline._scene_bounds_radius([]) == 0.
+
+
+# --- packed .blend provenance ---------------------------------------------
+
+def _fake_blender(calls):
+    """run_blender/run_cmd stand-ins that create the files Blender would write."""
+    import json
+
+    def run_blender(scene_json, out_glb, *args, **kwargs):
+        with open(out_glb, "wb") as f:
+            f.write(b"glb")
+
+    def run_cmd(cmd, *args, **kwargs):
+        with open(cmd[cmd.index("--") + 3], encoding="utf-8") as f:
+            cfg = json.load(f)
+        calls.append(cfg.get("blend_path"))
+        if cfg.get("blend_path"):
+            with open(cfg["blend_path"], "wb") as f:
+                f.write(b"blend")
+    return run_blender, run_cmd
+
+
+def test_convert_skips_scene_only_pass_when_blend_is_current(tmp_path, monkeypatch):
+    from tests import synth
+
+    awd = synth.awd_file(
+        synth.geometry_block(1, "main_geom", [1.0, 2.0, 3.0], [0, 0, 0], [])
+        + synth.instance_block(2, "main_inst", [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 1))
+    (tmp_path / "main.awd").write_bytes(awd)
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "TEXTURES_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "OUT_DIR", str(out_dir))
+    calls = []
+    run_blender, run_cmd = _fake_blender(calls)
+    monkeypatch.setattr(pipeline, "run_blender", run_blender)
+    monkeypatch.setattr(pipeline, "run_cmd", run_cmd)
+    blend = out_dir / "main" / "model" / "main.blend"
+
+    pipeline.convert("main")
+    assert calls == [str(blend)]
+    pipeline.convert("main")                       # same inputs: no Blender launch
+    assert calls == [str(blend)]
+    blend.unlink()                                 # missing file: saved again
+    pipeline.convert("main")
+    assert calls == [str(blend)] * 2
+    pipeline.convert("main", effect_style="source")  # different scene: saved again
+    assert calls == [str(blend)] * 3
+
+
+def test_blend_fingerprint_ignores_post_blender_settings(tmp_path):
+    glb = tmp_path / "m.glb"
+    glb.write_bytes(b"one")
+    cfg = {"resolution": 256, "crop_padding": 4, "stable_crop": True}
+    base = pipeline.blend_fingerprint(cfg, str(glb))
+    assert pipeline.blend_fingerprint({**cfg, "crop_padding": 9, "frame_start": 0,
+                                       "blend_path": "x"}, str(glb)) == base
+    assert pipeline.blend_fingerprint({**cfg, "resolution": 512}, str(glb)) != base
+    glb.write_bytes(b"two")
+    assert pipeline.blend_fingerprint(cfg, str(glb)) != base
