@@ -38,13 +38,19 @@ def scene_bounds():
     """World-space bounding box of all mesh objects -> (center, radius)."""
     mn = Vector((1e18, 1e18, 1e18))
     mx = -mn
+    found = False
     for o in bpy.context.scene.objects:
         if o.type != "MESH" or o.hide_render:
             continue
+        found = True
         for corner in o.bound_box:
             w = o.matrix_world @ Vector(corner)
             mn = Vector(map(min, mn, w))
             mx = Vector(map(max, mx, w))
+    if not found:
+        # No renderable mesh: the sentinels would yield a ~1e18 radius and
+        # push the camera to infinity. Frame a unit box at the origin instead.
+        mn, mx = Vector((-1, -1, -1)), Vector((1, 1, 1))
     center = (mn + mx) / 2
     radius = (mx - mn).length / 2 or 1.0
     return center, radius, mn, mx
@@ -75,16 +81,6 @@ def away_to_blender(v: Vector) -> Vector:
     return Vector((v.x, v.z, v.y))
 
 
-def darkorbit_light_direction(tilt, pan) -> Vector:
-    """LightSettings.apply: ExtMath.tiltPan2Vector(tilt, pan, -1)."""
-    t = math.radians(tilt)
-    p = math.radians(pan)
-    away = Vector((-math.sin(t) * math.sin(p),
-                   -math.sin(t) * math.cos(p),
-                   -math.cos(t)))
-    return away_to_blender(away).normalized()
-
-
 def darkorbit_camera_direction(tilt, pan) -> Vector:
     """Observer3D.validate position minus lookAt; no extra pan rotation."""
     t = math.radians(tilt)
@@ -104,6 +100,9 @@ def fit_camera_distance(radius, fov, margin):
 def setup_world(cfg):
     hdri_dir = bpy.utils.system_resource("DATAFILES", path="studiolights/world")
     hdri = cfg.get("world_hdri") or ""
+    # A bundled studio-light basename only; never a path out of that folder.
+    if any(ch in hdri for ch in "/\\:\0") or ".." in hdri:
+        raise ValueError(f"world_hdri must be a bundled HDRI file name, got {hdri!r}")
     path = os.path.join(hdri_dir, hdri)
     world = bpy.data.worlds.new("World")
     bpy.context.scene.world = world
@@ -147,6 +146,8 @@ def setup_world(cfg):
 
 
 def setup_sun(cfg):
+    """Sun for the generic light model. The darkorbit light model is computed
+    inside the Stage3D materials (away_material), so no lamp is used there."""
     if cfg.get("light_quality") == "low":
         return None
     data = bpy.data.lights.new("Sun", "SUN")
@@ -156,12 +157,7 @@ def setup_sun(cfg):
     if hasattr(data, "use_shadow"):
         data.use_shadow = False
     sun = bpy.data.objects.new("Sun", data)
-    if cfg.get("light_model") == "darkorbit":
-        direction = darkorbit_light_direction(cfg.get("sun_tilt", 100.0),
-                                              cfg.get("sun_pan", 35.0))
-        sun.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-    else:
-        sun.rotation_euler = [math.radians(a) for a in cfg["sun_angle"]]
+    sun.rotation_euler = [math.radians(a) for a in cfg["sun_angle"]]
     bpy.context.scene.collection.objects.link(sun)
     return sun
 
@@ -306,7 +302,10 @@ def cam_coord(scene, cam, world_pos, res):
     co = bpy_extras.object_utils.world_to_camera_view(scene, cam, world_pos)
     if co.z < 0 or not (0 <= co.x <= 1 and 0 <= co.y <= 1):
         return None
-    return [co.x * (res - 1), (1.0 - co.y) * (res - 1)]
+    # 0..1 spans the outer pixel edges; pixel i's centre is at (i + 0.5) / res.
+    # Scaling by (res - 1) was only exact at the frame centre and drifted by
+    # up to half a pixel towards the edges.
+    return [co.x * res - 0.5, (1.0 - co.y) * res - 0.5]
 
 
 def main():

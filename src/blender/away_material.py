@@ -14,6 +14,31 @@ def rgb(value):
     return tuple(int(value[i:i + 2], 16) / 255 for i in (0, 2, 4))
 
 
+# Stage3D (Non-Color, channel-packed) image datablocks by source path. Kept
+# apart from the sRGB images the glTF import created; shared across materials
+# so a texture used by many sub-meshes is loaded and packed into the .blend once.
+_stage3d_images = {}
+
+
+def _stage3d_image(path):
+    key = os.path.normcase(os.path.abspath(path))
+    name = _stage3d_images.get(key)
+    image = bpy.data.images.get(name) if name else None
+    if image is None:
+        image = bpy.data.images.load(path, check_existing=False)
+        image.colorspace_settings.name = 'Non-Color'
+        image.alpha_mode = 'CHANNEL_PACKED'
+        _stage3d_images[key] = image.name
+    return image
+
+
+def ensure_node_tree(id_block):
+    # use_nodes is deprecated (removal in Blender 6.0); newer versions create
+    # the tree up front, so only touch it when it is actually missing.
+    if id_block.node_tree is None:
+        id_block.use_nodes = True
+
+
 class Graph:
     def __init__(self, material):
         self.nt = material.node_tree
@@ -49,10 +74,7 @@ class Graph:
         if not path or not os.path.isfile(path):
             return None
         n = self.node('TexImage')
-        # Separate datablock from the sRGB portable glTF material.
-        n.image = bpy.data.images.load(path, check_existing=False)
-        n.image.colorspace_settings.name = 'Non-Color'
-        n.image.alpha_mode = 'CHANNEL_PACKED'
+        n.image = _stage3d_image(path)
         n.extension = 'REPEAT'
         return n
 
@@ -69,7 +91,7 @@ class Graph:
 
 def material(name, textures, cfg, appearance=None):
     mat = bpy.data.materials.new(name + '_Stage3D')
-    mat.use_nodes = True
+    ensure_node_tree(mat)
     mat.use_backface_culling = True
     mat['renderer'] = 'Away3D shader equations'
     g = Graph(mat)
@@ -178,10 +200,11 @@ def apply(scene_data, cfg):
         appearance = (cfg.get('appearance') or scene_data.get('appearance')) if not src.get('overlay') else None
         surface_appearance = appearance and any(
             appearance.get(key, 0) > 0 for key in ('body_tint', 'rim_strength', 'outline_size'))
-        if not src['textures'] and not surface_appearance:
+        textures = src.get('textures') or {}
+        if not textures and not surface_appearance:
             continue
         ob.data.materials.clear()
-        ob.data.materials.append(material(ob.name, src['textures'], cfg, appearance))
+        ob.data.materials.append(material(ob.name, textures, cfg, appearance))
         if appearance and appearance.get('outline_size'):
             outline(ob, appearance)
 
@@ -193,11 +216,26 @@ def outline(ob, appearance):
     hull.name = ob.name + '_outline'
     bpy.context.scene.collection.objects.link(hull)
     size = appearance['outline_size']
-    for vertex in hull.data.vertices:
-        vertex.co += vertex.normal * size
+    vertices = hull.data.vertices
+    normals = [0.0] * (len(vertices) * 3)
+    vertices.foreach_get('normal', normals)
+    offset = [n * size for n in normals]
+
+    def expand(collection):
+        co = [0.0] * (len(collection) * 3)
+        collection.foreach_get('co', co)
+        collection.foreach_set('co', [c + d for c, d in zip(co, offset)])
+
+    expand(vertices)
+    # With shape keys (morph clips) the evaluated mesh comes from the key
+    # blocks and ignores vertex edits. Offsetting every block by the same
+    # amount shifts the relative-key result by exactly that amount.
+    if hull.data.shape_keys:
+        for block in hull.data.shape_keys.key_blocks:
+            expand(block.data)
     hull.data.update()
     mat = bpy.data.materials.new(hull.name)
-    mat.use_nodes = True
+    ensure_node_tree(mat)
     g = Graph(mat)
     g.output(rgb(appearance['rim_color']), g.node('NewGeometry').outputs['Backfacing'])
     hull.data.materials.clear()

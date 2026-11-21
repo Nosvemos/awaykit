@@ -17,7 +17,7 @@ import os
 import sys
 
 import bpy
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 POINT_PREFIXES = ("engine_", "laserpoint_", "light_position")
 # Away3D camera looks along +Z, Blender along -Z. The reflection (x,z,y)
@@ -68,9 +68,13 @@ def build_mesh(obj):
     uvs = obj.get("uvs") or []
     if uvs:
         uv_layer = mesh.uv_layers.new(name="UVMap")
-        for loop in mesh.loops:
-            u, v = uvs[loop.vertex_index * 2], uvs[loop.vertex_index * 2 + 1]
-            uv_layer.data[loop.index].uv = (u, 1.0 - v)  # flip V for Blender
+        loop_verts = [0] * len(mesh.loops)
+        mesh.loops.foreach_get("vertex_index", loop_verts)
+        flat_uv = []
+        for vi in loop_verts:
+            flat_uv.append(uvs[vi * 2])
+            flat_uv.append(1.0 - uvs[vi * 2 + 1])  # flip V for Blender
+        uv_layer.data.foreach_set("uv", flat_uv)
 
     mesh.shade_smooth()
     ob = bpy.data.objects.new(obj["name"], mesh)
@@ -104,8 +108,7 @@ def _add_clips(ob, clips):
         keys = []
         for fi, frame in enumerate(clip["frames"]):
             key = ob.shape_key_add(name=f"{clip['name']}_{fi}", from_mix=False)
-            for v in range(len(key.data)):
-                key.data[v].co = (frame[v * 3], frame[v * 3 + 1], frame[v * 3 + 2])
+            key.data.foreach_set("co", frame[:len(key.data) * 3])
             keys.append(key)
         groups.append((clip["name"], keys))
 
@@ -290,12 +293,20 @@ def build_material(name, textures, appearance=None):
 
 
 def to_empty(ob, parent):
-    """Replace a marker mesh with a PLAIN_AXES empty at its geometry median."""
-    bpy.ops.object.select_all(action="DESELECT")
-    ob.select_set(True)
-    bpy.context.view_layer.objects.active = ob
-    bpy.ops.object.origin_set(type="ORIGIN_GEOMETRY", center="MEDIAN")
+    """Replace a marker mesh with a PLAIN_AXES empty at its geometry median.
+
+    Equivalent to origin_set(ORIGIN_GEOMETRY, MEDIAN), computed from the data:
+    the operator silently skips objects hidden in the viewport, which left
+    hidden markers at their unmoved origin.
+    """
+    verts = ob.data.vertices
     world = ob.matrix_world.copy()
+    if len(verts):
+        co = [0.0] * (len(verts) * 3)
+        verts.foreach_get("co", co)
+        n = len(verts)
+        median = Vector((sum(co[0::3]) / n, sum(co[1::3]) / n, sum(co[2::3]) / n))
+        world = world @ Matrix.Translation(median)
     name = ob.name
     bpy.data.objects.remove(ob, do_unlink=True)
 
@@ -347,17 +358,20 @@ def main():
     base = os.path.dirname(out_glb)
     name = os.path.splitext(os.path.basename(out_glb))[0]
     os.makedirs(base, exist_ok=True)
-    bpy.ops.export_scene.gltf(filepath=out_glb, export_format="GLB",
-                              export_yup=True, use_visible=True,
-                              export_morph=True, export_animations=True,
-                              export_animation_mode="NLA_TRACKS")
+    # The .gltf variant must carry the same content as the .glb: without these
+    # options it included hidden objects and grouped clips per action rather
+    # than one named animation per clip.
+    gltf_options = dict(export_yup=True, use_visible=True,
+                        export_morph=True, export_animations=True,
+                        export_animation_mode="NLA_TRACKS")
+    bpy.ops.export_scene.gltf(filepath=out_glb, export_format="GLB", **gltf_options)
     if not os.path.isfile(out_glb) or os.path.getsize(out_glb) == 0:
         raise RuntimeError(f"GLB export did not create the expected file: {out_glb}")
     if want_gltf:
         d = os.path.join(base, "gltf")
         os.makedirs(d, exist_ok=True)
         bpy.ops.export_scene.gltf(filepath=os.path.join(d, name + ".gltf"),
-                                  export_format="GLTF_SEPARATE", export_yup=True)
+                                  export_format="GLTF_SEPARATE", **gltf_options)
     if want_obj:
         d = os.path.join(base, "obj")
         os.makedirs(d, exist_ok=True)

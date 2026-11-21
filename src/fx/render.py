@@ -261,6 +261,10 @@ def _sheet_cell(base, sheet, life, age, particle):
     if not sheet:
         return None
     rows, cols, total, uses_cycle = sheet
+    w, h = base.size
+    cw, ch = w // cols, h // rows
+    if cw < 1 or ch < 1:  # texture smaller than its grid: use it whole
+        return None
     if uses_cycle and particle.sheet_cycle > 0.0:
         idx = int(((age + particle.sheet_phase) % particle.sheet_cycle) /
                   particle.sheet_cycle * total)
@@ -268,8 +272,6 @@ def _sheet_cell(base, sheet, life, age, particle):
         idx = int(max(0.0, min(1.0, life)) * total)
     idx = min(total - 1, max(0, idx))
     col, row = idx % cols, idx // cols
-    w, h = base.size
-    cw, ch = w // cols, h // rows
     return base.crop((col * cw, row * ch, col * cw + cw, row * ch + ch))
 
 
@@ -393,7 +395,9 @@ def _state(p: Particle, layer, inst, t, depth=False):
     else:
         angle = 0.0
     if p.rot_cycle > 0.0:
-        angle += math.degrees(math.pi * age / p.rot_cycle * p.rot_axis[2])
+        # Away3D stores PI / cycle because its shader builds a quaternion from
+        # the half angle; one full turn per cycle (as src/fx/scene.py uses).
+        angle += math.degrees(TWO_PI * age / p.rot_cycle * p.rot_axis[2])
     angle += inst_rot
 
     # Away3D UV animation is sinusoidal in system time, with a texture scale.
@@ -448,18 +452,19 @@ class TextureCache:
             return self.cache[url]
         base = os.path.splitext(os.path.basename(url))[0]
         img = None
-        from src.atf import ATFError, decode_file
+        from src.atf import decode_file
         for d in self.dirs:
             atf = os.path.join(d, base + ".atf")
             if os.path.exists(atf):
                 try:
                     img = Image.fromarray(decode_file(atf), "RGBA")
                     break
-                except (ATFError, Exception):
+                except Exception:  # ATFError or a malformed payload: try PNG
                     pass
             png = os.path.join(d, base + ".png")
             if os.path.exists(png):
-                img = Image.open(png).convert("RGBA")
+                with Image.open(png) as source:
+                    img = source.convert("RGBA")
                 break
         if img is None:  # soft white fallback so the effect still renders
             img = Image.new("RGBA", (32, 32), (255, 255, 255, 255))
@@ -492,6 +497,31 @@ def _composite(canvas, sprite_rgba, cx, cy, additive):
         region[:, :, 3:4] = region[:, :, 3:4] * (1 - a) + a
 
 
+def _to_rgba8(canvas):
+    """Premultiplied float canvas -> straight-alpha RGBA8 as PNG expects.
+
+    _composite accumulates premultiplied RGB. Writing it unchanged would
+    darken every partially transparent pixel a second time when the PNG is
+    composited (faint glows and soft edges came out too dark).
+    """
+    canvas = np.clip(canvas, 0.0, 1.0)
+    alpha = canvas[:, :, 3:4]
+    rgb = np.divide(canvas[:, :, :3], alpha,
+                    out=np.zeros_like(canvas[:, :, :3]), where=alpha > 0.0)
+    out = np.concatenate((np.clip(rgb, 0.0, 1.0), alpha), axis=2)
+    return np.rint(out * 255.0).astype(np.uint8)
+
+
+def _remove_stale_frames(out_dir: str, name: str):
+    """Delete <name>_<n>.png from an earlier run, but not <name>_other_<n>.png."""
+    prefix = name + "_"
+    for entry in os.listdir(out_dir):
+        stem, ext = os.path.splitext(entry)
+        if (ext.lower() == ".png" and stem.startswith(prefix)
+                and stem[len(prefix):].isdigit()):
+            os.remove(os.path.join(out_dir, entry))
+
+
 def render_effect(effect: awp.Effect, out_dir: str, fx_dir: str, textures_dir: str,
                   frames: int = 30, resolution: int = 256, margin: float = 1.2,
                   warnings: list[str] | None = None, cancel_check=None):
@@ -502,9 +532,7 @@ def render_effect(effect: awp.Effect, out_dir: str, fx_dir: str, textures_dir: s
     if not math.isfinite(margin) or not 0.05 <= margin <= 10.0:
         raise ValueError("margin must be between 0.05 and 10")
     os.makedirs(out_dir, exist_ok=True)
-    import glob
-    for old in glob.glob(os.path.join(out_dir, f"{effect.name}_*.png")):
-        os.remove(old)  # clear stale frames so the set matches this run
+    _remove_stale_frames(out_dir, effect.name)  # frame set must match this run
     tex = TextureCache(fx_dir, textures_dir)
     sim = []
     for i, layer in enumerate(effect.layers):
@@ -569,7 +597,7 @@ def render_effect(effect: awp.Effect, out_dir: str, fx_dir: str, textures_dir: s
                 arr = np.asarray(spr, np.float32) / 255.0
                 _composite(canvas, arr, half + x * scale, half - y * scale, additive)
 
-        out = (np.clip(canvas, 0.0, 1.0) * 255).astype(np.uint8)
+        out = _to_rgba8(canvas)
         path = os.path.join(out_dir, f"{effect.name}_{fi + 1}.png")
         Image.fromarray(out, "RGBA").save(path)
         written.append(path)

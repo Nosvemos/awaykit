@@ -4,7 +4,7 @@ import math
 
 import bpy
 from mathutils import Matrix, Quaternion, Vector
-from away_material import Graph
+from away_material import Graph, ensure_node_tree
 
 AXIS = Matrix(((1, 0, 0, 0), (0, 0, 1, 0),
                (0, 1, 0, 0), (0, 0, 0, 1)))
@@ -59,15 +59,20 @@ class Scene:
             mesh.from_pydata([(0, 0, 0)] * (count * 4), [],
                              [(i*4, i*4+1, i*4+2, i*4+3) for i in range(count)])
             uv = mesh.uv_layers.new()
-            for loop in mesh.loops:
-                uv.data[loop.index].uv = ((0, 0), (1, 0), (1, 1), (0, 1))[loop.vertex_index % 4]
+            loop_verts = [0] * len(mesh.loops)
+            mesh.loops.foreach_get('vertex_index', loop_verts)
+            corner_uv = ((0, 0), (1, 0), (1, 1), (0, 1))
+            uv.data.foreach_set('uv', [c for vi in loop_verts for c in corner_uv[vi % 4]])
             mult = mesh.color_attributes.new(name='particle_multiplier', type='FLOAT_COLOR', domain='CORNER')
             offset = mesh.color_attributes.new(name='particle_offset', type='FLOAT_COLOR', domain='CORNER')
+            # Attribute references can dangle once further attributes are
+            # added; keep names and look the layers up when writing.
+            mult, offset = mult.name, offset.name
             ob = bpy.data.objects.new(layer['name'], mesh)
             bpy.context.scene.collection.objects.link(ob)
             ob.parent = root
             mat = bpy.data.materials.new(layer['name'])
-            mat.use_nodes = True
+            ensure_node_tree(mat)
             mat.surface_render_method = 'BLENDED'
             mat.use_transparency_overlap = True
             mat.use_backface_culling = False
@@ -76,8 +81,10 @@ class Scene:
             g = Graph(mat)
             tex = g.texture(layer['texture'])
             tex.extension = 'REPEAT' if layer.get('repeat') else 'EXTEND'
-            m = g.node('VertexColor'); m.layer_name = mult.name
-            o = g.node('VertexColor'); o.layer_name = offset.name
+            m = g.node('VertexColor')
+            m.layer_name = mult
+            o = g.node('VertexColor')
+            o.layer_name = offset
             texture_color = tex.outputs['Color']
             if layer.get('tint_texture'):
                 separate = g.node('SeparateColor')
@@ -121,7 +128,15 @@ class Scene:
             else:
                 g.output(color, alpha)
             mesh.materials.append(mat)
-            self.layers.append((layer, ob, mult, offset))
+            # Persistent flat buffers, written with foreach_set once per frame.
+            # Hidden (None) particles keep their previous colours as before.
+            corners = count * 4
+            mult_buf = [0.0] * (corners * 4)
+            offset_buf = [0.0] * (corners * 4)
+            mesh.color_attributes[mult].data.foreach_get('color', mult_buf)
+            mesh.color_attributes[offset].data.foreach_get('color', offset_buf)
+            self.layers.append((layer, ob, mult, offset,
+                                [0.0] * (corners * 3), mult_buf, offset_buf))
 
     def update(self, frame):
         inverse_root = self.root.matrix_world.inverted()
@@ -132,37 +147,43 @@ class Scene:
         far_depth = max(((ob.matrix_world @ Vector(corner) - eye).dot(forward)
                          for ob in evaluated_hulls for corner in ob.bound_box), default=0.) + 1.
 
-        for layer, ob, mult, offset in self.layers:
+        camera_basis = self.camera.matrix_world.to_3x3()
+        camera_inverse = camera_basis.transposed()
+        ortho = self.camera.data.type == 'ORTHO'
+        # ParticleBillboardState cancels rotation, but retains emitter scale.
+        # Nonuniform ice-cloud scale acts in world axes, not directly on
+        # screen width and screen height.
+        rotation_inverse = (self.root.matrix_world.to_3x3() @ AXIS.to_3x3()).transposed()
+
+        for layer, ob, mult, offset, co_buf, mult_buf, offset_buf in self.layers:
             behind_hull = layer.get('center_on_mesh') and layer['billboard']
             anchor = self.mesh_center if layer.get('center_on_mesh') else Vector((0, 0, 0))
             emitter = self.root.matrix_world @ Matrix.Translation(anchor) @ AXIS @ Matrix.Translation(Vector(layer['position'])) @ Matrix.Diagonal((*layer['scale'], 1))
+            emitter_basis = emitter.to_3x3()
+            if layer['billboard']:
+                basis = emitter_basis @ rotation_inverse @ camera_basis
+            else:
+                basis = emitter_basis
             for i, p in enumerate(layer['samples'][frame]):
+                base = i * 12
                 if p is None:
-                    for k in range(4):
-                        ob.data.vertices[i*4+k].co = (0, 0, 0)
+                    co_buf[base:base + 12] = [0.0] * 12
                     continue
                 center = emitter @ Vector(p['position'])
-                if layer['billboard']:
-                    # ParticleBillboardState cancels rotation, but retains
-                    # emitter scale. Nonuniform ice-cloud scale acts in world
-                    # axes, not directly on screen width and screen height.
-                    rotation = self.root.matrix_world.to_3x3() @ AXIS.to_3x3()
-                    basis = emitter.to_3x3() @ rotation.transposed() @ self.camera.matrix_world.to_3x3()
-                    sx = sy = 1
-                else:
-                    basis = emitter.to_3x3()
-                    sx = sy = 1
                 spin = Quaternion(Vector(p['axis']), p['spin']).to_matrix()
                 if layer['heading'] and Vector(p['heading']).length > 0:
                     if layer['billboard']:
-                        heading = self.camera.matrix_world.to_3x3().transposed() @ emitter.to_3x3() @ Vector(p['heading'])
+                        heading = camera_inverse @ emitter_basis @ Vector(p['heading'])
                         spin = Quaternion(Vector((0, 0, 1)), math.atan2(heading.y, heading.x)).to_matrix() @ spin
                     else:
                         spin = Vector((1, 0, 0)).rotation_difference(Vector(p['heading']).normalized()).to_matrix() @ spin
                 w, h = p['size']
-                corners = [center + basis @ spin @ Vector((u*w*sx, v*h*sy, 0))
+                quad = basis @ spin
+                corners = [center + quad @ Vector((u*w, v*h, 0))
                            for u, v in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))]
-                plane_depth = max(far_depth, *((world - eye).dot(forward) for world in corners)) + .1
+                if behind_hull:
+                    plane_depth = max(far_depth, *((world - eye).dot(forward) for world in corners)) + .1
+                multiplier, additive = p['color'][:4], p['color'][4:]
                 for k, world in enumerate(corners):
                     if behind_hull:
                         ray = world - eye
@@ -171,12 +192,17 @@ class Scene:
                             # All corners share one camera-facing depth plane.
                             # Conditional per-corner movement warps the quad/UVs
                             # as hull bounds cross it during a rotation.
-                            if self.camera.data.type == 'ORTHO':
+                            if ortho:
                                 world += forward * (plane_depth - depth)
                             else:
                                 world = eye + ray * (plane_depth / depth)
-                    ob.data.vertices[i*4+k].co = inverse_root @ world
-                    mult.data[i*4+k].color = p['color'][:4]
-                    offset.data[i*4+k].color = p['color'][4:]
-            ob.data.update()
+                    corner = i * 4 + k
+                    co_buf[corner * 3:corner * 3 + 3] = inverse_root @ world
+                    mult_buf[corner * 4:corner * 4 + 4] = multiplier
+                    offset_buf[corner * 4:corner * 4 + 4] = additive
+            mesh = ob.data
+            mesh.vertices.foreach_set('co', co_buf)
+            mesh.color_attributes[mult].data.foreach_set('color', mult_buf)
+            mesh.color_attributes[offset].data.foreach_set('color', offset_buf)
+            mesh.update()
         bpy.context.view_layer.update()
