@@ -62,8 +62,8 @@ def test_scene_bounds_radius_ignores_points_and_hidden_parts():
 
 def test_api_info_exposes_generic_appearance_presets_for_unlisted_mesh(monkeypatch, tmp_path):
     class EmptyScene:
-        instances = []
-        clips = []
+        instances = ()
+        clips = ()
 
         @staticmethod
         def geometry_for(_instance):
@@ -124,3 +124,9 @@ def test_convert_serializes_generic_appearance_and_bounds(tmp_path, monkeypatch)
     scene = json.loads(scene_path.read_text(encoding="utf-8"))
     assert scene["appearance"]["rim_strength"] == 3
     assert 10 <= scene["bounds_radius"] <= 18
+
+
+def test_non_numeric_appearance_override_names_the_field():
+    import pytest
+    with pytest.raises(ValueError, match="rim_strength must be a number"):
+        config.appearance_settings(None, {"rim_strength": "bright"})

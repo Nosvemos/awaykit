@@ -159,12 +159,12 @@ def test_render_resolves_crop_align(tmp_path, monkeypatch):
 
     monkeypatch.setattr(render_mod, "convert", lambda *args, **kwargs: "/mocked.glb")
     monkeypatch.setattr(render_mod, "run_cmd", lambda *args, **kwargs: None)
-    
+
     meta_dir = tmp_path / "ref_model" / "work"
     os.makedirs(meta_dir, exist_ok=True)
     with open(meta_dir / "ref_model_meta.json", "w") as f:
         json.dump({"crop": [5, 5, 20, 20]}, f)
-        
+
     monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
 
     sprites = config.sprites_dir("dummy", str(tmp_path))
@@ -192,7 +192,7 @@ def test_render_scales_crop_align_resolutions(tmp_path, monkeypatch):
 
     monkeypatch.setattr(render_mod, "convert", lambda *args, **kwargs: "/mocked.glb")
     monkeypatch.setattr(render_mod, "run_cmd", lambda *args, **kwargs: None)
-    
+
     meta_dir = tmp_path / "ref_model" / "work"
     os.makedirs(meta_dir, exist_ok=True)
     # reference has resolution 512, crop [100, 100, 400, 400]
@@ -200,7 +200,7 @@ def test_render_scales_crop_align_resolutions(tmp_path, monkeypatch):
         json.dump({"crop": [100, 100, 400, 400]}, f)
     with open(meta_dir / "ref_model_render_cfg.json", "w") as f:
         json.dump({"resolution": 512}, f)
-        
+
     monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
 
     sprites = config.sprites_dir("dummy", str(tmp_path))
@@ -220,3 +220,147 @@ def test_render_scales_crop_align_resolutions(tmp_path, monkeypatch):
     render_mod.render("dummy", {"crop_align": "ref_model", "resolution": 256})
     # [100, 100, 400, 400] * 0.5 = [50, 50, 200, 200]
     assert called_box == [50, 50, 200, 200]
+
+
+def _mock_blender_free(monkeypatch, render_mod, calls=None):
+    def fake_convert(*args, **kwargs):
+        if calls is not None:
+            calls.append(args)
+        return "/mocked.glb"
+    monkeypatch.setattr(render_mod, "convert", fake_convert)
+    monkeypatch.setattr(render_mod, "run_cmd", lambda *args, **kwargs: None)
+
+
+def _write_raw(sprites, name, raw):
+    import json
+    import os
+    os.makedirs(sprites, exist_ok=True)
+    with open(os.path.join(sprites, f"{name}_render_raw.json"), "w") as f:
+        json.dump(raw, f)
+
+
+def test_stable_crop_keeps_point_pixel_inside_crop(tmp_path):
+    raw = _raw(tmp_path)
+    # point outside the alpha bbox (x 8..20) on the right; bbox edges are exclusive
+    raw["points"] = {"engine_0": [[24.6, 10], [24.6, 10]]}
+    coords, meta = stable_crop(str(tmp_path), raw, 0, "TOP_LEFT")
+    assert meta["crop"] == [8, 8, 26, 16]
+    x = coords["engine_0"][0][0]
+    assert 0 <= x < meta["size"][0]
+
+
+def test_render_no_crop_honours_bottom_left_origin(tmp_path, monkeypatch):
+    import json
+    import os
+    from src import render as render_mod
+    from src import config
+
+    _mock_blender_free(monkeypatch, render_mod)
+    monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
+    sprites = config.sprites_dir("dummy", str(tmp_path))
+    _write_raw(sprites, "dummy", {"resolution": 32, "frames": [],
+                                  "points": {"engine_0": [[3, 4], None]}})
+
+    render_mod.render("dummy", {"stable_crop": False, "coord_origin": "BOTTOM_LEFT"})
+
+    with open(os.path.join(sprites, "dummy_Coords.json")) as f:
+        coords = json.load(f)
+    assert coords == {"engine_0": [[3, 27], "OFF"]}
+    assert not os.path.exists(os.path.join(sprites, "dummy_render_raw.json"))
+
+
+def test_render_rejects_bad_settings_before_building(tmp_path, monkeypatch):
+    import pytest
+    from src import render as render_mod
+    from src import config
+
+    calls = []
+    _mock_blender_free(monkeypatch, render_mod, calls)
+    monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
+    for bad, field in (({"frames": 0}, "frames"), ({"frames": 2.5}, "frames"),
+                       ({"resolution": "big"}, "resolution"),
+                       ({"samples": True}, "samples"),
+                       ({"cam_fov": float("nan")}, "cam_fov"),
+                       ({"crop_padding": -1}, "crop_padding"),
+                       ({"coord_origin": "CENTER"}, "coord_origin"),
+                       ({"world_hdri": "../../x.exr"}, "world_hdri"),
+                       ({"world_hdri": "C:x.exr"}, "world_hdri")):
+        with pytest.raises(ValueError, match=field):
+            render_mod.render("dummy", bad)
+    assert calls == []  # nothing expensive ran
+
+
+def test_render_accepts_integral_float_settings(tmp_path, monkeypatch):
+    import json
+    import os
+    from src import render as render_mod
+    from src import config
+
+    _mock_blender_free(monkeypatch, render_mod)
+    monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
+    _write_raw(config.sprites_dir("dummy", str(tmp_path)), "dummy",
+               {"resolution": 64, "frames": [], "points": {}})
+    render_mod.render("dummy", {"frames": 8.0, "resolution": 64})
+    cfg_path = os.path.join(config.work_dir("dummy", str(tmp_path)), "dummy_render_cfg.json")
+    with open(cfg_path) as f:
+        cfg = json.load(f)
+    assert cfg["frames"] == 8 and isinstance(cfg["frames"], int)
+
+
+def test_render_missing_crop_align_reference_fails_early(tmp_path, monkeypatch):
+    import pytest
+    from src import render as render_mod
+    from src import config
+
+    calls = []
+    _mock_blender_free(monkeypatch, render_mod, calls)
+    monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="crop_align"):
+        render_mod.render("dummy", {"crop_align": "nowhere"})
+    assert calls == []
+
+
+def test_render_self_crop_align_scales_from_previous_run(tmp_path, monkeypatch):
+    import json
+    import os
+    from src import render as render_mod
+    from src import config
+
+    _mock_blender_free(monkeypatch, render_mod)
+    monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
+    work = config.work_dir("dummy", str(tmp_path))
+    os.makedirs(work)
+    # previous run of the same export at 64px
+    with open(os.path.join(work, "dummy_meta.json"), "w") as f:
+        json.dump({"crop": [10, 10, 30, 30]}, f)
+    with open(os.path.join(work, "dummy_render_cfg.json"), "w") as f:
+        json.dump({"resolution": 64}, f)
+    _write_raw(config.sprites_dir("dummy", str(tmp_path)), "dummy",
+               {"resolution": 32, "frames": [], "points": {}})
+
+    seen = {}
+
+    def fake_crop(out_dir, raw, padding, origin, align_box=None, cancel_check=None):
+        seen["box"] = align_box
+        return {}, {"crop": align_box, "size": [10, 10]}
+    monkeypatch.setattr(render_mod, "stable_crop", fake_crop)
+
+    render_mod.render("dummy", {"crop_align": "dummy", "resolution": 32})
+    assert seen["box"] == [5, 5, 15, 15]
+
+
+def test_render_clears_old_frames_in_bracketed_path(tmp_path, monkeypatch):
+    import os
+    from src import render as render_mod
+    from src import config
+
+    _mock_blender_free(monkeypatch, render_mod)
+    out = tmp_path / "out[1]"
+    monkeypatch.setattr(config, "OUT_DIR", str(out))
+    sprites = config.sprites_dir("dummy", str(out))
+    _write_raw(sprites, "dummy", {"resolution": 32, "frames": [], "points": {}})
+    stale = os.path.join(sprites, "dummy_99.png")
+    Image.new("RGBA", (2, 2)).save(stale)
+
+    render_mod.render("dummy", {})
+    assert not os.path.exists(stale)

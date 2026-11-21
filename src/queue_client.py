@@ -1,10 +1,11 @@
 """HTTP client for the standalone CLI render queue service."""
 from __future__ import annotations
 
+from http.client import HTTPException
 import json
 import os
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urljoin
+from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -20,7 +21,15 @@ class QueueClient:
     """Talk to the queue service used only by CLI commands."""
 
     def __init__(self, server: str = DEFAULT_SERVER_URL, timeout: float = 10):
-        self.server = server.rstrip("/")
+        server = str(server or DEFAULT_SERVER).strip().rstrip("/")
+        # "127.0.0.1:8766" / "localhost:8766" would otherwise reach urlopen as
+        # an unknown URL scheme and surface as a bare ValueError traceback.
+        if "://" not in server:
+            server = "http://" + server
+        if urlsplit(server).scheme not in ("http", "https"):
+            raise QueueClientError(
+                f"invalid queue server URL '{server}' (expected http://host:port)")
+        self.server = server
         self.timeout = timeout
 
     def _request(self, path: str, body: dict | None = None) -> dict:
@@ -38,16 +47,19 @@ class QueueClient:
             except (ValueError, UnicodeDecodeError, AttributeError):
                 detail = None
             raise QueueClientError(detail or f"queue server returned HTTP {e.code}") from e
-        except (URLError, TimeoutError, OSError) as e:
+        except (URLError, TimeoutError, OSError, HTTPException) as e:
             reason = getattr(e, "reason", None) or e
             raise QueueClientError(
                 f"cannot reach queue server at {self.server}: {reason}. "
                 "Start it with `do3d queue serve` or pass --queue-server."
             ) from e
         try:
-            return json.loads(payload.decode("utf-8"))
+            data = json.loads(payload.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as e:
             raise QueueClientError(f"queue server returned invalid JSON for {path}") from e
+        if not isinstance(data, dict):
+            raise QueueClientError(f"queue server returned an unexpected response for {path}")
+        return data
 
     def get(self, path: str) -> dict:
         return self._request(path)

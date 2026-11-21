@@ -15,6 +15,22 @@ def test_resolve_atf(tmp_path):
     assert pipeline._resolve_atf("missing", d) is None
 
 
+def test_asset_names_reject_paths(tmp_path):
+    import pytest
+
+    d = [str(tmp_path)]
+    for bad in ("../foo", "sub/foo", "sub\\foo", "C:foo", "foo\0", ".."):
+        with pytest.raises(ValueError, match="texture diffuse"):
+            pipeline._resolve_atf(bad, d, "texture diffuse")
+        with pytest.raises(ValueError, match="mesh"):
+            pipeline.build_inputs(bad)
+        with pytest.raises(ValueError, match="overlay"):
+            pipeline.build_inputs("cubikon", overlay=bad)
+        with pytest.raises(ValueError, match="overlay"):
+            pipeline.build_scene_json("cubikon", str(tmp_path), str(tmp_path),
+                                      str(tmp_path), str(tmp_path), overlay=bad)
+
+
 def test_find_texture_prefers_higher_resolution(tmp_path):
     (tmp_path / "ship_diffuse_256.atf").write_bytes(b"x")
     (tmp_path / "ship_diffuse_512.atf").write_bytes(b"x")
@@ -87,7 +103,6 @@ def test_convert_uses_custom_output_name(tmp_path, monkeypatch):
 def test_convert_with_hidden_objects(tmp_path, monkeypatch):
     from tests import synth
     import json
-    import os
 
     awd = synth.awd_file(
         synth.geometry_block(1, "main_geom", [1.0, 2.0, 3.0], [0, 0, 0], [])
@@ -100,7 +115,7 @@ def test_convert_with_hidden_objects(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TEXTURES_DIR", str(tmp_path))
     monkeypatch.setattr(config, "OUT_DIR", str(out_dir))
 
-    glb = pipeline.convert("main", run=False, hide_objects=["hidden_inst"])
+    pipeline.convert("main", run=False, hide_objects=["hidden_inst"])
     scene_json = out_dir / "main" / "work" / "main.scene.json"
     with open(scene_json) as f:
         data = json.load(f)
@@ -109,3 +124,113 @@ def test_convert_with_hidden_objects(tmp_path, monkeypatch):
     hidden_obj = next(o for o in data["objects"] if o["name"] == "hidden_inst")
     assert visible_obj["hide"] is False
     assert hidden_obj["hide"] is True
+
+
+# --- subprocess handling ---------------------------------------------------
+
+def _py(code):
+    import sys
+    return [sys.executable, "-c", code]
+
+
+def test_run_cmd_failure_reports_program_and_last_output():
+    import subprocess
+    import pytest
+    lines = []
+    code = "import sys\nfor i in range(20): print('line', i)\nprint('fatal: boom')\nsys.exit(3)"
+    with pytest.raises(pipeline.ProcessFailedError) as info:
+        pipeline.run_cmd(_py(code), progress=lines.append)
+    err = info.value
+    assert isinstance(err, subprocess.CalledProcessError)  # callers may catch the base
+    assert err.returncode == 3
+    assert "exited with status 3" in str(err) and "fatal: boom" in str(err)
+    # only a short tail is kept, the full log went to progress
+    assert "line 0" not in str(err) and lines[0] == "line 0"
+
+
+def test_run_cmd_without_progress_raises_process_failed():
+    import pytest
+    with pytest.raises(pipeline.ProcessFailedError) as info:
+        pipeline.run_cmd(_py("import sys; sys.exit(2)"))
+    assert info.value.returncode == 2
+
+
+def test_run_cmd_decodes_utf8_output_regardless_of_locale():
+    lines = []
+    code = ("import sys; sys.stdout.buffer.write("
+            "'gemi \\u011f\\u00fc\\u015f \\u2713\\n'.encode('utf-8'))")
+    pipeline.run_cmd(_py(code), progress=lines.append)
+    assert lines == ["gemi ğüş ✓"]
+
+
+def test_run_cmd_missing_executable_has_clear_message(tmp_path):
+    import pytest
+    missing = str(tmp_path / "no such dir" / "blender.exe")
+    with pytest.raises(FileNotFoundError, match="executable not found"):
+        pipeline.run_cmd([missing, "--version"], progress=lambda _line: None)
+
+
+def test_run_cmd_cancel_stops_and_reaps_process():
+    import threading
+    from concurrent.futures import CancelledError
+    import pytest
+    cancel = threading.Event()
+    procs = []
+    code = "import time\nfor i in range(200):\n print(i, flush=True)\n time.sleep(0.05)"
+    with pytest.raises(CancelledError):
+        pipeline.run_cmd(_py(code), progress=lambda _line: cancel.set(),
+                         cancel_event=cancel, process_callback=procs.append)
+    assert procs[0] is not None and procs[0].poll() is not None
+    assert procs[-1] is None  # callback cleared after the run
+
+
+def test_write_json_atomic_replaces_and_cleans_up(tmp_path):
+    import json
+    import pytest
+    path = tmp_path / "data.json"
+    pipeline.write_json_atomic(str(path), {"a": 1})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+    with pytest.raises(TypeError):
+        pipeline.write_json_atomic(str(path), {"bad": object()})
+    # the previous file survives a failed write and no temp files are left
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+    assert [p.name for p in tmp_path.iterdir()] == ["data.json"]
+
+
+def test_convert_drops_stale_build_stamp_when_blender_fails(tmp_path, monkeypatch):
+    import json
+    import os
+    import pytest
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "TEXTURES_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "OUT_DIR", str(out_dir))
+
+    def fake_scene(mesh_name, meshes_dir, textures_dir, model_out, work, **kwargs):
+        os.makedirs(work, exist_ok=True)
+        path = os.path.join(work, f"{mesh_name}.scene.json")
+        pipeline.write_json_atomic(path, {"bounds_radius": 1.0})
+        return path
+
+    def failing_blender(*args, **kwargs):
+        raise pipeline.ProcessFailedError(1, ["blender"])
+
+    monkeypatch.setattr(pipeline, "build_scene_json", fake_scene)
+    monkeypatch.setattr(pipeline, "run_blender", failing_blender)
+    stamp = out_dir / "main" / "work" / "main_build.json"
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text(json.dumps({"version": config.MODEL_BUILD_VERSION}), encoding="utf-8")
+
+    with pytest.raises(pipeline.ProcessFailedError):
+        pipeline.convert("main")
+    assert not stamp.exists()
+
+
+def test_scene_bounds_radius_applies_matrix_and_ignores_partial_triple():
+    # scale 2 + translation (100, 0, 0): local x in [-1, 1] -> world [98, 102]
+    matrix = [2, 0, 0, 100, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]
+    objects = [{"name": "body", "matrix": matrix,
+                "positions": [-1, 0, 0, 1, 0, 0, 999]}]
+    assert abs(pipeline._scene_bounds_radius(objects) - 2.0) < 1e-9
+    assert isinstance(pipeline._scene_bounds_radius(objects), float)
+    assert pipeline._scene_bounds_radius([]) == 0.

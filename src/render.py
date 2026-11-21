@@ -13,14 +13,12 @@ Usage:
 """
 from __future__ import annotations
 
-import argparse
 from concurrent.futures import CancelledError
 import glob
 import json
 import math
 import os
 import statistics
-import subprocess
 import sys
 
 import numpy as np
@@ -30,7 +28,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src import config
-from src.pipeline import build_inputs, convert, resolve_design, run_cmd
+from src.pipeline import (build_inputs, convert, resolve_design, run_cmd,
+                          write_json_atomic)
 
 
 def _clamp(v, lo, hi):
@@ -38,7 +37,8 @@ def _clamp(v, lo, hi):
 
 
 def stable_crop(out_dir: str, raw: dict, padding: int, origin: str,
-                align_box: list[int] | None = None, cancel_check=None) -> dict:
+                align_box: list[int] | None = None,
+                cancel_check=None) -> tuple[dict, dict]:
     """Crop every frame to one global alpha+point bbox; return adjusted coords."""
     res = raw["resolution"]
     paths = [os.path.join(out_dir, fn) for fn in raw["frames"]]
@@ -47,22 +47,25 @@ def stable_crop(out_dir: str, raw: dict, padding: int, origin: str,
     if align_box:
         gx1, gy1, gx2, gy2 = align_box
     else:
+        threshold = raw.get('crop_alpha_threshold', 10)
+        lut = [255 if p > threshold else 0 for p in range(256)]
         gx1 = gy1 = res
         gx2 = gy2 = 0
         for i, path in enumerate(paths):
             if cancel_check:
                 cancel_check()
-            alpha = Image.open(path).convert("RGBA").split()[-1]
-            threshold = raw.get('crop_alpha_threshold', 10)
-            bbox = alpha.point(lambda p: 255 if p > threshold else 0).getbbox()
+            with Image.open(path) as image:
+                bbox = image.convert("RGBA").getchannel("A").point(lut).getbbox()
             if not bbox:
                 continue
             x1, y1, x2, y2 = bbox
             for vals in points.values():
                 v = vals[i]
                 if v:
-                    x1, y1 = min(x1, int(v[0])), min(y1, int(v[1]))
-                    x2, y2 = max(x2, int(v[0])), max(y2, int(v[1]))
+                    # bbox right/bottom are exclusive; keep the (rounded) point
+                    # pixel inside the crop so its coordinate stays in range.
+                    x1, y1 = min(x1, math.floor(v[0])), min(y1, math.floor(v[1]))
+                    x2, y2 = max(x2, math.ceil(v[0]) + 1), max(y2, math.ceil(v[1]) + 1)
             gx1, gy1 = min(gx1, x1 - padding), min(gy1, y1 - padding)
             gx2, gy2 = max(gx2, x2 + padding), max(gy2, y2 + padding)
 
@@ -75,7 +78,9 @@ def stable_crop(out_dir: str, raw: dict, padding: int, origin: str,
     for path in paths:
         if cancel_check:
             cancel_check()
-        Image.open(path).convert("RGBA").crop((gx1, gy1, gx2, gy2)).save(path)
+        with Image.open(path) as image:
+            cropped = image.convert("RGBA").crop((gx1, gy1, gx2, gy2))
+        cropped.save(path)
 
     adjusted: dict[str, list] = {}
     for name, vals in points.items():
@@ -137,7 +142,8 @@ def _fit_ship_frames_to_reference(mesh_name: str, frame_paths: list[str], coords
         image_path = os.path.join(os.path.dirname(reference_path), ref_meta["image"])
         if not os.path.isfile(image_path) or not rects:
             raise ValueError("atlas image or frame rectangles are missing")
-        atlas = Image.open(image_path).convert("RGBA")
+        with Image.open(image_path) as atlas_file:
+            atlas = atlas_file.convert("RGBA")
         source_sizes = []
         frame_count = len(frame_paths)
         sample_indices = [round(i * (len(rects) - 1) / max(frame_count - 1, 1))
@@ -272,9 +278,26 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
         effect_preset, design, appearance_overrides)
     export_name = config.safe_output_name(output_name, mesh_name)
     base = config.FX_OUT if fx else config.OUT_DIR
+
+    # Resolve and validate the render settings before any expensive work, so a
+    # bad value fails here with its name instead of inside Blender after a
+    # full GLB build.
+    cfg = dict(config.RENDER_DEFAULTS)
+    profile = overrides.get("profile") or cfg.get("profile")
+    if profile in config.RENDER_PROFILES:
+        cfg.update(config.RENDER_PROFILES[profile])
+    quality = overrides.get("quality") or cfg.get("quality")
+    if quality in config.QUALITY_PRESETS:
+        cfg.update(config.QUALITY_PRESETS[quality])
+    cfg.update(overrides)
+    _validate_render_cfg(cfg)
+    work = config.work_dir(export_name, base)
+    cfg_path = os.path.join(work, f"{export_name}_render_cfg.json")
+    # Read before this run rewrites its own cfg/meta (an export may align to itself).
+    align_box = _resolve_crop_align(cfg.get("crop_align"), base, cfg["resolution"])
+
     glb = os.path.join(config.model_dir(export_name, base), f"{export_name}.glb")
-    build_stamp = os.path.join(config.work_dir(export_name, base),
-                               f"{export_name}_build.json")
+    build_stamp = os.path.join(work, f"{export_name}_build.json")
     try:
         with open(build_stamp, encoding="utf-8") as f:
             built = json.load(f)
@@ -305,22 +328,14 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
                 cancel_event=cancel_event, process_callback=process_callback)
 
     check_cancelled()
-    work = config.work_dir(export_name, base)
     sprites = config.sprites_dir(export_name, base)
     os.makedirs(work, exist_ok=True)
     os.makedirs(sprites, exist_ok=True)
     # clear previous frames so the sprite set always matches this run's frame count
-    for old in glob.glob(os.path.join(sprites, f"{export_name}_*.png")):
+    # (escape the directory: a checkout path may contain glob characters like "[")
+    for old in glob.glob(os.path.join(glob.escape(sprites), f"{export_name}_*.png")):
         os.remove(old)
 
-    cfg = dict(config.RENDER_DEFAULTS)
-    profile = overrides.get("profile") or cfg.get("profile")
-    if profile in config.RENDER_PROFILES:
-        cfg.update(config.RENDER_PROFILES[profile])
-    quality = overrides.get("quality") or cfg.get("quality")
-    if quality in config.QUALITY_PRESETS:
-        cfg.update(config.QUALITY_PRESETS[quality])
-    cfg.update(overrides)
     if appearance is not None:
         cfg["appearance"] = appearance
     cfg["source_scene"] = os.path.join(work, f"{export_name}.scene.json")
@@ -334,9 +349,7 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
                                           mesh_radius=mesh_radius)
         if recipes:
             cfg["particle_scene"] = prepare(recipes, work, cfg, check_cancelled)
-    cfg_path = os.path.join(work, f"{export_name}_render_cfg.json")
-    with open(cfg_path, "w", encoding="utf-8") as f:
-        json.dump(cfg, f)
+    write_json_atomic(cfg_path, cfg)
 
     if progress:
         progress("rendering frames…")
@@ -355,48 +368,26 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
     if cfg.get('particle_scene'):
         # The faint outer tail is part of the effect, not disposable empty space.
         raw['crop_alpha_threshold'] = 0
-    os.remove(raw_path)  # keep sprites/ tidy
-
-    align_box = None
-    crop_align = cfg.get("crop_align")
-    if crop_align:
-        if os.path.exists(str(crop_align)):
-            meta_path = str(crop_align)
-            master_cfg_path = meta_path.replace("_meta.json", "_render_cfg.json")
-        else:
-            meta_path = os.path.join(config.OUT_DIR, str(crop_align), "work", f"{crop_align}_meta.json")
-            master_cfg_path = os.path.join(config.OUT_DIR, str(crop_align), "work", f"{crop_align}_render_cfg.json")
-        if os.path.exists(meta_path):
-            try:
-                with open(meta_path, encoding="utf-8") as f:
-                    meta_data = json.load(f)
-                if "crop" in meta_data:
-                    align_box = meta_data["crop"]
-                # Scale align_box if the resolutions of master and current renders differ
-                if os.path.exists(master_cfg_path):
-                    with open(master_cfg_path, encoding="utf-8") as f:
-                        master_cfg = json.load(f)
-                    master_res = master_cfg.get("resolution")
-                    current_res = cfg.get("resolution") or config.RENDER_DEFAULTS["resolution"]
-                    if master_res and current_res and master_res != current_res:
-                        scale = current_res / master_res
-                        align_box = [
-                            int(round(align_box[0] * scale)),
-                            int(round(align_box[1] * scale)),
-                            int(round(align_box[2] * scale)),
-                            int(round(align_box[3] * scale))
-                        ]
-            except Exception:
-                pass
 
     if cfg["stable_crop"] or align_box:
         coords, meta = stable_crop(sprites, raw, cfg["crop_padding"],
                                    cfg["coord_origin"], align_box=align_box,
                                    cancel_check=check_cancelled)
     else:
-        coords = {k: [[int(round(v[0])), int(round(v[1]))] if v else "OFF"
-                      for v in vals] for k, vals in raw["points"].items()}
-        meta = {"size": [raw["resolution"]] * 2}
+        res = raw["resolution"]
+        coords = {}
+        for k, vals in raw["points"].items():
+            coords[k] = []
+            for v in vals:
+                if not v:
+                    coords[k].append("OFF")
+                    continue
+                # Blender reports top-left pixel coordinates; honour --origin
+                # here too, exactly as stable_crop does for the cropped frame.
+                y = (res - 1) - v[1] if cfg["coord_origin"] == "BOTTOM_LEFT" else v[1]
+                coords[k].append([int(round(v[0])), int(round(y))])
+        meta = {"size": [res] * 2}
+    os.remove(raw_path)  # keep sprites/ tidy (kept until here for failed crops)
 
     pixel_fit = None
     if cfg.get("profile") == "darkorbit" and cfg.get("mode") == "ship" and design:
@@ -406,21 +397,105 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
             progress=progress, cancel_check=check_cancelled)
         if pixel_fit:
             cfg["pixel_match_reference"] = pixel_fit
-            with open(cfg_path, "w", encoding="utf-8") as f:
-                json.dump(cfg, f)
+            write_json_atomic(cfg_path, cfg)
 
     # Coords.json only when there are tracked points (ship mode); item / point-less
     # renders skip it. Flat {point_name: [[x, y] | "OFF", ...]} matches the app format.
     coords_path = os.path.join(sprites, f"{export_name}_Coords.json")
     if coords:
-        with open(coords_path, "w", encoding="utf-8") as f:
-            json.dump(coords, f, indent=4)
+        write_json_atomic(coords_path, coords, indent=4)
     elif os.path.exists(coords_path):
         os.remove(coords_path)  # stale coords from a previous ship-mode run
-    with open(os.path.join(work, f"{export_name}_meta.json"), "w",
-              encoding="utf-8") as f:
-        json.dump(meta, f, indent=4)
+    write_json_atomic(os.path.join(work, f"{export_name}_meta.json"), meta, indent=4)
     return sprites
+
+
+def _number(cfg: dict, key: str, *, integer: bool = False, minimum=None,
+            maximum=None, allow_none: bool = False):
+    """Validate one numeric render option in place and return it."""
+    value = cfg.get(key)
+    if value is None and allow_none:
+        return None
+    kind = "an integer" if integer else "a number"
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"render option {key} must be {kind}, got {value!r}")
+    if not math.isfinite(value) or (integer and value != int(value)):
+        raise ValueError(f"render option {key} must be {kind}, got {value!r}")
+    if integer:
+        value = cfg[key] = int(value)
+    if (minimum is not None and value < minimum) or \
+            (maximum is not None and value > maximum):
+        bounds = (f"between {minimum} and {maximum}" if maximum is not None
+                  else f"at least {minimum}")
+        raise ValueError(f"render option {key} must be {bounds}, got {value!r}")
+    return value
+
+
+def _validate_render_cfg(cfg: dict) -> None:
+    """Reject values that would otherwise fail obscurely inside Blender."""
+    _number(cfg, "frames", integer=True, minimum=1)
+    _number(cfg, "resolution", integer=True, minimum=1, maximum=16384)
+    _number(cfg, "samples", integer=True, minimum=1)
+    _number(cfg, "frame_start", integer=True)
+    _number(cfg, "crop_padding", integer=True, minimum=0)
+    _number(cfg, "total_degrees")
+    _number(cfg, "deg_per_frame", allow_none=True)
+    _number(cfg, "cam_margin", minimum=0.01)
+    _number(cfg, "cam_fov", minimum=0.1, maximum=179.9)
+    _number(cfg, "anim_frame_start", allow_none=True)
+    _number(cfg, "anim_frame_end", allow_none=True)
+    if cfg.get("world_hdri"):   # joined onto Blender's studio-lights folder
+        config.check_asset_name(cfg["world_hdri"], "render option world_hdri")
+    if cfg.get("coord_origin") not in ("TOP_LEFT", "BOTTOM_LEFT"):
+        raise ValueError("render option coord_origin must be TOP_LEFT or "
+                         f"BOTTOM_LEFT, got {cfg.get('coord_origin')!r}")
+
+
+def _resolve_crop_align(crop_align, base: str, resolution: int) -> list[int] | None:
+    """Return the reference crop box for ``crop_align``, scaled to ``resolution``.
+
+    ``crop_align`` is a ``*_meta.json`` path or an export name under ``base``
+    (falling back to the ordinary output root). An explicit but unusable
+    reference is an error rather than a silently unaligned render.
+    """
+    if crop_align in (None, ""):
+        return None
+    reference = str(crop_align)
+    if os.path.isfile(reference):
+        meta_path = reference
+        master_cfg_path = meta_path.replace("_meta.json", "_render_cfg.json")
+    else:
+        meta_path = master_cfg_path = None
+        for root in dict.fromkeys((base, config.OUT_DIR)):
+            work = os.path.join(root, reference, "work")
+            candidate = os.path.join(work, f"{reference}_meta.json")
+            if os.path.isfile(candidate):
+                meta_path = candidate
+                master_cfg_path = os.path.join(work, f"{reference}_render_cfg.json")
+                break
+        if meta_path is None:
+            raise ValueError(f"crop_align reference '{reference}' not found "
+                             "(give an export name with a previous render, "
+                             "or a *_meta.json path)")
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            box = json.load(f).get("crop")
+        if not (isinstance(box, list) and len(box) == 4):
+            raise ValueError("it has no 4-value crop box")
+        box = [int(v) for v in box]
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        raise ValueError(f"crop_align reference {meta_path} is unusable: {exc}") from exc
+    master_res = None
+    if master_cfg_path != meta_path and os.path.isfile(master_cfg_path):
+        try:
+            with open(master_cfg_path, encoding="utf-8") as f:
+                master_res = json.load(f).get("resolution")
+        except (OSError, ValueError, AttributeError):
+            master_res = None
+    if isinstance(master_res, (int, float)) and master_res > 0 and master_res != resolution:
+        scale = resolution / master_res
+        box = [int(round(v * scale)) for v in box]
+    return box
 
 
 # CLI flag name -> RENDER_DEFAULTS key (only flags the user set are applied)

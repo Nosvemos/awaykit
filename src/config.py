@@ -11,6 +11,20 @@ FX_DIR = os.path.join(ROOT, "fx")
 OUT_DIR = os.path.join(ROOT, "out")
 
 
+def check_asset_name(value, option: str) -> None:
+    """Reject an asset name that would escape the folder it is joined onto.
+
+    Mesh, overlay, texture and HDRI names are basenames looked up inside a
+    known asset folder; separators, ``..``, drive colons and NUL never belong
+    in them. Raises ``ValueError`` naming ``option``.
+    """
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{option} must be a non-empty name")
+    if any(ch in value for ch in "/\\:\0") or ".." in value:
+        raise ValueError(f"{option} must be a plain asset name without path "
+                         f"separators, '..', ':' or NUL, got {value!r}")
+
+
 def safe_output_name(name: str | None, fallback: str) -> str:
     """Return a safe file basename for exported artifacts.
 
@@ -309,7 +323,11 @@ def appearance_settings(preset, cfg):
                         ('particle_intensity',0,5), ('particle_scale',.1,4)):
         value = cfg.get(key)
         if value not in (None, ''):
-            value = float(value)
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                raise ValueError(f'{key} must be a number between {lo} and {hi}, '
+                                 f'got {value!r}') from None
             if not math.isfinite(value) or not lo <= value <= hi:
                 raise ValueError(f'{key} must be between {lo} and {hi}')
             result[key] = value

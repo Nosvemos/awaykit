@@ -11,14 +11,14 @@ Usage:
 """
 from __future__ import annotations
 
-import argparse
 from concurrent.futures import CancelledError
-import glob
 import json
 import os
 import subprocess
 import sys
+import tempfile
 
+import numpy as np
 from PIL import Image
 
 if __package__ in (None, ""):
@@ -27,6 +27,22 @@ if __package__ in (None, ""):
 from src import config
 from src.atf import atf_to_png
 from src.awd import parse_file
+
+
+def write_json_atomic(path: str, data, **dump_kwargs) -> None:
+    """Write JSON via a sibling temp file so readers never see a partial file."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, temp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, **dump_kwargs)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+        raise
 
 
 def _find_texture(textures_dir: str, mesh_name: str, channel: str) -> str | None:
@@ -43,14 +59,22 @@ def _find_texture(textures_dir: str, mesh_name: str, channel: str) -> str | None
     return None
 
 
-def _resolve_atf(spec: str, dirs: list[str]) -> str | None:
+def _resolve_atf(spec: str, dirs: list[str], option: str = "texture") -> str | None:
     """Resolve a user-supplied ATF name (basename, with/without .atf) to a path."""
+    config.check_asset_name(spec, option)
     base = spec[:-4] if spec.lower().endswith(".atf") else spec
     for d in dirs:
         p = os.path.join(d, base + ".atf")
         if os.path.exists(p):
             return p
     return None
+
+
+def _check_mesh_names(mesh_name: str, overlay: str | None) -> None:
+    """Mesh and overlay names are joined onto the meshes/textures folders."""
+    config.check_asset_name(mesh_name, "mesh")
+    if overlay:
+        config.check_asset_name(overlay, "overlay")
 
 
 def resolve_design(mesh_name: str, design: str | None) -> str | None:
@@ -100,8 +124,8 @@ def _texture_input_states(mesh_name: str, textures_dir: str,
     for channel in config.CHANNELS:
         if overrides.get(channel) == "none":
             continue
-        atf = _resolve_atf(overrides[channel], search) if overrides.get(channel) \
-            else _find_texture(textures_dir, mesh_name, channel)
+        atf = _resolve_atf(overrides[channel], search, f"texture {channel}") \
+            if overrides.get(channel) else _find_texture(textures_dir, mesh_name, channel)
         if overrides.get(channel) and not atf:
             raise ValueError(f"Missing {channel} ATF: {overrides[channel]}")
         if atf:
@@ -163,8 +187,8 @@ def decode_textures(mesh_name: str, textures_dir: str, model_out: str,
     for channel in config.CHANNELS:
         if overrides.get(channel) == "none":
             continue
-        atf = _resolve_atf(overrides[channel], search) if overrides.get(channel) \
-            else _find_texture(textures_dir, mesh_name, channel)
+        atf = _resolve_atf(overrides[channel], search, f"texture {channel}") \
+            if overrides.get(channel) else _find_texture(textures_dir, mesh_name, channel)
         if atf:
             png = os.path.join(tex_out, f"{mesh_name}_{channel}.png")
             try:
@@ -194,6 +218,7 @@ def build_scene_json(mesh_name: str, meshes_dir: str, textures_dir: str,
                      design: str | None = None,
                      appearance: dict | None = None) -> str:
     """Parse the AWD and write the intermediate scene JSON. Returns its path."""
+    _check_mesh_names(mesh_name, overlay)
     design = resolve_design(mesh_name, design)
     textures = _design_texture_overrides(mesh_name, design, textures)
     geometry_mesh = _design_geometry(mesh_name, design)
@@ -274,8 +299,7 @@ def build_scene_json(mesh_name: str, meshes_dir: str, textures_dir: str,
             "bounds_radius": _scene_bounds_radius(objects)}
     os.makedirs(work, exist_ok=True)
     json_path = os.path.join(work, f"{export_name}.scene.json")
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(data, f)
+    write_json_atomic(json_path, data)
     return json_path
 
 
@@ -287,8 +311,7 @@ def _matrix16(inst, scale=1) -> list[float]:
 
 def _scene_bounds_radius(objects: list[dict]) -> float:
     """Return the visible model's bounding-sphere radius in scene units."""
-    bounds = [None, None, None, None, None, None]
-    body_objects = []
+    world_points = []
     point_prefixes = config.POINT_PREFIXES
     for obj in objects:
         if obj.get('hide') or obj.get('name', '').startswith(point_prefixes):
@@ -296,28 +319,17 @@ def _scene_bounds_radius(objects: list[dict]) -> float:
         positions, matrix = obj.get('positions') or (), obj.get('matrix') or ()
         if len(matrix) != 16 or len(positions) < 3:
             continue
-        body_objects.append((positions, matrix))
-        for i in range(0, len(positions) - 2, 3):
-            x, y, z = positions[i:i + 3]
-            world = (matrix[0]*x + matrix[1]*y + matrix[2]*z + matrix[3],
-                     matrix[4]*x + matrix[5]*y + matrix[6]*z + matrix[7],
-                     matrix[8]*x + matrix[9]*y + matrix[10]*z + matrix[11])
-            for axis, value in enumerate(world):
-                low, high = bounds[axis*2], bounds[axis*2 + 1]
-                bounds[axis*2] = value if low is None else min(low, value)
-                bounds[axis*2 + 1] = value if high is None else max(high, value)
-    if not body_objects:
+        # Vectorized: large hulls have tens of thousands of vertices and this
+        # runs on every conversion. A trailing partial triple is ignored.
+        count = len(positions) // 3
+        local = np.asarray(positions[:count * 3], dtype=np.float64).reshape(count, 3)
+        rows = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
+        world_points.append(local @ rows[:3, :3].T + rows[:3, 3])
+    if not world_points:
         return 0.
-    center = [(bounds[i] + bounds[i + 1]) / 2 for i in (0, 2, 4)]
-    radius_sq = 0.
-    for positions, matrix in body_objects:
-        for i in range(0, len(positions) - 2, 3):
-            x, y, z = positions[i:i + 3]
-            world = (matrix[0]*x + matrix[1]*y + matrix[2]*z + matrix[3],
-                     matrix[4]*x + matrix[5]*y + matrix[6]*z + matrix[7],
-                     matrix[8]*x + matrix[9]*y + matrix[10]*z + matrix[11])
-            radius_sq = max(radius_sq, sum((world[a] - center[a])**2 for a in range(3)))
-    return radius_sq ** .5
+    world = np.concatenate(world_points)
+    center = (world.min(axis=0) + world.max(axis=0)) / 2
+    return float(np.sqrt(((world - center) ** 2).sum(axis=1).max()))
 
 
 def build_inputs(mesh_name: str, fx: bool = False, textures: dict | None = None,
@@ -326,6 +338,7 @@ def build_inputs(mesh_name: str, fx: bool = False, textures: dict | None = None,
                  output_name: str | None = None,
                  design: str | None = None) -> dict:
     """Return the normalized inputs that determine a generated GLB."""
+    _check_mesh_names(mesh_name, overlay)
     design = resolve_design(mesh_name, design)
     if design and fx:
         raise ValueError("PET design presets cannot be applied to FX meshes")
@@ -382,16 +395,54 @@ def stop_process(process: subprocess.Popen, timeout: float = 2.0) -> None:
         pass
 
 
+class ProcessFailedError(subprocess.CalledProcessError):
+    """CalledProcessError whose message names the program and its last output.
+
+    The default message is just the (very long) argv repr, which hides why
+    Blender failed; queue jobs surface ``str(exc)`` to the user.
+    """
+
+    def __str__(self) -> str:
+        program = os.path.basename(str(self.cmd[0])) if self.cmd else "process"
+        message = f"{program} exited with status {self.returncode}"
+        if self.output:
+            message += "; last output:\n" + self.output
+        return message
+
+
+_ERROR_TAIL_LINES = 8
+
+
+def _start_process(cmd: list[str], **kwargs):
+    try:
+        return subprocess.Popen(cmd, **kwargs)
+    except FileNotFoundError as exc:
+        hint = " (set the BLENDER environment variable)" \
+            if cmd and cmd[0] == config.BLENDER_EXE else ""
+        raise FileNotFoundError(
+            exc.errno, f"executable not found: {cmd[0]}{hint}", cmd[0]) from exc
+
+
 def run_cmd(cmd: list[str], progress=None, cancel_event=None,
             process_callback=None) -> None:
     """Run a subprocess, stream progress, and optionally support cancellation."""
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("job cancelled")
     if progress is None and cancel_event is None:
-        subprocess.run(cmd, check=True)
+        # Output goes straight to the console, so the user already sees it.
+        p = _start_process(cmd)
+        try:
+            return_code = p.wait()
+        finally:
+            stop_process(p)
+        if return_code:
+            raise ProcessFailedError(return_code, cmd)
         return
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         text=True, bufsize=1)
+    # Blender writes UTF-8; the Windows locale codec would raise mid-stream on
+    # non-ASCII paths or object names, so decode explicitly and never fail.
+    p = _start_process(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, encoding="utf-8", errors="replace", bufsize=1)
+    tail: list[str] = []
     try:
         if process_callback:
             process_callback(p)
@@ -400,13 +451,16 @@ def run_cmd(cmd: list[str], progress=None, cancel_event=None,
                 stop_process(p)
                 raise CancelledError("job cancelled")
             line = line.strip()
-            if line and progress:
-                progress(line)
+            if line:
+                tail.append(line)
+                del tail[:-_ERROR_TAIL_LINES]
+                if progress:
+                    progress(line)
         return_code = p.wait()
         if cancel_event is not None and cancel_event.is_set():
             raise CancelledError("job cancelled")
         if return_code:
-            raise subprocess.CalledProcessError(return_code, cmd)
+            raise ProcessFailedError(return_code, cmd, output="\n".join(tail))
     finally:
         if p.poll() is None:
             stop_process(p)
@@ -459,6 +513,14 @@ def convert(mesh_name: str, gltf: bool = False, obj: bool = False,
         mesh_radius = json.load(f).get("bounds_radius", 100.)
     out_glb = os.path.join(model, f"{export_name}.glb")
     if run:
+        # Drop the previous provenance stamp first: if Blender fails part-way
+        # through overwriting the GLB, a still-matching stamp would make the
+        # next render reuse the broken model instead of rebuilding it.
+        build_stamp = os.path.join(work, f"{export_name}_build.json")
+        try:
+            os.remove(build_stamp)
+        except FileNotFoundError:
+            pass
         run_blender(scene_json, out_glb, gltf, obj, progress=progress,
                     cancel_event=cancel_event, process_callback=process_callback)
         if not os.path.isfile(out_glb) or os.path.getsize(out_glb) == 0:
@@ -480,20 +542,16 @@ def convert(mesh_name: str, gltf: bool = False, obj: bool = False,
                 if recipes:
                     cfg['particle_scene'] = prepare(recipes, work, cfg, check_cancelled)
             cfg_path = os.path.join(work, f'{export_name}_scene_cfg.json')
-            with open(cfg_path, 'w', encoding='utf-8') as f:
-                json.dump(cfg, f)
+            write_json_atomic(cfg_path, cfg)
             run_cmd([config.BLENDER_EXE, '--background', '--python-exit-code', '1',
                      '--python', config.RENDER_SCRIPT, '--', out_glb, work,
                      cfg_path, '--scene-only'], progress, cancel_event=cancel_event,
                     process_callback=process_callback)
-        with open(os.path.join(work, f"{export_name}_build.json"), "w",
-                  encoding="utf-8") as f:
-            json.dump({"version": config.MODEL_BUILD_VERSION,
-                       **build_inputs(mesh_name, fx=fx, textures=textures,
-                                      clip=clip, overlay=overlay,
-                                      hide_objects=hide_objects,
-                                      output_name=export_name,
-                                      design=design)}, f)
+        write_json_atomic(build_stamp, {
+            "version": config.MODEL_BUILD_VERSION,
+            **build_inputs(mesh_name, fx=fx, textures=textures, clip=clip,
+                           overlay=overlay, hide_objects=hide_objects,
+                           output_name=export_name, design=design)})
     return out_glb
 
 

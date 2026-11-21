@@ -10,12 +10,13 @@ Outputs are isolated under out/fx/effects/<name>/sprites/.
 """
 from __future__ import annotations
 
-import argparse
 import glob
 import math
 import os
 import sys
+import tempfile
 import zipfile
+import zlib
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -51,15 +52,32 @@ def _write_awp(zf: zipfile.ZipFile, member: str, name: str) -> str:
     dest_dir = os.path.join(config.FX_DIR, "awp", "by_archive", name)
     os.makedirs(dest_dir, exist_ok=True)
     dest = os.path.join(dest_dir, inner_name)
-    temp = dest + ".tmp"
+    # Every render calls this, and the web and CLI queues can render the same
+    # effect concurrently: leave an identical cached file untouched, and use a
+    # unique temp name so two writers never share (or delete) one temp file.
+    info = zf.getinfo(member)
+    if _file_crc(dest, info.file_size) == info.CRC:
+        return dest
+    fd, temp = tempfile.mkstemp(prefix=f".{inner_name}.", suffix=".tmp", dir=dest_dir)
     try:
-        with open(temp, "wb") as f:
+        with os.fdopen(fd, "wb") as f:
             f.write(zf.read(member))
         os.replace(temp, dest)
     finally:
         if os.path.exists(temp):
             os.remove(temp)
     return dest
+
+
+def _file_crc(path: str, expected_size: int) -> int | None:
+    """CRC-32 of ``path`` when it exists with ``expected_size`` bytes."""
+    try:
+        if os.path.getsize(path) != expected_size:
+            return None
+        with open(path, "rb") as f:
+            return zlib.crc32(f.read())
+    except OSError:
+        return None
 
 
 def ensure_awp(name: str) -> str:
@@ -85,7 +103,7 @@ def ensure_awp(name: str) -> str:
     if os.path.exists(standalone):
         return standalone
     archive_cache = os.path.join(config.FX_DIR, "awp", "by_archive", name)
-    cached = sorted(glob.glob(os.path.join(archive_cache, "*.awp")))
+    cached = sorted(glob.glob(os.path.join(glob.escape(archive_cache), "*.awp")))
     if len(cached) == 1:
         return cached[0]
     raise ValueError(f"awp not found for '{name}' (looked in fx/{name}.zip and fx/awp/)")
@@ -93,7 +111,7 @@ def ensure_awp(name: str) -> str:
 
 def extract_all() -> tuple[int, int]:
     """Unpack every fx/*.zip into an archive-isolated cache."""
-    zips = sorted(glob.glob(os.path.join(config.FX_DIR, "*.zip")))
+    zips = sorted(glob.glob(os.path.join(glob.escape(config.FX_DIR), "*.zip")))
     n = 0
     for zp in zips:
         name = os.path.splitext(os.path.basename(zp))[0]

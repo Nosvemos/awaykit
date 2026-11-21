@@ -29,7 +29,7 @@ from src.queue_client import DEFAULT_SERVER_URL, QueueClient, QueueClientError
 
 def _stems(directory: str, pattern: str) -> list[str]:
     return [os.path.splitext(os.path.basename(p))[0]
-            for p in sorted(glob.glob(os.path.join(directory, pattern)))]
+            for p in sorted(glob.glob(os.path.join(glob.escape(directory), pattern)))]
 
 
 def _resolve_meshes(args) -> list[str]:
@@ -109,6 +109,21 @@ def _print_job_result(server: str, result: dict | None) -> None:
         print("  Warnings: " + ", ".join(result["warnings"]))
 
 
+def _new_log_lines(seen: list[str], logs: list[str]) -> list[str]:
+    """Return the lines of ``logs`` that were not printed yet.
+
+    The server keeps only the most recent log lines, so once the log is full
+    each poll is a window shifted forward. Align on the longest suffix of what
+    was already printed; filtering by membership would drop repeated lines.
+    """
+    if logs[:len(seen)] == seen:
+        return logs[len(seen):]
+    for overlap in range(min(len(seen), len(logs)), 0, -1):
+        if seen[-overlap:] == logs[:overlap]:
+            return logs[overlap:]
+    return list(logs)
+
+
 def _watch_job(client: QueueClient, job_id: str, interval: float = 0.7) -> int:
     seen_logs = []
     last_status = None
@@ -126,11 +141,7 @@ def _watch_job(client: QueueClient, job_id: str, interval: float = 0.7) -> int:
                 last_status = status
                 last_position = position
             logs = job.get("log") or []
-            if logs[:len(seen_logs)] == seen_logs:
-                new_logs = logs[len(seen_logs):]
-            else:
-                new_logs = [line for line in logs if line not in seen_logs]
-            for line in new_logs:
+            for line in _new_log_lines(seen_logs, logs):
                 if line not in {"queued", "started"}:
                     print(f"  {line}")
             seen_logs = logs[:]
@@ -527,6 +538,10 @@ def main(argv=None):
             raise SystemExit(result)
     except QueueClientError as e:
         ap.exit(2, f"error: {e}\n")
+    except pipeline.ProcessFailedError as e:
+        # Blender's own output was already streamed to the console; a Python
+        # traceback through the orchestrator would only bury it.
+        ap.exit(1, f"error: {e}\n")
     except SystemExit as e:
         if isinstance(e.code, str):
             ap.exit(2, e.code + "\n")
