@@ -1,3 +1,4 @@
-# Development / CI dependencies
+# Development / CI dependencies. Keep in sync with [project.optional-dependencies].dev
 -r requirements.txt
 pytest>=7
+ruff==0.17.6   # pinned: rule behaviour changes between releases

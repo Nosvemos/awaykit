@@ -10,8 +10,10 @@ formats (`.obj` / `.gltf` / `.glb`). Fully scriptify the existing manual workflo
 - `textures/*.atf` — Adobe Texture Format (GPU texture container).
   Usually 4 channels per mesh: `diffuse`, `glow`, `normal`, `specular` (sometimes missing).
 
-Current mesh list (11): cubikon, devolarium, kristallin, kristallon, lordakia,
-lordakium, mordon, protegit, saimon, sibelon, sibelonit.
+Initial mesh list (11): cubikon, devolarium, kristallin, kristallon, lordakia,
+lordakium, mordon, protegit, saimon, sibelon, sibelonit. The local asset set has
+since grown to several hundred meshes plus `fx/` particle assets; run
+`do3d list` for the current inventory.
 
 ## Current Manual Workflow (to be automated)
 1. **ATF2PNG** for `.atf` → `.png`.
@@ -46,3 +48,5 @@ lordakium, mordon, protegit, saimon, sibelon, sibelonit.
 - `03_roadmap.md` — task plan broken down into phases.
 - `04_blender_scripts.md` — review of the existing 3 blender scripts.
 - `05_open_questions.md` — decisions that need to be clarified.
+- `06_darkorbit_profile_reference.md` — DarkOrbit shader/camera source audit, designs and
+  appearance presets.

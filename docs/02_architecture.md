@@ -6,27 +6,31 @@ Hybrid pipeline: pure-Python preprocessing (parse + decode) + Blender headless (
 ```
 src/
   atf/
-    decoder.py        # ATF → RGBA → PNG
-    dxt.py            # BC1/BC3 (DXT1/5) decode
+    decoder.py        # ATF → RGBA → PNG, including the BC1/BC3 (DXT1/5) decode
   awd/
     parser.py         # AWDc decompress + AWD2 block parse → intermediate model (dataclass)
     model.py          # Scene / Mesh / Node / Material dataclasses
-  blender/
+  blender/            # run inside Blender (bpy + stdlib only)
     build_scene.py    # (blender --background --python) import + material wire + empties + export
-  pipeline.py         # CLI orchestrator: meshes/ loop
+    render_sprites.py # turntable camera/lights, frame render, raw point coordinates
+    away_material.py  # Away3D/Stage3D shader equations as Blender nodes
+    away_particles.py # AWP particle quads inside the Blender scene
+  pipeline.py         # conversion orchestrator: ATF decode, scene JSON, Blender export
   cli.py              # unified command-line interface and queue controls
   queue_client.py     # stdlib HTTP client for the standalone CLI queue
-  config.py           # paths, blender exe, output format selection
-  render.py             # turntable sprite render orchestrator (Phase 5)
+  server.py           # stdlib web UI backend and job queues
+  config.py           # paths, blender exe, designs, render profiles and defaults
+  render.py           # turntable sprite render orchestrator (Phase 5)
   fx_render.py        # AWP ZIP selection, isolated extraction, effect frame export
   fx/
     awp.py            # AWP JSON parser and value samplers
     render.py         # particle simulation and 2D billboard compositor
+    scene.py          # samples AWP layers for the in-Blender particle scene
 web/
   index.html          # local UI for meshes, FX meshes, and particle effects
 out/
   <export-name>/  # defaults to the source mesh name
-    model/   <export-name>.glb (+textures/, gltf/, obj/)
+    model/   <export-name>.glb, <export-name>.blend (+textures/, gltf/, obj/)
     sprites/ <export-name>_1.png ... + <export-name>_Coords.json   # engine_/laserpoint_ coordinates
     work/    intermediate files (scene/cfg/meta json)
   fx/
@@ -70,8 +74,9 @@ different effect data.
 ## Decision 1 — ATF decode: our own decoder
 **Choice**: Write a pure-Python ATF decoder (DXT + LZMA).
 **Why**: Full automation is the goal; depending on the ATF2PNG GUI tool breaks automation.
-PIL cannot decode DXT → our own BC1/BC3 decoder (`atf/dxt.py`). For LZMA we use the Python
-stdlib `lzma`. The existing `cubikon_diffuse_512.png` serves as the validation reference.
+PIL cannot decode DXT → our own NumPy BC1/BC3 decoder (in `atf/decoder.py`). For LZMA we use
+the Python stdlib `lzma`; JPEG-XR endpoint planes are decoded with `imagecodecs`. The old
+`cubikon_diffuse_512.png` reference was deleted, so the output was verified visually.
 **Alternative**: If ATF2PNG.exe supports a CLI, call it via subprocess (fallback).
 
 ## Decision 2 — AWD parse: pure-Python AWD2 parser
@@ -107,13 +112,16 @@ path for the future.
 
 ## Flow (single mesh)
 ```
-1. atf.decoder: <mesh>_<channel>_512.atf → out/<mesh>/textures/*.png
+1. atf.decoder: <mesh>_<channel>_512.atf → out/<export-name>/model/textures/*.png
 2. awd.parser:  meshes/<mesh>.awd → Scene(meshes, nodes, materials)
-3. blender.build_scene: Scene + PNGs → import, wire, empties, export
-4. pipeline: validate output + <mesh>_points.json, log
+3. pipeline:    Scene + PNGs → out/<export-name>/work/<export-name>.scene.json
+4. blender.build_scene: scene JSON → import, wire, empties, export (.glb/.gltf/.obj/.blend)
 ```
+Reference-point screen coordinates are produced later by `render`
+(`sprites/<export-name>_Coords.json`), not by the conversion step.
 
 ## Dependencies
-- Python 3.14 (current), PIL/Pillow 12.2 (current), stdlib `zlib`/`lzma`/`struct`.
-- Blender 5.1.2 (Steam): `C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe`.
-  ⚠️ 5.x API differences (EEVEE, glTF operators) will be addressed in Phase 3.
+- Python 3.10+ with Pillow, NumPy and imagecodecs (`requirements.txt`); stdlib `zlib`/`lzma`/`struct`.
+- Blender 5.x, headless. Default path is the Steam install
+  `C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe`; override with `BLENDER`.
+  The 5.x API differences (EEVEE, glTF operators) were addressed in Phases 3 and 5.

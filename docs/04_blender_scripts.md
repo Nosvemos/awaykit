@@ -3,6 +3,10 @@
 There are 3 scripts. All of them are written to be run manually from the Blender Text Editor,
 with some values hardcoded. They should be parameterized when integrated into the pipeline.
 
+> Status: these scripts are personal reference material kept in the git-ignored
+> `blender_scripts/` folder. Their logic has been replaced by `src/blender/build_scene.py`
+> (Phase 3) and `src/blender/render_sprites.py` + `src/render.py` (Phase 5); see `03_roadmap.md`.
+
 ## 1. `mesh_to_plain_axes.py`
 **What it does**: Deletes MESH objects with the `engine_*` and `laserpoint_*` prefixes, and in their place
 creates a `PLAIN_AXES` Empty at the same world location, then parents it to the `main` object.

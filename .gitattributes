@@ -1,2 +1,14 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Binary game assets and outputs: never diff or normalize line endings.
+*.awd   binary
+*.atf   binary
+*.awp   binary
+*.zip   binary
+*.png   binary
+*.jpg   binary
+*.exr   binary
+*.glb   binary
+*.blend binary
+*.bin   binary

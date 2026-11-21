@@ -2,7 +2,8 @@
 
 ## Evidence (2026-09-26)
 
-Reference: `C:/Users/PC/Desktop/NosGalaxy_2012/reference/client/spacemap/main.swf`.
+Reference: `<reference-client>/spacemap/main.swf` from a locally kept DarkOrbit client
+(not distributed with this tool).
 SHA-256: `4010085bbe313f68fc2cf1e26ca89091619f3ca7195194e7ec8daecca94c7b58`.
 
 The earlier statement that this client lacked the rendering classes was wrong.
@@ -14,7 +15,7 @@ material, not runtime dependencies or files to redistribute with the tool.
 Reproduce from the supplied SWF (Java and the existing FFDec jar):
 
 ```powershell
-java -jar C:/Users/PC/Desktop/NosGalaxy_2012/tools/ffdec.jar -selectclass 'net.bigpoint.darkorbit.map.view3D.++,away3d.materials.methods.++,away3d.materials.passes.++,away3d.lights.++,away3d.cameras.lenses.++' -export script out/reference-as3 C:/Users/PC/Desktop/NosGalaxy_2012/reference/client/spacemap/main.swf
+java -jar <path-to>/ffdec.jar -selectclass 'net.bigpoint.darkorbit.map.view3D.++,away3d.materials.methods.++,away3d.materials.passes.++,away3d.lights.++,away3d.cameras.lenses.++' -export script out/reference-as3 <reference-client>/spacemap/main.swf
 ```
 
 Relevant classes under `net/bigpoint/darkorbit/map/view3D/`:
@@ -349,6 +350,9 @@ For unresampled source sprites, select the mesh directly and omit `--design`:
 `render goliath-spectrum --effect-preset frost --profile darkorbit --quality high
 --resolution 512 --samples 128 --frames 72 --start-angle 90 --mode ship`.
 The design-selector path automatically applies reference-size fitting when a local
-reference atlas is available. Direct mesh selection retains the rendered pixel density;
+reference atlas is available (`darkorbit` profile, explicit `--mode ship`, and a `--design` selected).
+The atlas `<client>/assets/spacemap/ships/{players|pets}/<mesh>_data.json` is looked up in
+`DARKORBIT_REFERENCE_CLIENT`, then in `../NosGalaxy_2012/client` next to the checkout; without
+it the fit is skipped and logged. Direct mesh selection retains the rendered pixel density;
 stable cropping removes empty borders without resizing. `pet-15` directly resolves
 the same shared PET textures, so it also supports this source-output workflow.

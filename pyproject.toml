@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,8 +8,27 @@ version = "0.1.0"
 description = "Convert DarkOrbit AWD/ATF assets to glb/gltf/obj and render turntable + particle sprites"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Nosvemos" }]
+keywords = ["darkorbit", "away3d", "awd", "atf", "blender", "gltf", "sprites"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+    "Topic :: Multimedia :: Graphics :: 3D Rendering",
+]
+# Keep in sync with requirements.txt (runtime) and requirements-dev.txt (dev).
 dependencies = [
     "Pillow>=10",
     "numpy>=1.26",
@@ -17,10 +36,66 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = [
+    "pytest>=7",
+    "ruff==0.17.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/Nosvemos/darkorbit-3d-model-tool"
+Repository = "https://github.com/Nosvemos/darkorbit-3d-model-tool"
+Issues = "https://github.com/Nosvemos/darkorbit-3d-model-tool/issues"
 
 [project.scripts]
 do3d = "src.cli:main"
 
 [tool.setuptools]
+# The import package is literally named `src`. The tool resolves meshes/,
+# textures/, fx/, out/ and web/ relative to the checkout (src/config.py ROOT),
+# so only editable installs (`pip install -e .`) are supported.
 packages = ["src", "src.atf", "src.awd", "src.blender", "src.fx"]
+
+# --- Ruff ---------------------------------------------------------------------
+# Lint rules are chosen for signal (bugs, dead code, py3.10+ idioms), not style.
+# The existing code uses hand-aligned continuation lines and trailing comments,
+# so `ruff format` is configured but NOT enforced: running it today would
+# rewrite ~3,400 lines across 33 files. Adopt it in one dedicated commit if wanted.
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+extend-exclude = ["meshes", "textures", "fx", "out", "blender_scripts"]
+
+[tool.ruff.lint]
+select = [
+    "E4", "E7", "E9", # pycodestyle: imports, statements, syntax errors
+    "F",              # pyflakes: undefined names, unused imports/variables
+    "W",              # pycodestyle warnings (trailing whitespace etc.)
+    "B",              # flake8-bugbear: likely bugs
+    "UP",             # pyupgrade, against target-version
+    "C4",             # flake8-comprehensions
+    "PIE",            # flake8-pie
+    "SIM",            # flake8-simplify (style-only rules ignored below)
+    "PLE", "PLW",     # pylint errors and warnings
+    "RUF",            # ruff-specific (mutable class defaults, etc.)
+    "T10",            # leftover debugger calls
+    "PGH",            # blanket noqa / type: ignore
+]
+ignore = [
+    "E501",    # line length is left to review; the formatter is not enforced
+    "B905",    # zip() strict= is noise in fixed-shape numeric code
+    "C408",    # dict()/list() calls are fine
+    "C420",    # dict.fromkeys preference is style
+    "PLW0108", # lambda wrappers are style
+    "PLW2901", # reassigning a loop variable is an accepted idiom here
+    "RUF005",  # list concatenation vs unpacking is style
+    "RUF007",  # zip vs itertools.pairwise is style
+    "RUF022",  # __all__ ordering is style
+    "RUF046",  # int(round(...)) is intentional and readable
+    "RUF059",  # unused names in tuple unpacking document the record layout
+    "SIM102",  # nested ifs are often clearer
+    "SIM105",  # try/except/pass vs contextlib.suppress is style
+    "SIM108",  # ternaries are not always clearer
+]
+
+[tool.ruff.format]
+quote-style = "preserve"

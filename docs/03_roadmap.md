@@ -67,24 +67,28 @@ A headless render module replacing the old 3 scripts (viewport-dependent, hardco
 
 ## Render usage
 ```
-python -m src.render sibelon                       # default turntable (72f, 256px, ortho)
+python -m src.render sibelon                       # default turntable (72f, 256px, perspective, darkorbit profile)
 python -m src.render sibelon --frames 32           # 32 frames = automatic 360/32° step (full turn)
-python -m src.render sibelon --resolution 1024 --samples 128 --persp
-python -m src.render sibelon --hdri city.exr --elevation 60 --azimuth 30 --margin 1.3
+python -m src.render sibelon --resolution 1024 --samples 128 --ortho
+python -m src.render sibelon --hdri city.exr --camera-model orbit --elevation 60 --azimuth 30 --margin 1.3
 python -m src.render sibelon --deg-per-frame 5 --start-angle 90 --emission 0.4
 python -m src.render --all
 ```
+`python -m src.render …` is equivalent to `do3d render …`. `--elevation`/`--azimuth` only
+apply to the `orbit` camera model; the default `darkorbit` model uses `--cam-tilt`/`--cam-pan`.
 Frame count is free; the step is automatic via `total_degrees / frames` (no missing/extra turn).
 HDRI: studio / city / courtyard / forest / interior / night / sunrise / sunset.
 CLI groups: turntable (frames/total-degrees/deg-per-frame/start-angle/frame-start),
 output-quality (resolution/samples/engine/view-transform/no-crop/no-transparent/origin),
 camera-lighting (hdri/world-strength/sun-energy/emission/elevation/azimuth/persp/margin).
+The current, complete flag list is in the README and `do3d render --help`.
 
 ## Output structure (grouped, professional)
 ```
-out/<mesh>/
+out/<mesh>/                   # or the --output-name basename
   model/
     <mesh>.glb               # primary, self-contained (embedded textures)
+    <mesh>.blend             # packed Blender scene (added later)
     textures/                # decoded source PNGs
     gltf/  <mesh>.gltf + .bin + textures
     obj/   <mesh>.obj + .mtl
@@ -93,7 +97,9 @@ out/<mesh>/
     <mesh>_Coords.json              # flat {point: [[x,y]|"OFF",...]}, engine_/laserpoint_ only
   work/                       # intermediate files (scene/cfg/meta json)
 ```
-Quality: EEVEE samples 96, **Standard view transform** (correct texture colors, not AgX/Filmic).
+Quality: EEVEE samples 96 (`medium` preset). Phase 5 used the **Standard view transform**; the
+later `darkorbit` profile renders with **Raw**, because Stage3D shader RGB must not be
+transformed again (see `06_darkorbit_profile_reference.md`).
 
 ## Phase 6 — Web UI ✅
 - [x] Simple, dependency-free local web server (`src/server.py`).
@@ -105,7 +111,7 @@ Quality: EEVEE samples 96, **Standard view transform** (correct texture colors, 
 - [x] Mesh overlay option (`--overlay`) to merge a secondary model on top of the main body (e.g. boss attachments).
 - [x] Turntable rotation bypass option (`--no-rotation`).
 - [x] Custom frame subsets option (`--anim-frame-start`, `--anim-frame-end`) to isolate animation intervals.
-- [x] Eeşzamanlı (synchronized) overlay animasyon oynatımı.
+- [x] Synchronized overlay animation playback.
 
 ## Phase 8 — Custom Lighting Controls & Quality Presets ✅
 - [x] Expose custom light values (`--sun-color`, `--world-color`, `--sun-energy`, `--world-strength`) in CLI and Web UI.

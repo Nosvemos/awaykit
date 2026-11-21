@@ -3,8 +3,9 @@
 ## ✅ Resolved Decisions
 1. **Blender path**: `C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe`
    — **Blender 5.1.2** (Steam, build 2026-05-19).
-   ⚠️ The current blender scripts use the old API (`BLENDER_EEVEE` → changed in 5.x,
-   glTF export operator names). To be adapted to the 5.x API in Phase 3/5.
+   The original blender scripts used an older API (EEVEE engine id, glTF export operator
+   names); `src/blender/` was written against the 5.x API in Phases 3/5. Any Blender 5.x
+   install can be used by setting the `BLENDER` environment variable.
 2. **Primary output**: **`.glb`** (embedded texture, empties+hierarchy preserved).
    `.gltf` and `.obj` are produced via an optional flag.
 3. **ATF decode**: **Our own pure-Python decoder** (DXT + LZMA). No external tool dependency.

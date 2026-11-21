@@ -37,15 +37,40 @@ repeatable command, while preserving auxiliary scene nodes (`engine_*`,
 | imagecodecs | ≥ 2024.1  | JPEG-XR decode                    |
 | Blender     | 5.x       | scene build, export, rendering    |
 
+Blender runs as a separate headless process, so it is not a pip dependency and
+is only needed for `convert` (without `--no-blender`) and `render`. Parsing,
+texture decoding, `fx`, `list`, `info` and the tests work without it. Windows is
+the primary platform; the Python side also runs on Linux/macOS.
+
 ## Installation
 
 ```bash
+git clone https://github.com/Nosvemos/darkorbit-3d-model-tool.git
+cd darkorbit-3d-model-tool
+python -m venv .venv && .venv\Scripts\activate   # optional; `source .venv/bin/activate` on Linux/macOS
 pip install -r requirements.txt     # runtime dependencies
 pip install -e .                    # optional: install the `do3d` command
 ```
 
-Blender is located at the default Steam path; override it with the `BLENDER`
-environment variable (see [`src/config.py`](src/config.py)).
+Install in editable mode (`-e`): the tool resolves `meshes/`, `textures/`, `fx/`,
+`out/` and `web/` relative to the checkout, so a regular (non-editable) install
+cannot find them.
+
+Place the game assets in the repository root, next to `src/`:
+
+```
+meshes/     *.awd ship/NPC/object meshes
+textures/   *.atf textures (<mesh>_<channel>_512.atf)
+fx/         fx_*.awd meshes, their .atf textures, and <effect>.zip particle archives
+```
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `BLENDER` | `C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe` | Path to the Blender executable ([`src/config.py`](src/config.py)). |
+| `DO3D_QUEUE_URL` | `http://127.0.0.1:8766` | Standalone CLI queue service used by `--queue` and `do3d queue`. |
+| `DARKORBIT_REFERENCE_CLIENT` | unset (then `../NosGalaxy_2012/client` is tried) | Optional DarkOrbit client folder whose sprite atlases are used for reference-size fitting with `--design … --mode ship` (see [the reference guide](docs/06_darkorbit_profile_reference.md)). |
 
 ## Quick start
 
@@ -77,11 +102,13 @@ same options as their subcommand.
 | `list`        | List meshes / fx meshes / effects / textures         |
 | `info`        | Inspect a mesh (objects, points, clips, textures)    |
 | `extract-awp` | Unpack `fx/*.zip` into archive-isolated `fx/awp/by_archive/` |
-| `queue`       | Start and manage the standalone CLI queue                |
-| `ui`          | Launch the local web UI                              |
+| `queue`       | Start and manage the standalone CLI queue            |
+| `ui`          | Launch the local web UI (`--host`, `--port`, `--no-browser`) |
 
 A mesh name (without extension) is the positional argument for `convert`,
-`render`, and `info`; omit it and pass `--all` to process the whole set.
+`render`, and `info`. For `convert` and `render`, omit it and pass `--all` to
+process the whole set (`--output-name` and `--design` then cannot be used).
+`do3d <command> --help` lists every option.
 
 ### `convert`
 
@@ -96,7 +123,10 @@ A mesh name (without extension) is the positional argument for `convert`,
 | `--clip NAME` | Include only one animation clip in the model.                     |
 | `--texture CHANNEL=NAME` | Override an ATF texture channel; repeat for more channels. |
 | `--design NAME` | Apply a supported PET/ship design. Includes custom yellow `pet-legend` and 13 source recipes for the five Goliath variants; see the reference guide. |
+| `--effect-preset NAME` | Appearance effect: `auto` (default; follows `--design`), `none`, `frost`, `inferno`, `legend`. |
+| `--effect-style NAME` | Particle styling: `softened` (default) or `source`.          |
 | `--output-name NAME` | Use a custom basename for exported files (a recognized file extension is stripped). Alias: `--export-name`. |
+| `--hide NAMES` | Comma-separated object names to exclude. Alias: `--hide-objects`.  |
 | `--queue`      | Submit this conversion to the standalone CLI queue.                |
 | `--follow`     | With `--queue`, stream status until this job finishes.              |
 | `--queue-server URL` | Select the CLI queue service (or set `DO3D_QUEUE_URL`).      |
@@ -137,7 +167,9 @@ A mesh name (without extension) is the positional argument for `convert`,
 | `--no-crop`             | off              | Disable the global stable crop.          |
 | `--no-transparent`      | off              | Render on an opaque background.          |
 | `--origin MODE`         | `TOP_LEFT`       | Coordinate origin (`TOP_LEFT`/`BOTTOM_LEFT`). |
-| `--quality NAME`        | `medium`         | Quality preset (`extra_low`/`low`/`medium`/`high`/`extra_high`/`custom`). |
+| `--quality NAME`        | `medium`         | Quality preset (`extra_low`/`low`/`medium`/`high`/`extra_high`/`custom`); sets resolution and samples, which explicit `--resolution`/`--samples` override. |
+| `--hide NAMES`          | —                | Comma-separated object names to exclude. Alias: `--hide-objects`. |
+| `--crop-align REF`      | —                | Reuse the stable crop of another render (export name or `*_meta.json` path). |
 
 **Camera & lighting**
 
@@ -149,12 +181,15 @@ A mesh name (without extension) is the positional argument for `convert`,
 | `--world-strength F` | 0.5           | World/background strength; does not control ship-material fill. |
 | `--ambient-strength F` | 0.5 (`darkorbit`) | Material ambient-fill strength, separate from world background. |
 | `--sun-energy F`     | 0.8 (`darkorbit`) | Source map diffuse multiplier. |
+| `--specular-strength F` | 1.1 (`darkorbit`) | Source map specular multiplier. |
 | `--emission F`       | 1.0           | Glow/emission map multiplier.            |
 | `--camera-model NAME`| `darkorbit`   | `darkorbit` Observer3D tilt/pan or `orbit`. |
 | `--cam-tilt D`       | 135           | DarkOrbit Observer3D camera tilt.        |
 | `--cam-pan D`        | 25            | DarkOrbit 3D map camera pan.             |
-| `--fov D`            | 30            | Perspective field of view.               |
+| `--fov D`            | 30            | Perspective field of view. Alias: `--cam-fov`. |
 | `--cam-distance D`   | 1740 (`darkorbit`) | Observer3D reference distance, before zoom. |
+| `--cam-zoom F`       | 1             | Observer3D zoom, clamped to 1–3.         |
+| `--camera-framing NAME` | `sprite`   | `sprite` crops/enlarges at game distance; `native` keeps the full game FOV. |
 | `--elevation D`      | 55            | Orbit-model camera elevation.            |
 | `--azimuth D`        | -90           | Orbit-model camera azimuth around Z.     |
 | `--persp` / `--ortho`| perspective   | Force camera projection.                 |
@@ -170,6 +205,19 @@ A mesh name (without extension) is the positional argument for `convert`,
 | `--overlay NAME`     | —             | Overlay another mesh (AWD) on top of the main model. |
 | `--texture CHANNEL=NAME` | —          | Override an ATF channel; repeat for more than one. |
 | `--design NAME` | —          | Apply a supported PET/ship design; the UI lists designs compatible with the selected mesh. |
+
+**Effects & appearance**
+
+| Option                 | Default    | Description                              |
+|------------------------|------------|------------------------------------------|
+| `--effect-preset NAME` | `auto`     | `auto` follows `--design`; `none`, `frost`, `inferno`, `legend`. |
+| `--effect-style NAME`  | `softened` | `softened` or `source` particle styling. |
+| `--effect-time S`      | 2          | Particle effect start time in seconds.   |
+| `--effect-fps F`       | 30         | Particle effect sampling rate.           |
+
+Appearance overrides (`--design-color`, `--body-tint`, `--rim-strength`,
+`--rim-power`, `--particle-color`, `--particle-intensity`, `--particle-scale`)
+are described under [Designs and appearance effects](#designs-and-appearance-effects).
 
 Bundled HDRIs: `studio` · `city` · `courtyard` · `forest` · `interior` · `night`
 · `sunrise` · `sunset`. Select one with `--hdri <name>.exr` or use `--use-hdri`
@@ -192,25 +240,7 @@ All defaults live in `RENDER_DEFAULTS`
 standalone CLI queue. Add `--follow` to stay attached to that job. Without
 `--queue`, these commands keep their direct, synchronous CLI behavior.
 
-PET Frozen/Inferno use `pet-15` and the shared PET ATFs. Rendering now uses
-material equations extracted from the bundled `main.swf`, including rim MIX,
-outline geometry and the original AWP particle layers with XYZ depth.
-Normal PET levels also resolve their shared `pet` texture set automatically.
-A custom yellow `pet-legend` is available. No ordinary PET Legend recipe exists in the inspected client; the Legend PET
-entries belong to other meshes and are deliberately not substituted.
-
-`convert` and `render` also write a packed **`.blend`** with the camera and source
-material nodes. The `.blend` contains the selected particle-time snapshot;
-rendering a sequence samples the effects per frame. Portable GLB/glTF/OBJ retain
-the base model/material, and do not carry the custom shader or particle system.
-
-The default DarkOrbit profile uses map **1-1** light values, a 1740-unit camera
-distance and a cropped sprite projection. `--camera-framing native` retains the
-full 30-degree game field of view. `--cam-zoom`, `--effect-time` and `--effect-fps`
-control game zoom and particle sampling. The default Raw colour transform is
-intentional: Stage3D shader RGB must not receive another sRGB/AgX transform.
-See [the source audit](docs/06_darkorbit_profile_reference.md) for equations,
-reproduction commands and remaining differences from a live game scene.
+### `queue`
 
 ```bash
 do3d queue serve                  # run this in a separate terminal
@@ -238,19 +268,83 @@ queue's history. It leaves queued and running jobs alone and keeps all output
 files. The web queue's **Clear history** button follows the same rule for its
 independent queue.
 
+`queue list` is also available as `queue status`; `queue watch` accepts
+`--interval SECONDS` (default 0.7), and `queue serve` accepts `--host` / `--port`
+(default `127.0.0.1:8766`).
+
+## Designs and appearance effects
+
+PET Frozen/Inferno use `pet-15` and the shared PET ATFs. Rendering uses
+material equations extracted from the game client's `main.swf`, including rim MIX,
+outline geometry and the original AWP particle layers with XYZ depth.
+Normal PET levels also resolve their shared `pet` texture set automatically.
+A custom yellow `pet-legend` is available. No ordinary PET Legend recipe exists in the inspected client; the Legend PET
+entries belong to other meshes and are deliberately not substituted.
+
+`convert` and `render` also write a packed **`.blend`** with the camera and source
+material nodes. The `.blend` contains the selected particle-time snapshot;
+rendering a sequence samples the effects per frame. Portable GLB/glTF/OBJ retain
+the base model/material, and do not carry the custom shader or particle system.
+
+The default DarkOrbit profile uses map **1-1** light values, a 1740-unit camera
+distance and a cropped sprite projection. `--camera-framing native` retains the
+full 30-degree game field of view. `--cam-zoom`, `--effect-time` and `--effect-fps`
+control game zoom and particle sampling. The default Raw colour transform is
+intentional: Stage3D shader RGB must not receive another sRGB/AgX transform.
+See [the source audit](docs/06_darkorbit_profile_reference.md) for equations,
+reproduction commands and remaining differences from a live game scene.
+
+Particle effects default to softened edges and a tighter Frozen halo. Use
+`--effect-style source` for source particle geometry; Inferno’s extra scattered
+cloud is also disabled in that mode. Ship design texture inheritance and the
+13 supported recipes are documented in [the reference guide](docs/06_darkorbit_profile_reference.md#ship-designs-and-softened-effects-2026-09-26).
+
+### Tunable appearance and mesh-wide effects
+
+The unsuffixed Frozen/Inferno/Legend presets now use the normal mesh textures,
+including Legend. All five Goliath families and normal PET have three tunable
+variants. Each has a Frost-style mist layer in its own colour. In Meshes and FX
+Meshes, **appearance effect** is separate from **design**. Automatic follows a
+supported design when one is selected; Frost, Inferno, and Legend also provide
+mesh-wide presets for models without a design recipe. Their particle size follows
+the visible mesh bounds, and the particle field is centered on the hull. Select a
+preset, then adjust body/rim colour, body tint, rim strength/power, and mist
+colour/intensity/size. **Reset preset** restores the preset values. Click Render
+or Convert to apply changes; these are not live changes to an already rendered PNG.
+Original game recipes remain available as `*-source` design presets.
+
+Centred effects in softened mode use one round halo with opacity increasing smoothly toward
+the centre, plus distributed wisps. The three generic palettes share this compact glow carrier;
+small spark layers have three times their source particle count. Camera-facing cloud quads
+remain planar behind the hull throughout rotation; effect cropping preserves faint alpha tails.
+Source-style sampling retains original particle counts and textures.
+
+Both CLI commands support `--design-color`, `--body-tint`, `--rim-strength`,
+`--rim-power`, `--particle-color`, `--particle-intensity`, and `--particle-scale`.
+Choose a mesh-wide look with `--effect-preset frost`, `inferno`, or `legend`; use
+`none` to disable effects. The default `auto` uses a selected design when it has
+an appearance recipe.
+See the [reference guide](docs/06_darkorbit_profile_reference.md#tunable-base-texture-presets)
+for ranges and examples. Procedural appearance/effects are stored in `.blend` and
+PNG; GLB retains the portable base material.
+
 ## Output structure
 
 ```
-out/<mesh>/
+out/<name>/               # <name> = --output-name, or the mesh name by default
   model/
-    <mesh>.glb            # primary, self-contained (textures embedded)
+    <name>.glb            # primary, self-contained (textures embedded)
+    <name>.blend          # packed Blender scene (source shader, camera, particle snapshot)
     textures/             # decoded source PNGs
-    gltf/                 # <mesh>.gltf + .bin + textures
-    obj/                  # <mesh>.obj + .mtl
+    gltf/                 # <name>.gltf + .bin + textures
+    obj/                  # <name>.obj + .mtl
   sprites/
-    <mesh>_1.png … _N.png
-    <mesh>_Coords.json    # per-frame reference-point screen positions
-  work/                   # intermediates (scene / config / meta JSON)
+    <name>_1.png … _N.png
+    <name>_Coords.json    # per-frame reference-point screen positions
+  work/                   # intermediates (scene / render config / meta JSON)
+out/fx/<fx-mesh>/         # same layout for `--fx` meshes
+out/fx/effects/<effect>/sprites/
+    <name>_1.png … _N.png, <name>_frames.zip   # `do3d fx` output
 ```
 
 `<mesh>_Coords.json` is a flat map of per-frame screen positions; `"OFF"` marks a
@@ -370,11 +464,26 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Tests run on synthetic AWD/ATF byte streams, so no game assets are required. They
-cover the AWD2 parser, the ATF decoder, the intermediate model, the render
-stable-crop / coordinate logic, the `.awp` particle parser, and the CLI. The
-Blender scripts are syntax-checked rather than executed. CI runs the suite on
-Python 3.10–3.12 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+Tests run on synthetic AWD/ATF byte streams, so no game assets or Blender are
+required. They cover the AWD2 parser, the ATF decoder, the intermediate model,
+the render stable-crop / coordinate logic, the `.awp` particle parser and
+renderer, appearance presets, the pipeline, the web/CLI queue server, and the
+CLI. The Blender scripts are byte-compiled rather than executed. CI runs the
+suite on Windows (Python 3.10, 3.12, 3.14) and Linux (Python 3.10, 3.14), plus a
+Ruff lint gate ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---------|-----|
+| `executable not found: ...blender.exe (set the BLENDER environment variable)` | Set `BLENDER` to the full path of `blender.exe` (or `blender` on Linux/macOS). |
+| `error: not found: .../meshes/<name>.awd` | Asset folders must sit in the repository root; check the name with `do3d list meshes`. |
+| `do3d` command not found | Run `pip install -e .` in the active environment, or use `python -m src`. |
+| `--queue` reports a connection error | Start `do3d queue serve` in another terminal, or point `DO3D_QUEUE_URL` / `--queue-server` at a running queue. |
+| `do3d ui` fails because the port is in use | Pick another port with `do3d ui --port 8770`. |
+| `fx` reports missing textures (white fallback) | The effect references an `.atf`/`.png` that is not in `fx/` or `textures/`. |
+| Colours look washed out or too dark | The `darkorbit` profile intentionally renders with the `Raw` view transform; use `--view-transform Standard` for a conventional look. |
 
 ## Documentation
 
@@ -386,6 +495,7 @@ Python 3.10–3.12 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 | [`docs/03_roadmap.md`](docs/03_roadmap.md)               | Phased implementation status         |
 | [`docs/04_blender_scripts.md`](docs/04_blender_scripts.md) | Notes on the original Blender scripts |
 | [`docs/05_open_questions.md`](docs/05_open_questions.md) | Resolved decisions & open questions  |
+| [`docs/06_darkorbit_profile_reference.md`](docs/06_darkorbit_profile_reference.md) | DarkOrbit shader/camera source audit, designs, appearance presets |
 
 ## License
 
@@ -396,38 +506,3 @@ Python 3.10–3.12 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 For educational and personal use. Game assets (`meshes/`, `textures/`, `fx/`) are
 the property of their respective owners and are **not** included in this
 repository.
-
-Particle effects default to softened edges and a tighter Frozen halo. Use
-`--effect-style source` for source particle geometry; Inferno’s extra scattered
-cloud is also disabled in that mode. Ship design texture inheritance and the
-13 supported recipes are documented in [the reference guide](docs/06_darkorbit_profile_reference.md#ship-designs-and-softened-effects-2026-09-26).
-
-
-### Tunable appearance and mesh-wide effects
-
-The unsuffixed Frozen/Inferno/Legend presets now use the normal mesh textures,
-including Legend. All five Goliath families and normal PET have three tunable
-variants. Each has a Frost-style mist layer in its own colour. In Meshes and FX
-Meshes, **appearance effect** is separate from **design**. Automatic follows a
-supported design when one is selected; Frost, Inferno, and Legend also provide
-mesh-wide presets for models without a design recipe. Their particle size follows
-the visible mesh bounds, and the particle field is centered on the hull. Select a
-preset, then adjust body/rim colour, body tint, rim strength/power, and mist
-colour/intensity/size. **Reset preset** restores the preset values. Click Render
-or Convert to apply changes; these are not live changes to an already rendered PNG.
-Original game recipes remain available as `*-source` design presets.
-
-Centred effects in softened mode use one round halo with opacity increasing smoothly toward
-the centre, plus distributed wisps. The three generic palettes share this compact glow carrier;
-small spark layers have three times their source particle count. Camera-facing cloud quads
-remain planar behind the hull throughout rotation; effect cropping preserves faint alpha tails.
-Source-style sampling retains original particle counts and textures.
-
-Both CLI commands support `--design-color`, `--body-tint`, `--rim-strength`,
-`--rim-power`, `--particle-color`, `--particle-intensity`, and `--particle-scale`.
-Choose a mesh-wide look with `--effect-preset frost`, `inferno`, or `legend`; use
-`none` to disable effects. The default `auto` uses a selected design when it has
-an appearance recipe.
-See the [reference guide](docs/06_darkorbit_profile_reference.md#tunable-base-texture-presets)
-for ranges and examples. Procedural appearance/effects are stored in `.blend` and
-PNG; GLB retains the portable base material.

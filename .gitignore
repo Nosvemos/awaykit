@@ -12,31 +12,51 @@
 # --- Personal Blender scripts ---
 blender_scripts/
 
-# --- Render output ---
+# --- Render / export output (normally under out/) ---
 RenderOutput/
 *.png
 *.glb
 *.gltf
 *.obj
+*.mtl
+*.blend
+*.blend[0-9]
+# documentation images are the exception
+!docs/**/*.png
 
 # --- Python ---
 __pycache__/
 *.py[cod]
 *.egg-info/
+*.egg
+.eggs/
+build/
+dist/
 .venv/
 venv/
 env/
+.env
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
 
 # --- OS / editor ---
 .DS_Store
 Thumbs.db
+desktop.ini
 .vscode/
 .idea/
 *.swp
+*.swo
+*~
 
 commitmsg.tmp
 
+# --- Local agent / tool settings ---
 .claude/launch.json
+.claude/settings.local.json
