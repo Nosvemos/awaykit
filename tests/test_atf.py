@@ -239,3 +239,25 @@ def test_full_roundtrip():
     assert (rgba[..., 3] == 255).all()       # opaque alpha
     # all-zero indices -> color0 everywhere (JXR is near-lossless here)
     assert np.allclose(rgba[..., :3], c0, atol=12)
+
+
+def test_strip_index_keeps_leading_byte_and_drops_trailing_padding():
+    from do3d.atf.decoder import _strip_index
+    assert _strip_index(b"\x55\x01\x02\x03\x00\x00", 4) == b"\x55\x01\x02\x03"
+    assert _strip_index(b"\x55\x01", 4) == b"\x55\x01"
+
+
+def test_full_roundtrip_with_trailing_index_padding():
+    """Extra LZMA output bytes are trailing zero padding, not a leading flag."""
+    pytest.importorskip("imagecodecs")
+    w = h = 8
+    bw, bh = w // 4, h // 4
+    endpoints = np.zeros((2 * bh, bw, 3), np.uint8)
+    endpoints[:bh] = (200, 100, 50)        # colour0
+    endpoints[bh:] = (20, 220, 120)        # colour1
+    # block 0 row 0 selects colour1 (0b01010101); everything else colour0.
+    index_bytes = bytes([0x55]) + bytes(bw * bh * 4 - 1)
+    rgba = decode(synth.atf_file(w, h, endpoints, index_bytes, trailing_padding=2))
+    assert np.allclose(rgba[0, :4, :3], (20, 220, 120), atol=12)
+    assert np.allclose(rgba[1, :4, :3], (200, 100, 50), atol=12)
+    assert np.allclose(rgba[0, 4:, :3], (200, 100, 50), atol=12)

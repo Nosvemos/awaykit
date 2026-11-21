@@ -21,6 +21,8 @@ import numpy as np
 from PIL import Image
 
 from . import awp
+from ..errors import UserError
+from ..outputs import frame_files
 
 T_TIME = "ParticleTimeNodeSubParser"
 T_VEL = "ParticleVelocityNodeSubParser"
@@ -514,23 +516,19 @@ def _to_rgba8(canvas):
 
 def _remove_stale_frames(out_dir: str, name: str):
     """Delete <name>_<n>.png from an earlier run, but not <name>_other_<n>.png."""
-    prefix = name + "_"
-    for entry in os.listdir(out_dir):
-        stem, ext = os.path.splitext(entry)
-        if (ext.lower() == ".png" and stem.startswith(prefix)
-                and stem[len(prefix):].isdigit()):
-            os.remove(os.path.join(out_dir, entry))
+    for path in frame_files(out_dir, name):
+        os.remove(path)
 
 
 def render_effect(effect: awp.Effect, out_dir: str, fx_dir: str, textures_dir: str,
                   frames: int = 30, resolution: int = 256, margin: float = 1.2,
                   warnings: list[str] | None = None, cancel_check=None):
     if not isinstance(frames, int) or not 1 <= frames <= 600:
-        raise ValueError("frames must be between 1 and 600")
+        raise UserError("frames must be between 1 and 600")
     if not isinstance(resolution, int) or not 16 <= resolution <= 2048:
-        raise ValueError("resolution must be between 16 and 2048 pixels")
+        raise UserError("resolution must be between 16 and 2048 pixels")
     if not math.isfinite(margin) or not 0.05 <= margin <= 10.0:
-        raise ValueError("margin must be between 0.05 and 10")
+        raise UserError("margin must be between 0.05 and 10")
     os.makedirs(out_dir, exist_ok=True)
     _remove_stale_frames(out_dir, effect.name)  # frame set must match this run
     tex = TextureCache(fx_dir, textures_dir)

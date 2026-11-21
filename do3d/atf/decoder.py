@@ -150,8 +150,13 @@ def _color_endpoints(jxr_block: bytes) -> np.ndarray:
 
 
 def _strip_index(raw_bytes: bytes, n: int) -> bytes:
-    """LZMA index streams are n bytes; some carry one leading flag byte."""
-    return raw_bytes[1:1 + n] if len(raw_bytes) > n else raw_bytes[:n]
+    """Return the n-byte LZMA index stream.
+
+    Some streams decompress to a few extra bytes; across the game's textures
+    those are always trailing zero padding, never a leading flag byte, so the
+    payload always starts at byte 0.
+    """
+    return raw_bytes[:n]
 
 
 def _alpha_palette(a0: np.ndarray, a1: np.ndarray) -> np.ndarray:

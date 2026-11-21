@@ -9,13 +9,12 @@ browser can preview sprite turntables and download the glb.
 from __future__ import annotations
 
 import email.utils
-import glob
+import errno
 import hashlib
 import ipaddress
 import json
 import os
 import queue
-import re
 import shutil
 import socket
 import stat
@@ -32,6 +31,8 @@ from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit
 from do3d import config, fx_render, pipeline
 from do3d import render as render_mod
 from do3d.awd import parse_file
+from do3d.errors import UserError
+from do3d.outputs import awd_stems, frame_files, frame_pattern, natural_key, stems
 
 if os.name == "nt":
     import msvcrt
@@ -39,10 +40,6 @@ else:
     import fcntl
 
 WEB_DIR = config.WEB_DIR  # ships inside the package (do3d/web/index.html)
-_NUM = re.compile(r"(\d+)")
-_PROFILE_OVERRIDE_KEYS = {
-    key for profile in config.RENDER_PROFILES.values() for key in profile
-}
 MAX_BODY_BYTES = 1 << 20          # job bodies are a few KB of options
 _FINISHED = frozenset({"done", "error", "cancelled"})
 _HISTORY_LIMIT = 200              # finished job records kept in memory
@@ -67,13 +64,7 @@ class RequestError(Exception):
         self.message = message
 
 
-def _stems(directory, pattern):
-    return [os.path.splitext(os.path.basename(p))[0]
-            for p in sorted(glob.glob(os.path.join(directory, pattern)))]
-
-
-def _natural(name):
-    return [int(t) if t.isdigit() else t for t in _NUM.split(name)]
+_natural = natural_key
 
 
 def _rel_url(abs_path):
@@ -187,9 +178,7 @@ def _reject_json_constant(name):
 
 
 def _frame_urls(sprites_dir, name):
-    files = sorted(glob.glob(os.path.join(sprites_dir, f"{name}_*.png")),
-                   key=lambda p: _natural(os.path.basename(p)))
-    return [_rel_url(p) for p in files]
+    return [_rel_url(p) for p in frame_files(sprites_dir, name)]
 
 
 # --- API handlers (return python objects, serialised as JSON) ---------------
@@ -204,7 +193,12 @@ def api_list(q):
     if kind not in groups:
         kind = "meshes"
     directory, pattern = groups[kind]
-    return {"kind": kind, "items": _stems(directory, pattern)}
+    if pattern == "*.awd":
+        # Prefab3D text stubs share the .awd extension but cannot be parsed.
+        items, _stubs = awd_stems(directory)
+    else:
+        items = stems(directory, pattern)
+    return {"kind": kind, "items": items}
 
 
 def api_info(q):
@@ -238,7 +232,7 @@ def api_textures(q):
     """All available ATF basenames (textures/ + fx/), for the manual picker."""
     names = set()
     for d in (config.TEXTURES_DIR, config.FX_DIR):
-        names.update(_stems(d, "*.atf"))
+        names.update(stems(d, "*.atf"))
     return {"items": sorted(names)}
 
 
@@ -277,12 +271,12 @@ def api_render(body, progress=None, control=None):
     # Profile-controlled browser fields are defaults, not user overrides.
     # Only fields the user edited after selecting a preset are sent in this
     # explicit map; this also keeps older open UI tabs from masking the preset.
-    for key in _PROFILE_OVERRIDE_KEYS:
+    for key in config.PROFILE_OVERRIDE_KEYS:
         ov.pop(key, None)
     profile_overrides = body.get("profile_overrides")
     if isinstance(profile_overrides, dict):
         for key, value in profile_overrides.items():
-            if key in _PROFILE_OVERRIDE_KEYS and value is not None:
+            if key in config.PROFILE_OVERRIDE_KEYS and value is not None:
                 ov[key] = value
     sprites = render_mod.render(name, ov, fx=fx, textures=body.get("textures") or None,
                                 design=body.get("design") or None,
@@ -309,7 +303,7 @@ def api_render(body, progress=None, control=None):
 def api_fx(body, progress=None, control=None):
     name = body["name"]
     if progress:
-        progress("simulating particles…")
+        progress("simulating particles...")
     warnings = []
     sprites = fx_render.render(name, int(body.get("frames", 30)),
                                int(body.get("resolution", 256)),
@@ -443,12 +437,18 @@ def _reserve_output_locked(jid: str, endpoint: str, body: dict) -> tuple[str, st
         cleanup = {"kind": "effect", "base": base, "directory": sprites_dir,
                    "export_name": export_name}
     else:
-        output_path = config.mesh_dir(export_name, base)
-        cleanup = {"kind": "tree", "base": base, "path": output_path}
-        if endpoint == "/api/convert" and not body.get("run", True) and \
-                os.path.lexists(output_path):
-            cleanup["preserve_existing"] = True
+        cleanup = {"kind": "files", "base": base,
+                   "path": config.mesh_dir(export_name, base),
+                   "subdirs": list(_JOB_OUTPUT_SUBDIRS[endpoint])}
     return export_name, key, cleanup
+
+
+#: Sub-folders of out/<export>/ a mesh job may write. A convert never touches
+#: sprites/, so earlier sprites survive it; a render may rebuild the model.
+_JOB_OUTPUT_SUBDIRS = {
+    "/api/convert": ("model", "work"),
+    "/api/render": ("model", "sprites", "work"),
+}
 
 
 def _remove_output_path(path: str) -> None:
@@ -475,36 +475,113 @@ def _output_path(base: str, path: str) -> str:
 def _effect_output_names(directory: str, export_name: str) -> list[str]:
     if not os.path.isdir(directory):
         return []
-    frame_pattern = re.compile(rf"^{re.escape(export_name)}_\d+\.png$", re.IGNORECASE)
+    frames = frame_pattern(export_name)
     archive_names = {f"{export_name}_frames.zip".casefold(),
                      f"{export_name}_frames.zip.tmp".casefold()}
     return [filename for filename in os.listdir(directory)
-            if frame_pattern.fullmatch(filename) or filename.casefold() in archive_names]
+            if frames.fullmatch(filename) or filename.casefold() in archive_names]
+
+
+def _walk_output_files(target: str, subdirs) -> tuple[list[str], list[str]]:
+    """Relative paths of the regular files and folders under ``target/<subdir>``.
+
+    Symlinks are refused: rollback must never write through one.
+    """
+    files, dirs = [], []
+    for sub in subdirs:
+        root = os.path.join(target, sub)
+        if os.path.islink(root):
+            raise OSError(f"Refusing to back up symlink output: {root}")
+        if not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirs.append(os.path.relpath(dirpath, target))
+            for name in dirnames + filenames:
+                path = os.path.join(dirpath, name)
+                if os.path.islink(path):
+                    raise OSError(f"Refusing to back up symlink output: {path}")
+            files.extend(os.path.relpath(os.path.join(dirpath, name), target)
+                         for name in filenames)
+    return files, dirs
+
+
+def _file_state(path: str):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return [info.st_size, info.st_mtime_ns]
+
+
+def _begin_files_update(job: dict, base: str, spec: dict) -> None:
+    """Copy the files a mesh job may overwrite so a failure can roll back.
+
+    Files stay in place: the job reuses its own GLB/.blend/build stamp and the
+    previous crop metadata, sprites are untouched by a convert, and nothing is
+    renamed while another reader (e.g. the server streaming a GLB) holds it.
+    """
+    target = _output_path(base, spec["path"])
+    backup = {"kind": "files", "directory": None, "target": target,
+              "existed": os.path.isdir(target), "files": {}, "dirs": []}
+    if backup["existed"]:
+        files, dirs = _walk_output_files(target, spec["subdirs"])
+        backup["dirs"] = dirs
+        if files:
+            backup["directory"] = tempfile.mkdtemp(
+                prefix=".darkorbit-output-backup-", dir=base)
+            try:
+                for rel in files:
+                    source = os.path.join(target, rel)
+                    copy = os.path.join(backup["directory"], rel)
+                    os.makedirs(os.path.dirname(copy), exist_ok=True)
+                    shutil.copy2(source, copy)
+                    backup["files"][rel] = _file_state(source)
+            except BaseException:
+                _remove_output_path(backup["directory"])
+                raise
+    job["_output_backup"] = backup
+    job["_output_started"] = True
+
+
+def _rollback_files_update(job: dict, spec: dict) -> int:
+    """Undo a failed mesh job: drop files it created, restore those it changed."""
+    backup = job["_output_backup"]
+    target = _output_path(os.path.realpath(spec["base"]), spec["path"])
+    if not backup["existed"]:
+        if not os.path.lexists(target):
+            return 0
+        _remove_output_path(target)
+        return 1
+    files, dirs = _walk_output_files(target, spec["subdirs"])
+    changed = 0
+    for rel in files:
+        if rel not in backup["files"]:
+            os.remove(os.path.join(target, rel))
+            changed += 1
+    for rel, state in backup["files"].items():
+        path = os.path.join(target, rel)
+        if _file_state(path) != state:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.replace(os.path.join(backup["directory"], rel), path)
+            changed += 1
+    kept_dirs = set(backup["dirs"])
+    for rel in sorted(dirs, key=len, reverse=True):
+        if rel not in kept_dirs:
+            try:
+                os.rmdir(os.path.join(target, rel))
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                    raise
+    return changed
 
 
 def _begin_output_update(job: dict) -> None:
-    """Move the previous export aside before writing the canonical basename."""
+    """Prepare to roll back the files this job writes if it fails."""
     spec = job.get("cleanup") or {}
     base = os.path.realpath(spec.get("base", ""))
     os.makedirs(base, exist_ok=True)
-    if spec.get("kind") == "tree":
-        target = _output_path(base, spec["path"])
-        if spec.get("preserve_existing") and os.path.lexists(target):
-            # --no-blender writes scene intermediates but does not replace the
-            # existing GLB/export folder; leave that folder in place.
-            job["_output_started"] = False
-            return
-        if os.path.lexists(target):
-            backup_dir = tempfile.mkdtemp(prefix=".darkorbit-output-backup-", dir=base)
-            backup_path = os.path.join(backup_dir, os.path.basename(target))
-            try:
-                os.replace(target, backup_path)
-            except BaseException:
-                _remove_output_path(backup_dir)
-                raise
-            job["_output_backup"] = {"kind": "tree", "directory": backup_dir,
-                                     "path": backup_path}
-        job["_output_started"] = True
+    if spec.get("kind") == "files":
+        _begin_files_update(job, base, spec)
         return
 
     if spec.get("kind") == "effect":
@@ -541,6 +618,13 @@ def _restore_output_update(job: dict) -> tuple[int, bool]:
     """Discard failed partial output and restore the last successful export."""
     if not job.pop("_output_started", False):
         return 0, True
+    spec = job.get("cleanup") or {}
+    if spec.get("kind") == "files":
+        try:
+            removed = _rollback_files_update(job, spec)
+        except (OSError, ValueError, KeyError):
+            return -1, False
+        return removed, _discard_output_backup(job)
     removed = _cleanup_job_outputs(job)
     if removed < 0:
         return removed, False
@@ -548,10 +632,7 @@ def _restore_output_update(job: dict) -> tuple[int, bool]:
     if not backup:
         return removed, True
     try:
-        if backup["kind"] == "tree":
-            target = _output_path(job["cleanup"]["base"], job["cleanup"]["path"])
-            os.replace(backup["path"], target)
-        else:
+        if backup["kind"] == "effect":
             target_directory = _output_path(job["cleanup"]["base"],
                                             backup["target_directory"])
             os.makedirs(target_directory, exist_ok=True)
@@ -571,7 +652,8 @@ def _discard_output_backup(job: dict) -> bool:
         job.pop("_output_started", None)
         return True
     try:
-        _remove_output_path(backup["directory"])
+        if backup.get("directory"):
+            _remove_output_path(backup["directory"])
         job.pop("_output_backup", None)
         job.pop("_output_started", None)
         return True
@@ -584,12 +666,6 @@ def _cleanup_job_outputs(job: dict) -> int:
     spec = job.get("cleanup") or {}
     try:
         base = os.path.realpath(spec.get("base", ""))
-        if spec.get("kind") == "tree":
-            path = _output_path(base, spec.get("path", ""))
-            if not os.path.lexists(path):
-                return 0
-            _remove_output_path(path)
-            return 1
         if spec.get("kind") == "effect":
             directory = _output_path(base, spec.get("directory", ""))
             removed = 0
@@ -672,17 +748,17 @@ def _job_worker():
                     job["result"] = None
                     job["status"] = "cancelled"
                     if not restored:
-                        job["log"].append("cancelled · output rollback needs attention")
+                        job["log"].append("cancelled - output rollback needs attention")
                     else:
                         job["log"].append(
-                            f"cancelled · cleaned {removed} output item(s)" if removed
-                            else "cancelled · partial outputs cleaned")
+                            f"cancelled - cleaned {removed} output item(s)" if removed
+                            else "cancelled - partial outputs cleaned")
             else:
                 with _LOCK:
                     job["error"] = str(e) or e.__class__.__name__
                     job["status"] = "error"
                     if not restored:
-                        job["log"].append("failed · output rollback needs attention")
+                        job["log"].append("failed - output rollback needs attention")
         finally:
             with _LOCK:
                 job["process"] = None
@@ -847,7 +923,7 @@ def api_cancel_job(jid: str):
         pipeline.stop_process(process)
     if queued_cancel:
         with _LOCK:
-            job["log"].append("cancelled · no output was created")
+            job["log"].append("cancelled - no output was created")
             _release_reservation_locked(job)
     return {"ok": True, "status": "cancelling" if not queued_cancel else "cancelled"}
 
@@ -896,6 +972,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(exc.status, {"error": exc.message})
         if isinstance(exc, FileNotFoundError):
             return self._send(404, {"error": "not found"})
+        if isinstance(exc, UserError):   # e.g. /api/info on a Prefab3D stub
+            return self._send(400, {"error": str(exc)})
         # The handler silences request logging, so keep the cause on stderr.
         traceback.print_exc()
         self._send(500, {"error": str(exc) or exc.__class__.__name__})
@@ -1073,13 +1151,46 @@ def _warn_if_exposed(host: str) -> None:
               "start renders and read the out/ folder", file=sys.stderr)
 
 
+class LocalHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that refuses a port another process already uses.
+
+    HTTPServer sets SO_REUSEADDR, which on Windows lets a second server bind
+    the very same port silently (requests then go to either process). There
+    the socket is made exclusive instead.
+    """
+
+    if os.name == "nt":
+        allow_reuse_address = False
+
+        def server_bind(self):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+
+# EADDRINUSE, or on Windows WSAEADDRINUSE / WSAEACCES (port held exclusively).
+_ADDRESS_IN_USE = {errno.EADDRINUSE, 10048, 10013}
+
+
+def make_server(host: str, port: int, handler) -> LocalHTTPServer:
+    """Bind ``handler`` on ``host:port``; a port in use is a clear user error."""
+    try:
+        return LocalHTTPServer((host, port), handler)
+    except OSError as exc:
+        codes = {exc.errno, getattr(exc, "winerror", None)}
+        if codes & _ADDRESS_IN_USE:
+            raise UserError(
+                f"port {port} on {host} is already in use (is another `do3d ui` or "
+                "`do3d queue serve` running?); stop it or pass --port") from exc
+        raise
+
+
 def _browser_host(host: str) -> str:
     return "127.0.0.1" if host in {"", "0.0.0.0", "::"} else host
 
 
 def serve_queue(host="127.0.0.1", port=8766):
     """Run a headless queue instance for CLI jobs, separate from the web UI."""
-    httpd = ThreadingHTTPServer((host, port), QueueHandler)
+    httpd = make_server(host, port, QueueHandler)
     url = f"http://{_browser_host(host)}:{port}"
     _warn_if_exposed(host)
     print(f"DarkOrbit 3D CLI queue -> {url}  (Ctrl+C to stop)")
@@ -1093,7 +1204,7 @@ def serve_queue(host="127.0.0.1", port=8766):
 
 
 def serve(host="127.0.0.1", port=8765, open_browser=True):
-    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd = make_server(host, port, Handler)
     url = f"http://{_browser_host(host)}:{port}"
     _warn_if_exposed(host)
     print(f"DarkOrbit 3D tool UI -> {url}  (Ctrl+C to stop)")

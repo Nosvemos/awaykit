@@ -22,13 +22,14 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from do3d import config
+from do3d.errors import UserError
 from do3d.fx import awp as awp_mod
 from do3d.fx import render as fx_render
 
 
 def _archive_name(name: str) -> str:
     if not name or name in {".", ".."} or os.path.basename(name) != name:
-        raise ValueError("effect name must be a file basename")
+        raise UserError("effect name must be a file basename")
     return name
 
 
@@ -43,7 +44,7 @@ def _awp_member(zf: zipfile.ZipFile, name: str) -> str | None:
         return exact[0]
     if len(members) == 1:
         return members[0]
-    raise ValueError(f"{name}.zip contains multiple .awp files and none is named {name}.awp")
+    raise UserError(f"{name}.zip contains multiple .awp files and none is named {name}.awp")
 
 
 def _write_awp(zf: zipfile.ZipFile, member: str, name: str) -> str:
@@ -94,9 +95,9 @@ def ensure_awp(name: str) -> str:
                 member = _awp_member(zf, name)
                 if member:
                     return _write_awp(zf, member, name)
-                raise ValueError(f"{name}.zip contains no .awp file")
+                raise UserError(f"{name}.zip contains no .awp file")
         except zipfile.BadZipFile as e:
-            raise ValueError(f"invalid effect archive: {name}.zip") from e
+            raise UserError(f"invalid effect archive: {name}.zip") from e
 
     # Preserve support for users who provide a standalone AWP without a ZIP.
     standalone = os.path.join(config.FX_DIR, "awp", f"{name}.awp")
@@ -106,7 +107,7 @@ def ensure_awp(name: str) -> str:
     cached = sorted(glob.glob(os.path.join(glob.escape(archive_cache), "*.awp")))
     if len(cached) == 1:
         return cached[0]
-    raise ValueError(f"awp not found for '{name}' (looked in fx/{name}.zip and fx/awp/)")
+    raise UserError(f"awp not found for '{name}' (looked in fx/{name}.zip and fx/awp/)")
 
 
 def extract_all() -> tuple[int, int]:
@@ -128,11 +129,11 @@ def extract_all() -> tuple[int, int]:
 
 def validate_options(frames: int, resolution: int, margin: float) -> None:
     if not 1 <= frames <= 600:
-        raise ValueError("frames must be between 1 and 600")
+        raise UserError("frames must be between 1 and 600")
     if not 16 <= resolution <= 2048:
-        raise ValueError("resolution must be between 16 and 2048 pixels")
+        raise UserError("resolution must be between 16 and 2048 pixels")
     if not math.isfinite(margin) or not 0.05 <= margin <= 10.0:
-        raise ValueError("margin must be between 0.05 and 10")
+        raise UserError("margin must be between 0.05 and 10")
 
 
 def frames_archive_path(sprites_dir: str, export_name: str) -> str:

@@ -394,3 +394,44 @@ def test_render_saves_blend_only_when_scene_inputs_change(tmp_path, monkeypatch)
     render_mod.render("dummy", {"stable_crop": False, "crop_padding": 9})  # post-only
     render_mod.render("dummy", {"stable_crop": False, "resolution": 128})  # new scene
     assert saved == [blend, None, None, blend]
+
+
+def test_identical_render_with_hide_objects_reuses_glb(tmp_path, monkeypatch):
+    """Per-run build options are recorded in the build stamp; a repeat with
+    the same options must not rebuild the GLB, a changed option must."""
+    import json
+    import os
+    from do3d import render as render_mod
+    from do3d import config, pipeline
+
+    monkeypatch.setattr(config, "OUT_DIR", str(tmp_path))
+    built = []
+
+    def fake_convert(mesh, fx=False, textures=None, clip=None, overlay=None,
+                     output_name=None, hide_objects=None, design=None, **_kwargs):
+        built.append(list(hide_objects or []))
+        model = config.model_dir(output_name, str(tmp_path))
+        work = config.work_dir(output_name, str(tmp_path))
+        os.makedirs(model, exist_ok=True)
+        os.makedirs(work, exist_ok=True)
+        glb = os.path.join(model, f"{output_name}.glb")
+        with open(glb, "wb") as f:
+            f.write(b"glb")
+        stamp = {"version": config.MODEL_BUILD_VERSION,
+                 **pipeline.build_inputs(mesh, fx=fx, textures=textures, clip=clip,
+                                         overlay=overlay, hide_objects=hide_objects,
+                                         output_name=output_name, design=design)}
+        with open(os.path.join(work, f"{output_name}_build.json"), "w") as f:
+            json.dump(stamp, f)
+        return glb
+
+    sprites = config.sprites_dir("dummy", str(tmp_path))
+    monkeypatch.setattr(render_mod, "convert", fake_convert)
+    monkeypatch.setattr(render_mod, "run_cmd", lambda *a, **k: _write_raw(
+        sprites, "dummy", {"resolution": 32, "frames": [], "points": {}}))
+
+    render_mod.render("dummy", {"stable_crop": False, "hide_objects": ["engine_0"]})
+    render_mod.render("dummy", {"stable_crop": False, "hide_objects": ["engine_0"]})
+    assert built == [["engine_0"]]
+    render_mod.render("dummy", {"stable_crop": False, "hide_objects": ["engine_1"]})
+    assert built == [["engine_0"], ["engine_1"]]

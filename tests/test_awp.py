@@ -72,13 +72,17 @@ def test_color_transform_nested_and_offsets():
     assert (o_r, og, ob, oa) == (0.0, 0.0, pytest.approx(0.2), 1.0)
 
 
-def test_segmented_color_transform_flags_and_clamp():
+def test_renderer_segmented_color_flags_and_clamp():
+    """The renderer samples a segmented colour curve once per particle."""
+    from do3d.fx import render as fxr
     node = {"usesMultiplier": False, "usesOffset": True,
             "startColor": {"data": {"mr": 0.1, "or": 255}},
             "endColor": {"data": {"mr": 0.9, "or": 0}}}
-    start = awp.segmented_color_transform(node, -1.0)          # clamped to 0
+    points = fxr._sample_segmented_color(node, random.Random(0))
+    start = fxr._sample_curve(points, -1.0)                   # clamped to 0
     assert start[:4] == (1.0, 1.0, 1.0, 1.0)                  # multipliers disabled
     assert start[4] == pytest.approx(1.0)
-    end = awp.segmented_color_transform(node, 2.0)             # clamped to 1
+    end = fxr._sample_curve(points, 2.0)                      # clamped to 1
     assert end[4] == pytest.approx(0.0)
-    assert awp.segmented_color_transform(None, 0.5) == (1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+    assert fxr._sample_segmented_color(None, random.Random(0)) == ()
+    assert fxr._sample_curve((), 0.5) == ()

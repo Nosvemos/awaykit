@@ -27,6 +27,7 @@ if __package__ in (None, ""):
 
 from do3d import config
 from do3d.atf import atf_to_png
+from do3d.errors import UserError
 from do3d.awd import parse_file
 
 
@@ -85,9 +86,9 @@ def resolve_design(mesh_name: str, design: str | None) -> str | None:
     key = str(design).strip().lower()
     if key not in config.DESIGNS:
         choices = ", ".join(sorted(config.DESIGNS))
-        raise ValueError(f"unknown design '{design}' (choose {choices})")
+        raise UserError(f"unknown design '{design}' (choose {choices})")
     if mesh_name.lower() not in config.DESIGNS[key]['meshes']:
-        raise ValueError(f"design '{key}' does not support mesh '{mesh_name}'")
+        raise UserError(f"design '{key}' does not support mesh '{mesh_name}'")
     return key
 
 
@@ -128,7 +129,7 @@ def _texture_input_states(mesh_name: str, textures_dir: str,
         atf = _resolve_atf(overrides[channel], search, f"texture {channel}") \
             if overrides.get(channel) else _find_texture(textures_dir, mesh_name, channel)
         if overrides.get(channel) and not atf:
-            raise ValueError(f"Missing {channel} ATF: {overrides[channel]}")
+            raise UserError(f"Missing {channel} ATF: {overrides[channel]}")
         if atf:
             found[channel] = _input_file_state(atf)
     if not found and not overrides:
@@ -173,6 +174,33 @@ def detect_textures(mesh_name: str, textures_dir: str,
     return out
 
 
+def texture_candidates(mesh_name: str, textures_dir: str, limit: int = 5) -> list[str]:
+    """Texture-set stems that share ``mesh_name``'s leading name token.
+
+    Only a hint for meshes without auto-detected textures (e.g. plague-mothership
+    uses the plague-npc set): a shared prefix does not prove the UV layouts
+    match, so these are suggested, never applied automatically.
+    """
+    import re
+    token = re.split(r"[-_]", mesh_name.lower(), maxsplit=1)[0]
+    channels = "|".join(config.CHANNELS)
+    pattern = re.compile(rf"^(.+)_(?:{channels})(?:_\d+)?\.atf$", re.IGNORECASE)
+    found = set()
+    for name in os.listdir(textures_dir) if os.path.isdir(textures_dir) else ():
+        match = pattern.match(name)
+        if match and re.split(r"[-_]", match.group(1).lower(), maxsplit=1)[0] == token:
+            found.add(match.group(1))
+
+    def shared(stem):
+        count = 0
+        for x, y in zip(stem.lower(), mesh_name.lower()):
+            if x != y:
+                break
+            count += 1
+        return count
+    return sorted(found, key=lambda stem: (-shared(stem), stem))[:limit]
+
+
 def decode_textures(mesh_name: str, textures_dir: str, model_out: str,
                     overrides: dict | None = None) -> dict[str, str]:
     """Decode each channel ATF to PNG; return {channel: png_path}.
@@ -190,13 +218,15 @@ def decode_textures(mesh_name: str, textures_dir: str, model_out: str,
             continue
         atf = _resolve_atf(overrides[channel], search, f"texture {channel}") \
             if overrides.get(channel) else _find_texture(textures_dir, mesh_name, channel)
+        if overrides.get(channel) and not atf:
+            raise UserError(f"Missing {channel} ATF: {overrides[channel]}")
         if atf:
             png = os.path.join(tex_out, f"{mesh_name}_{channel}.png")
             try:
                 atf_to_png(atf, png)
                 found[channel] = png
             except Exception as exc:
-                raise RuntimeError(f"Cannot decode {channel} texture {atf}") from exc
+                raise UserError(f"Cannot decode {channel} texture {atf}: {exc}") from exc
     if found.get("specular"):
         found["specular_pbr"] = _pack_away3d_specular(found["specular"])
     # fx meshes have no channel convention; fall back to a single <mesh>.atf
@@ -333,6 +363,18 @@ def _scene_bounds_radius(objects: list[dict]) -> float:
     return float(np.sqrt(((world - center) ** 2).sum(axis=1).max()))
 
 
+def require_mesh(mesh_name: str, fx: bool = False, overlay: str | None = None,
+                 design: str | None = None) -> None:
+    """Fail early with ``not found: <path>`` when a source .awd is missing."""
+    _check_mesh_names(mesh_name, overlay)
+    meshes_dir = config.FX_DIR if fx else config.MESHES_DIR
+    names = [_design_geometry(mesh_name, design)] + ([overlay] if overlay else [])
+    for name in names:
+        path = os.path.join(meshes_dir, f"{name}.awd")
+        if not os.path.isfile(path):
+            raise UserError(f"not found: {path}")
+
+
 def build_inputs(mesh_name: str, fx: bool = False, textures: dict | None = None,
                  clip: str | None = None, overlay: str | None = None,
                  hide_objects: list[str] | None = None,
@@ -342,7 +384,7 @@ def build_inputs(mesh_name: str, fx: bool = False, textures: dict | None = None,
     _check_mesh_names(mesh_name, overlay)
     design = resolve_design(mesh_name, design)
     if design and fx:
-        raise ValueError("PET design presets cannot be applied to FX meshes")
+        raise UserError("PET design presets cannot be applied to FX meshes")
     effective_textures = _design_texture_overrides(mesh_name, design, textures)
     geometry_mesh = _design_geometry(mesh_name, design)
     export_name = config.safe_output_name(output_name, mesh_name)
@@ -557,20 +599,29 @@ def convert(mesh_name: str, gltf: bool = False, obj: bool = False,
     export_name = config.safe_output_name(output_name, mesh_name)
     design = resolve_design(mesh_name, design)
     if design and fx:
-        raise ValueError("PET design presets cannot be applied to FX meshes")
+        raise UserError("PET design presets cannot be applied to FX meshes")
     appearance_preset, appearance = config.resolve_appearance_settings(
         effect_preset, design, appearance_overrides)
     effective_textures = _design_texture_overrides(mesh_name, design, textures)
+    # Validate every source (mesh, overlay, texture overrides) before creating
+    # folders or launching Blender: a bad override must not overwrite a good
+    # GLB/.blend with an untextured build.
+    require_mesh(mesh_name, fx=fx, overlay=overlay, design=design)
+    inputs = build_inputs(mesh_name, fx=fx, textures=textures, clip=clip,
+                          overlay=overlay, hide_objects=hide_objects,
+                          output_name=export_name, design=design)
     meshes_dir = config.FX_DIR if fx else config.MESHES_DIR
     textures_dir = config.FX_DIR if fx else config.TEXTURES_DIR
     out_base = config.FX_OUT if fx else config.OUT_DIR
     model = config.model_dir(export_name, out_base)
     work = config.work_dir(export_name, out_base)
-    os.makedirs(model, exist_ok=True)
+    # build_scene_json parses the AWD before it writes anything, so an
+    # unreadable mesh leaves no empty output folder behind.
     scene_json = build_scene_json(mesh_name, meshes_dir, textures_dir, model, work,
                                   textures=effective_textures, clip=clip, overlay=overlay,
                                   output_name=export_name, hide_objects=hide_objects,
                                   design=design, appearance=appearance)
+    os.makedirs(model, exist_ok=True)
     with open(scene_json, encoding="utf-8") as f:
         mesh_radius = json.load(f).get("bounds_radius", 100.)
     out_glb = os.path.join(model, f"{export_name}.glb")
@@ -618,11 +669,7 @@ def convert(mesh_name: str, gltf: bool = False, obj: bool = False,
                         process_callback=process_callback)
                 if os.path.isfile(blend_path):
                     write_json_atomic(blend_stamp, {'fingerprint': fingerprint})
-        write_json_atomic(build_stamp, {
-            "version": config.MODEL_BUILD_VERSION,
-            **build_inputs(mesh_name, fx=fx, textures=textures, clip=clip,
-                           overlay=overlay, hide_objects=hide_objects,
-                           output_name=export_name, design=design)})
+        write_json_atomic(build_stamp, {"version": config.MODEL_BUILD_VERSION, **inputs})
     return out_glb
 
 

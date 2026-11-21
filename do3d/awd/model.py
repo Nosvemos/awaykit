@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 # Scene-node name prefixes that mark reference points (kept as Empties later).
-POINT_PREFIXES = ("engine_", "laserpoint_", "light_position")
+from do3d.config import POINT_PREFIXES
 
 
 @dataclass

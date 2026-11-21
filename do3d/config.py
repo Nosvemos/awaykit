@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from copy import deepcopy
 
+from do3d.errors import UserError
+
 #: Directory of the installed ``do3d`` package. Code that ships with the tool
 #: (the Blender scripts, the web UI page) is always resolved from here.
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -61,9 +63,9 @@ def check_asset_name(value, option: str) -> None:
     in them. Raises ``ValueError`` naming ``option``.
     """
     if not isinstance(value, str) or not value:
-        raise ValueError(f"{option} must be a non-empty name")
+        raise UserError(f"{option} must be a non-empty name")
     if any(ch in value for ch in "/\\:\0") or ".." in value:
-        raise ValueError(f"{option} must be a plain asset name without path "
+        raise UserError(f"{option} must be a plain asset name without path "
                          f"separators, '..', ':' or NUL, got {value!r}")
 
 
@@ -87,7 +89,32 @@ def safe_output_name(name: str | None, fallback: str) -> str:
         raw = raw[:-len(matched)]
     allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
     cleaned = "".join(ch if ch in allowed else "_" for ch in raw).strip("._-")
-    return cleaned or fallback
+    result = cleaned or fallback
+    check_output_name(result)
+    return result
+
+
+#: Export names that map onto a whole output namespace: ``out/fx`` holds every
+#: FX mesh export and ``out/fx/effects`` every particle effect.
+RESERVED_OUTPUT_NAMES = frozenset({"fx", "effects"})
+#: Windows device names; ``NUL.png`` or ``con`` cannot be ordinary files there.
+WINDOWS_DEVICE_NAMES = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)})
+
+
+def check_output_name(name: str) -> None:
+    """Reject export basenames that would clobber a namespace or a device."""
+    lowered = str(name).lower()
+    if lowered in RESERVED_OUTPUT_NAMES:
+        raise UserError(
+            f"export name '{name}' is reserved (it is an output folder for "
+            f"{'FX meshes' if lowered == 'fx' else 'particle effects'}); "
+            "choose another --output-name")
+    if lowered.split(".", 1)[0].rstrip(" ") in WINDOWS_DEVICE_NAMES:
+        raise UserError(
+            f"export name '{name}' is a reserved Windows device name; "
+            "choose another --output-name")
 
 
 # --- per-mesh output layout (grouped, professional) ----------------------
@@ -321,7 +348,7 @@ def resolve_effect_preset(effect_preset='auto', design=None):
         return None
     if key in MESH_EFFECT_PRESETS:
         return MESH_EFFECT_PRESETS[key]
-    raise ValueError(f"unknown effect preset '{effect_preset}' (choose "
+    raise UserError(f"unknown effect preset '{effect_preset}' (choose "
                      + ', '.join(EFFECT_PRESET_CHOICES) + ')')
 
 
@@ -358,7 +385,7 @@ def appearance_settings(preset, cfg):
         value = cfg.get(source)
         if value not in (None, ''):
             if not re.fullmatch(r'#[0-9a-fA-F]{6}', str(value)):
-                raise ValueError(f'{source} must be #RRGGBB')
+                raise UserError(f'{source} must be #RRGGBB')
             result[target] = value
     if result['particle_color'] is None and preset.get('body_tint') is not None:
         result['particle_color'] = result['rim_color']
@@ -369,10 +396,10 @@ def appearance_settings(preset, cfg):
             try:
                 value = float(value)
             except (TypeError, ValueError):
-                raise ValueError(f'{key} must be a number between {lo} and {hi}, '
+                raise UserError(f'{key} must be a number between {lo} and {hi}, '
                                  f'got {value!r}') from None
             if not math.isfinite(value) or not lo <= value <= hi:
-                raise ValueError(f'{key} must be between {lo} and {hi}')
+                raise UserError(f'{key} must be between {lo} and {hi}')
             result[key] = value
     return result
 
@@ -451,6 +478,12 @@ RENDER_PROFILES = {
     },
 }
 
+#: Render keys a profile sets; the web UI and the CLI queue send user edits
+#: of these separately (``profile_overrides``) so they are not mistaken for
+#: profile defaults.
+PROFILE_OVERRIDE_KEYS = frozenset(
+    key for profile in RENDER_PROFILES.values() for key in profile)
+
 # Default render settings. Override per-run via do3d.render CLI flags; the whole
 # dict is passed to Blender as JSON so every knob is configurable in one place.
 RENDER_DEFAULTS = {
@@ -523,13 +556,12 @@ RENDER_DEFAULTS = {
 
 # Texture channels resolved by filename convention: <mesh>_<channel>_512.atf
 CHANNELS = ("diffuse", "normal", "specular", "glow", "alpha", "ao", "gal")
-TEXTURE_SUFFIX = "_512"
 
-# Scene-node name prefixes treated as reference points (exported as Empties in glb).
+# Scene-node name prefixes treated as reference points (exported as Empties in
+# glb). The Blender scripts cannot import this package and keep their own copy;
+# tests/test_config.py asserts the copies stay equal. The subset tracked into
+# <mesh>_Coords.json is RENDER_DEFAULTS["coord_prefixes"].
 POINT_PREFIXES = ("engine_", "laserpoint_", "light_position")
-# Subset whose screen positions are tracked into <mesh>_Coords.json.
-# light_position stays an Empty in the glb but is NOT a render coord target.
-COORD_PREFIXES = ("engine_", "laserpoint_")
 
 QUALITY_PRESETS = {
     "extra_low": {"resolution": 128, "samples": 16},

@@ -89,7 +89,14 @@ class Graph:
         self.put(mix.outputs[0], self.node('OutputMaterial').inputs['Surface'])
 
 
-def material(name, textures, cfg, appearance=None):
+# Base colour for meshes with no texture at all. The darkorbit light model has
+# no Blender lamps (lighting lives in these node graphs), so leaving the GLB's
+# PBR material would render an unlit silhouette; a neutral grey keeps the
+# hull's shape readable under the same Away3D lighting.
+UNTEXTURED_BASE = (0.6, 0.6, 0.6)
+
+
+def material(name, textures, cfg, appearance=None, base_color=(1, 1, 1)):
     mat = bpy.data.materials.new(name + '_Stage3D')
     ensure_node_tree(mat)
     mat.use_backface_culling = True
@@ -97,7 +104,7 @@ def material(name, textures, cfg, appearance=None):
     g = Graph(mat)
     tex = {k: g.texture(v) for k, v in textures.items() if k != 'specular_pbr'}
     diffuse = tex.get('diffuse')
-    base = diffuse.outputs['Color'] if diffuse else (1, 1, 1)
+    base = diffuse.outputs['Color'] if diffuse else base_color
     # EntityBasicMaterial defaults alphaBlending=false. Mask methods kill
     # fragments; their fractional RGB multiplication must not be applied again
     # through Blender's alpha mixing.
@@ -201,10 +208,11 @@ def apply(scene_data, cfg):
         surface_appearance = appearance and any(
             appearance.get(key, 0) > 0 for key in ('body_tint', 'rim_strength', 'outline_size'))
         textures = src.get('textures') or {}
-        if not textures and not surface_appearance:
-            continue
+        # Textured meshes and appearance presets keep their exact graph; only
+        # meshes with neither (previously left unlit) get the neutral base.
+        base_color = (1, 1, 1) if textures or surface_appearance else UNTEXTURED_BASE
         ob.data.materials.clear()
-        ob.data.materials.append(material(ob.name, textures, cfg, appearance))
+        ob.data.materials.append(material(ob.name, textures, cfg, appearance, base_color))
         if appearance and appearance.get('outline_size'):
             outline(ob, appearance)
 

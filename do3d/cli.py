@@ -12,7 +12,6 @@ Also available as `python -m do3d <command>`.
 from __future__ import annotations
 
 import argparse
-import glob
 import os
 import sys
 import time
@@ -24,21 +23,71 @@ if __package__ in (None, ""):
 from do3d import config, fx_render, pipeline
 from do3d import render as render_mod
 from do3d.awd import parse_file
+from do3d.awd.parser import is_prefab3d_file
+from do3d.errors import UserError
+from do3d.outputs import awd_stems, stems
 from do3d.queue_client import DEFAULT_SERVER_URL, QueueClient, QueueClientError
 
-
-def _stems(directory: str, pattern: str) -> list[str]:
-    return [os.path.splitext(os.path.basename(p))[0]
-            for p in sorted(glob.glob(os.path.join(glob.escape(directory), pattern)))]
+#: Per-asset failures an --all run reports and skips. Anything else is a bug
+#: and still aborts with a traceback.
+_ASSET_ERRORS = (UserError, FileNotFoundError, pipeline.ProcessFailedError, RuntimeError)
 
 
 def _resolve_meshes(args) -> list[str]:
     src = config.FX_DIR if getattr(args, "fx", False) else config.MESHES_DIR
     if args.all:
-        return _stems(src, "*.awd")
+        names, stubs = awd_stems(src)
+        if stubs:
+            print(f"skipping {len(stubs)} Prefab3D text stub(s) (not binary AWD): "
+                  + ", ".join(stubs))
+        return names
     if args.mesh:
         return [args.mesh]
     raise SystemExit("error: give a mesh name or --all")
+
+
+def _print_texture_hint(mesh: str, textures_dir: str) -> None:
+    candidates = pipeline.texture_candidates(mesh, textures_dir)
+    if candidates:
+        print(f"  note: no textures named {mesh}_<channel>; similar texture sets: "
+              f"{', '.join(candidates)}. Pick one with --texture CHANNEL=NAME, "
+              f"e.g. --texture diffuse={candidates[0]}_diffuse_512")
+
+
+def _warn_if_untextured(name: str, fx: bool, textures, design) -> None:
+    if fx or textures or design or is_prefab3d_file(
+            os.path.join(config.MESHES_DIR, f"{name}.awd")):
+        return
+    if not pipeline.detect_textures(name, config.TEXTURES_DIR):
+        print(f"  no textures auto-detected for {name}; rendering with a neutral material")
+        _print_texture_hint(name, config.TEXTURES_DIR)
+
+
+def _run_assets(label: str, names: list[str], action, bulk: bool) -> None:
+    """Run ``action(name)`` per asset.
+
+    A single asset lets its error propagate to ``main``. With ``--all`` each
+    failure is reported, the remaining assets still run, and a summary is
+    printed; the command then exits non-zero.
+    """
+    failures = []
+    for name in names:
+        print(f"=== {label} {name} ===")
+        if not bulk:
+            action(name)
+            continue
+        try:
+            action(name)
+        except _ASSET_ERRORS as exc:
+            print(f"  error: {exc}", file=sys.stderr)
+            failures.append((name, exc))
+    if bulk:
+        print(f"{label}: {len(names) - len(failures)} succeeded, {len(failures)} failed")
+        for name, exc in failures:
+            first_line = (str(exc) or exc.__class__.__name__).splitlines()[0]
+            print(f"  failed: {name}: {first_line}", file=sys.stderr)
+        if failures:
+            raise SystemExit(1)
 
 
 def _reject_bulk_custom_name(args) -> None:
@@ -137,7 +186,7 @@ def _watch_job(client: QueueClient, job_id: str, interval: float = 0.7) -> int:
             position = job.get("queue_position") if status == "queued" else None
             if status != last_status or position != last_position:
                 label = f"queue position {position}" if status == "queued" else status
-                print(f"[{job_id}] {job.get('asset') or 'Job'} · {label}")
+                print(f"[{job_id}] {job.get('asset') or 'Job'} - {label}")
                 last_status = status
                 last_position = position
             logs = job.get("log") or []
@@ -164,7 +213,7 @@ def _submit_job(args, endpoint: str, body: dict, asset: str) -> str:
     response = client.submit(endpoint, body)
     job_id = str(response["job"])
     output_name = response.get("output_name")
-    suffix = f" · output {output_name}" if output_name else ""
+    suffix = f" - output {output_name}" if output_name else ""
     print(f"Queued {asset} as job {job_id}{suffix}")
     return job_id
 
@@ -207,8 +256,8 @@ def cmd_convert(args):
     effect_preset = getattr(args, "effect_preset", "auto")
     appearance = {k:getattr(args,k,None) for k in config.APPEARANCE_KEYS}
     submitted = []
-    for name in _resolve_meshes(args):
-        print(f"=== convert {name} ===")
+
+    def convert_one(name):
         if args.queue:
             body = {**appearance, "name": name, "fx": args.fx, "gltf": args.gltf,
                     "obj": args.obj, "run": not args.no_blender,
@@ -219,7 +268,10 @@ def cmd_convert(args):
                     "output_name": args.output_name or None,
                     "hide_objects": hide}
             submitted.append(_submit_job(args, "/api/convert", body, name))
-            continue
+            return
+        pipeline.require_mesh(name, fx=args.fx, overlay=args.overlay or None, design=design)
+        config.safe_output_name(args.output_name, name)
+        _warn_if_untextured(name, args.fx, textures, design)
         out = pipeline.convert(name, gltf=args.gltf, obj=args.obj, effect_style=args.effect_style,
                                appearance_overrides=appearance,
                                effect_preset=effect_preset,
@@ -230,6 +282,8 @@ def cmd_convert(args):
                                output_name=args.output_name or None,
                                hide_objects=hide)
         print(f"  -> {out}")
+
+    _run_assets("convert", _resolve_meshes(args), convert_one, args.all)
     _finish_submissions(args, submitted)
 
 
@@ -240,20 +294,21 @@ def cmd_render(args):
     textures = _texture_overrides(args)
     design = _design_from_args(args)
     submitted = []
-    for name in _resolve_meshes(args):
-        print(f"=== render {name} ===")
+
+    def render_one(name):
         if args.queue:
-            profile_keys = {key for profile in config.RENDER_PROFILES.values()
-                            for key in profile}
             body = {**ov, "name": name, "fx": args.fx,
                     "textures": textures, "clip": args.clip or None,
                     "design": design, "effect_preset": args.effect_preset,
                     "overlay": args.overlay or None,
                     "output_name": args.output_name or None,
                     "profile_overrides": {key: value for key, value in ov.items()
-                                          if key in profile_keys}}
+                                          if key in config.PROFILE_OVERRIDE_KEYS}}
             submitted.append(_submit_job(args, "/api/render", body, name))
-            continue
+            return
+        pipeline.require_mesh(name, fx=args.fx, overlay=args.overlay or None, design=design)
+        config.safe_output_name(args.output_name, name)
+        _warn_if_untextured(name, args.fx, textures, design)
         out = render_mod.render(name, ov, fx=args.fx, clip=args.clip or None,
                                 textures=textures,
                                 design=design,
@@ -261,6 +316,8 @@ def cmd_render(args):
                                 overlay=args.overlay or None,
                                 output_name=args.output_name or None)
         print(f"  -> {out}")
+
+    _run_assets("render", _resolve_meshes(args), render_one, args.all)
     _finish_submissions(args, submitted)
 
 
@@ -271,32 +328,27 @@ def cmd_fx(args):
         fx_render.validate_options(args.frames, args.resolution, args.margin)
     except ValueError as e:
         raise SystemExit(f"error: {e}") from e
-    names = _stems(config.FX_DIR, "*.zip") if args.all else [args.name] if args.name \
+    names = stems(config.FX_DIR, "*.zip") if args.all else [args.name] if args.name \
         else None
     if not names:
         raise SystemExit("error: give an effect name or --all")
     submitted = []
-    for name in names:
-        print(f"=== fx {name} ===")
+
+    def fx_one(name):
         if args.queue:
             body = {"name": name, "frames": args.frames,
                     "resolution": args.resolution, "margin": args.margin,
                     "output_name": args.output_name or None}
             submitted.append(_submit_job(args, "/api/fx", body, name))
-            continue
+            return
         warnings = []
-        try:
-            fx_render.render(name, args.frames, args.resolution, args.margin,
-                             output_name=args.output_name or None,
-                             warnings=warnings)
-        except SystemExit as e:
-            print(f"  skip: {e}")
-            continue
-        except ValueError as e:
-            print(f"  skip: {e}")
-            continue
+        fx_render.render(name, args.frames, args.resolution, args.margin,
+                         output_name=args.output_name or None,
+                         warnings=warnings)
         if warnings:
             print(f"  missing textures (white fallback): {', '.join(warnings)}")
+
+    _run_assets("fx", names, fx_one, args.all)
     _finish_submissions(args, submitted)
 
 
@@ -306,19 +358,19 @@ def cmd_queue_list(args):
     counts = data.get("counts") or {}
     running, queued = counts.get("running", 0), counts.get("queued", 0)
     state = "paused" if data.get("paused") else "running" if running or queued else "idle"
-    print(f"Render queue · {state} · {running} running · {queued} waiting")
+    print(f"Render queue - {state} - {running} running - {queued} waiting")
     jobs = data.get("jobs") or []
     if not jobs:
         print("  No active or recent jobs.")
         return
     for job in jobs:
         status = job.get("status", "unknown")
-        position = f" · position {job['queue_position']}" \
+        position = f" - position {job['queue_position']}" \
             if status == "queued" and job.get("queue_position") else ""
         output_name = job.get("output_name")
-        output = f" · output {output_name}" if output_name else ""
-        print(f"  [{job.get('id')}] {job.get('asset') or 'Job'} · "
-              f"{_job_kind(job)} · {status}{position}{output}")
+        output = f" - output {output_name}" if output_name else ""
+        print(f"  [{job.get('id')}] {job.get('asset') or 'Job'} - "
+              f"{_job_kind(job)} - {status}{position}{output}")
         logs = job.get("log") or []
         if logs and logs[-1] not in {"queued", "started"}:
             print(f"      {logs[-1]}")
@@ -330,14 +382,14 @@ def cmd_queue_pause(args):
     data = QueueClient(args.queue_server).control("pause")
     running, queued = data.get("running", 0), data.get("queued", 0)
     if running:
-        print(f"Queue will pause after the active job · {queued} waiting")
+        print(f"Queue will pause after the active job - {queued} waiting")
     else:
-        print(f"Queue paused · {queued} waiting")
+        print(f"Queue paused - {queued} waiting")
 
 
 def cmd_queue_resume(args):
     data = QueueClient(args.queue_server).control("resume")
-    print(f"Queue resumed · {data.get('queued', 0)} waiting")
+    print(f"Queue resumed - {data.get('queued', 0)} waiting")
 
 
 def cmd_queue_cancel(args):
@@ -384,10 +436,16 @@ def cmd_list(args):
     targets = groups.keys() if what == "all" else [what]
     for key in targets:
         directory, pattern = groups[key]
-        names = _stems(directory, pattern)
+        stubs = []
+        if pattern == "*.awd":
+            names, stubs = awd_stems(directory)
+        else:
+            names = stems(directory, pattern)
         print(f"{key} ({len(names)}):")
         for n in names:
             print(f"  {n}")
+        if stubs:
+            print(f"  ({len(stubs)} Prefab3D text stub(s) hidden: not binary AWD, unsupported)")
 
 
 def cmd_ui(args):
@@ -399,7 +457,7 @@ def cmd_info(args):
     src = config.FX_DIR if args.fx else config.MESHES_DIR
     path = os.path.join(src, f"{args.mesh}.awd")
     if not os.path.exists(path):
-        raise SystemExit(f"error: not found: {path}")
+        raise UserError(f"not found: {path}")
     scene = parse_file(path)
     print(f"{args.mesh}  ({len(scene.instances)} objects)")
     for inst in scene.instances:
@@ -415,6 +473,8 @@ def cmd_info(args):
              if pipeline._find_texture(tex_dir, args.mesh, c)]
     single = os.path.exists(os.path.join(tex_dir, f"{args.mesh}.atf"))
     print(f"  textures: {', '.join(found) if found else ('<single>' if single else 'none')}")
+    if not found and not single:
+        _print_texture_hint(args.mesh, tex_dir)
 
 
 # --- parser -----------------------------------------------------------------
@@ -529,7 +589,23 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _make_console_safe() -> None:
+    """Never crash on characters the console code page cannot encode.
+
+    Blender output and asset names stream through print(); on a cp1254/cp1252
+    Windows console a non-encodable character would raise UnicodeEncodeError.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main(argv=None):
+    _make_console_safe()
     ap = build_parser()
     args = ap.parse_args(argv)
     try:
@@ -538,6 +614,10 @@ def main(argv=None):
             raise SystemExit(result)
     except QueueClientError as e:
         ap.exit(2, f"error: {e}\n")
+    except (UserError, FileNotFoundError) as e:
+        # Deliberate user-input errors (unknown mesh, bad option, unreadable
+        # asset) and missing files/executables: one line, no traceback.
+        ap.exit(1, f"error: {e}\n")
     except pipeline.ProcessFailedError as e:
         # Blender's own output was already streamed to the console; a Python
         # traceback through the orchestrator would only bury it.

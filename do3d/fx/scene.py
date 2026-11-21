@@ -5,6 +5,7 @@ import os
 from copy import deepcopy
 
 from do3d import config
+from do3d.errors import UserError
 from do3d.fx_render import ensure_awp
 from . import awp
 from .render import _build_particles, _layer_transform, _state, TextureCache
@@ -17,12 +18,12 @@ def prepare(recipes, work, cfg, cancel_check):
     fps = float(cfg.get('effect_fps', 30))
     start = float(cfg.get('effect_time', 2))
     if not math.isfinite(fps) or fps <= 0 or not math.isfinite(start) or start < 0:
-        raise ValueError('Effect FPS must be positive and time must be nonnegative and finite')
+        raise UserError('Effect FPS must be positive and time must be nonnegative and finite')
     recipes = deepcopy(recipes)
     # Art-directed additions are explicit and can be disabled for raw source output.
     style = cfg.get('effect_style', 'softened')
     if style not in ('softened', 'source'):
-        raise ValueError('Effect style must be softened or source')
+        raise UserError('Effect style must be softened or source')
     softened = style == 'softened'
     if softened:
         if (any(recipe['name'] == 'fire_trail' for recipe in recipes)
@@ -41,7 +42,7 @@ def prepare(recipes, work, cfg, cancel_check):
             cancel_check()
             image = textures.get(layer.texture_url)
             if textures.missing:
-                raise ValueError('Missing original particle texture: ' + ', '.join(textures.missing))
+                raise UserError('Missing original particle texture: ' + ', '.join(textures.missing))
             path = os.path.join(work, str(ri) + '_' + recipe['name'] + '_' + str(li) + '.png')
             image.save(path)
             spark_multiplier = 3 if (softened and recipe.get('center_on_mesh') and

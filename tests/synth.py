@@ -92,15 +92,19 @@ def lzma_raw_block(data: bytes) -> bytes:
 
 
 def atf_file(width: int, height: int, endpoints: np.ndarray,
-             index_bytes: bytes) -> bytes:
-    """Build a minimal new-header ATF (format 2 / DXT1) with the two blocks."""
+             index_bytes: bytes, trailing_padding: int = 0) -> bytes:
+    """Build a minimal new-header ATF (format 2 / DXT1) with the two blocks.
+
+    ``trailing_padding`` appends zero bytes after the index stream, as some
+    game textures do.
+    """
     import imagecodecs
     log_w = width.bit_length() - 1
     log_h = height.bit_length() - 1
     # "ATF" + 9-byte preamble (data[6]=0xFF marks new header) + format/w/h/mips at 12
     header = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 1, 0, 0]) + \
         bytes([2, log_w, log_h, 1])
-    blk_idx = lzma_raw_block(bytes([0xAA]) + index_bytes)  # leading flag byte
+    blk_idx = lzma_raw_block(index_bytes + bytes(trailing_padding))
     blk_ep = imagecodecs.jpegxr_encode(endpoints)
     body = struct.pack(">I", len(blk_idx)) + blk_idx + \
         struct.pack(">I", len(blk_ep)) + blk_ep

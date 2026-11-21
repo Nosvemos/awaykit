@@ -1,7 +1,11 @@
 """Tests for the asset-root resolution rule in do3d.config."""
+import ast
 import os
 
+import pytest
+
 from do3d import config
+from do3d.errors import UserError
 
 
 def _fake_install(tmp_path, pyproject=None):
@@ -65,3 +69,43 @@ def test_shipped_files_resolve_from_package():
                  os.path.join(config.WEB_DIR, "index.html")):
         assert os.path.isfile(path), path
         assert os.path.commonpath([path, config.PACKAGE_DIR]) == config.PACKAGE_DIR
+
+
+@pytest.mark.parametrize("name", [
+    "fx", "FX", "effects", "Effects.png", "NUL", "nul.txt", "con", "Con.glb",
+    "PRN", "aux", "COM1", "com9.json", "LPT1", "lpt9"])
+def test_safe_output_name_rejects_reserved_names(name):
+    with pytest.raises(UserError, match="reserved"):
+        config.safe_output_name(name, "kristallon")
+
+
+def test_safe_output_name_rejects_reserved_fallback():
+    with pytest.raises(UserError):
+        config.safe_output_name(None, "fx")
+
+
+@pytest.mark.parametrize("name", ["fx2", "my-fx", "effects_v2", "console", "com10", "nullable"])
+def test_safe_output_name_allows_similar_ordinary_names(name):
+    assert config.safe_output_name(name, "x") == name
+
+
+def _module_constant(path, name):
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                getattr(t, "id", None) == name for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"{name} not found in {path}")
+
+
+@pytest.mark.parametrize("script", ["build_scene.py", "render_sprites.py"])
+def test_blender_script_point_prefixes_match_config(script):
+    """The Blender scripts cannot import do3d, so they keep their own copy."""
+    path = os.path.join(config.PACKAGE_DIR, "blender", script)
+    assert tuple(_module_constant(path, "POINT_PREFIXES")) == config.POINT_PREFIXES
+
+
+def test_awd_model_uses_config_point_prefixes():
+    from do3d.awd import model
+    assert model.POINT_PREFIXES is config.POINT_PREFIXES

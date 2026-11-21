@@ -111,39 +111,6 @@ def color_transform(node, rng=None) -> tuple[float, ...]:
     return multipliers + tuple(offset_values)
 
 
-def segmented_color_transform(node, life: float, rng=None) -> tuple[float, ...]:
-    """Interpolate multiplier and offset values along a segmented colour curve."""
-    if not node:
-        return (1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0)
-    use_multiplier = node.get("usesMultiplier", True)
-    use_offset = node.get("usesOffset", True)
-
-    def value(color):
-        result = color_transform(color, rng)
-        multipliers = result[:4] if use_multiplier else (1.0, 1.0, 1.0, 1.0)
-        offsets = result[4:] if use_offset else (0.0, 0.0, 0.0, 0.0)
-        return multipliers + offsets
-
-    points = [(0.0, value(node.get("startColor")))]
-    for point in node.get("segmentPoints", []):
-        points.append((float(point.get("life", 0.0)), value(point.get("color"))))
-    points.append((1.0, value(node.get("endColor"))))
-    points.sort(key=lambda item: item[0])
-    life = max(0.0, min(1.0, life))
-    for index in range(len(points) - 1):
-        l0, c0 = points[index]
-        l1, c1 = points[index + 1]
-        if life <= l1 or index == len(points) - 2:
-            factor = (life - l0) / (l1 - l0) if l1 > l0 else 0.0
-            return tuple(c0[k] + (c1[k] - c0[k]) * factor for k in range(8))
-    return points[-1][1]
-
-
-def segmented_color(node, life: float):
-    """Evaluate a ParticleSegmentedColorNode multiplier at life fraction [0,1]."""
-    return segmented_color_transform(node, life)[:4]
-
-
 # --- model ------------------------------------------------------------------
 
 @dataclass

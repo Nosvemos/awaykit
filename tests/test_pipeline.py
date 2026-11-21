@@ -217,6 +217,7 @@ def test_convert_drops_stale_build_stamp_when_blender_fails(tmp_path, monkeypatc
 
     monkeypatch.setattr(pipeline, "build_scene_json", fake_scene)
     monkeypatch.setattr(pipeline, "run_blender", failing_blender)
+    (tmp_path / "main.awd").write_bytes(b"AWD")
     stamp = out_dir / "main" / "work" / "main_build.json"
     stamp.parent.mkdir(parents=True)
     stamp.write_text(json.dumps({"version": config.MODEL_BUILD_VERSION}), encoding="utf-8")
@@ -294,3 +295,54 @@ def test_blend_fingerprint_ignores_post_blender_settings(tmp_path):
     assert pipeline.blend_fingerprint({**cfg, "resolution": 512}, str(glb)) != base
     glb.write_bytes(b"two")
     assert pipeline.blend_fingerprint(cfg, str(glb)) != base
+
+
+def test_convert_rejects_bad_texture_override_before_blender(tmp_path, monkeypatch):
+    """A missing --texture override fails before Blender, leaving the previous
+    GLB, .blend and their stamps untouched."""
+    import os
+    import pytest
+    from do3d.errors import UserError
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "TEXTURES_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "FX_DIR", str(tmp_path / "fx"))
+    monkeypatch.setattr(config, "OUT_DIR", str(out_dir))
+    (tmp_path / "main.awd").write_bytes(b"AWD")
+    calls = []
+    monkeypatch.setattr(pipeline, "run_blender", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(pipeline, "run_cmd", lambda *a, **k: calls.append(a))
+    model = out_dir / "main" / "model"
+    work = out_dir / "main" / "work"
+    model.mkdir(parents=True)
+    work.mkdir(parents=True)
+    (model / "main.glb").write_bytes(b"good glb")
+    (work / "main_build.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(UserError, match="Missing diffuse ATF: nope"):
+        pipeline.convert("main", textures={"diffuse": "nope"})
+    assert calls == []
+    assert (model / "main.glb").read_bytes() == b"good glb"
+    assert (work / "main_build.json").read_text(encoding="utf-8") == "{}"
+    assert not os.path.exists(work / "main_blend.json")
+
+
+def test_decode_textures_raises_for_unresolvable_override(tmp_path):
+    import pytest
+    from do3d.errors import UserError
+    with pytest.raises(UserError, match="Missing glow ATF: nope"):
+        pipeline.decode_textures("main", str(tmp_path), str(tmp_path / "model"),
+                                 overrides={"glow": "nope"})
+
+
+def test_convert_missing_mesh_is_a_user_error(tmp_path, monkeypatch):
+    import os
+    import pytest
+    from do3d.errors import UserError
+    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "OUT_DIR", str(tmp_path / "out"))
+    expected = os.path.join(str(tmp_path), "nosuchmesh.awd")
+    with pytest.raises(UserError) as info:
+        pipeline.convert("nosuchmesh")
+    assert str(info.value) == f"not found: {expected}"
+    assert not os.path.exists(tmp_path / "out" / "nosuchmesh")

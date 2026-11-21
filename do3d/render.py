@@ -14,7 +14,6 @@ Usage:
 from __future__ import annotations
 
 from concurrent.futures import CancelledError
-import glob
 import json
 import math
 import os
@@ -28,6 +27,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from do3d import config
+from do3d.errors import UserError
+from do3d.outputs import frame_files
 from do3d.pipeline import (blend_fingerprint, blend_is_current, blend_stamp_path,
                           build_inputs, convert, discard_blend_stamp, resolve_design,
                           run_cmd, write_json_atomic)
@@ -313,13 +314,13 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
     build_matches = (built.get("version") == config.MODEL_BUILD_VERSION and
                      all(built.get(key) == value
                          for key, value in expected_build.items()))
-    # Rebuild missing/stale GLBs as well as explicit per-run source overrides.
-    # Compare provenance too: one export name can be reused for different
-    # source meshes or build options, and must not keep the previous model.
-    if (textures or clip or overlay or hide_objs or not os.path.exists(glb) or
-            not build_matches):
+    # Rebuild missing or stale GLBs. The stamp records every build input
+    # (textures, clip, overlay, hidden objects, design, source file states), so
+    # one export name reused for different sources or options never keeps the
+    # previous model, while an identical repeat render reuses the GLB.
+    if not os.path.exists(glb) or not build_matches:
         if progress:
-            progress("building glb…")
+            progress("building glb...")
         convert(mesh_name, fx=fx, textures=textures, clip=clip, overlay=overlay,
                 output_name=export_name, hide_objects=hide_objs, design=design,
                 appearance_overrides=appearance_overrides,
@@ -333,8 +334,7 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
     os.makedirs(work, exist_ok=True)
     os.makedirs(sprites, exist_ok=True)
     # clear previous frames so the sprite set always matches this run's frame count
-    # (escape the directory: a checkout path may contain glob characters like "[")
-    for old in glob.glob(os.path.join(glob.escape(sprites), f"{export_name}_*.png")):
+    for old in frame_files(sprites, export_name):
         os.remove(old)
 
     if appearance is not None:
@@ -361,7 +361,7 @@ def render(mesh_name: str, overrides: dict, fx: bool = False,
     write_json_atomic(cfg_path, cfg)
 
     if progress:
-        progress("rendering frames…")
+        progress("rendering frames...")
     run_cmd([config.BLENDER_EXE, "--background", "--python-exit-code", "1", "--python",
              config.RENDER_SCRIPT, "--", glb, sprites, cfg_path], progress,
             cancel_event=cancel_event, process_callback=process_callback)
@@ -429,16 +429,16 @@ def _number(cfg: dict, key: str, *, integer: bool = False, minimum=None,
         return None
     kind = "an integer" if integer else "a number"
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"render option {key} must be {kind}, got {value!r}")
+        raise UserError(f"render option {key} must be {kind}, got {value!r}")
     if not math.isfinite(value) or (integer and value != int(value)):
-        raise ValueError(f"render option {key} must be {kind}, got {value!r}")
+        raise UserError(f"render option {key} must be {kind}, got {value!r}")
     if integer:
         value = cfg[key] = int(value)
     if (minimum is not None and value < minimum) or \
             (maximum is not None and value > maximum):
         bounds = (f"between {minimum} and {maximum}" if maximum is not None
                   else f"at least {minimum}")
-        raise ValueError(f"render option {key} must be {bounds}, got {value!r}")
+        raise UserError(f"render option {key} must be {bounds}, got {value!r}")
     return value
 
 
@@ -458,7 +458,7 @@ def _validate_render_cfg(cfg: dict) -> None:
     if cfg.get("world_hdri"):   # joined onto Blender's studio-lights folder
         config.check_asset_name(cfg["world_hdri"], "render option world_hdri")
     if cfg.get("coord_origin") not in ("TOP_LEFT", "BOTTOM_LEFT"):
-        raise ValueError("render option coord_origin must be TOP_LEFT or "
+        raise UserError("render option coord_origin must be TOP_LEFT or "
                          f"BOTTOM_LEFT, got {cfg.get('coord_origin')!r}")
 
 
@@ -485,7 +485,7 @@ def _resolve_crop_align(crop_align, base: str, resolution: int) -> list[int] | N
                 master_cfg_path = os.path.join(work, f"{reference}_render_cfg.json")
                 break
         if meta_path is None:
-            raise ValueError(f"crop_align reference '{reference}' not found "
+            raise UserError(f"crop_align reference '{reference}' not found "
                              "(give an export name with a previous render, "
                              "or a *_meta.json path)")
     try:
@@ -495,7 +495,7 @@ def _resolve_crop_align(crop_align, base: str, resolution: int) -> list[int] | N
             raise ValueError("it has no 4-value crop box")
         box = [int(v) for v in box]
     except (OSError, ValueError, TypeError, AttributeError) as exc:
-        raise ValueError(f"crop_align reference {meta_path} is unusable: {exc}") from exc
+        raise UserError(f"crop_align reference {meta_path} is unusable: {exc}") from exc
     master_res = None
     if master_cfg_path != meta_path and os.path.isfile(master_cfg_path):
         try:

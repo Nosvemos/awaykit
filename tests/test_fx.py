@@ -161,11 +161,24 @@ def test_segmented_color_endpoints_and_mid():
                            "color": {"data": {"mr": 0, "mg": 1, "mb": 0, "ma": 1}}}],
         "endColor": {"data": {"mr": 0, "mg": 0, "mb": 1, "ma": 0}},
     }
-    assert awp.segmented_color(node, 0.0) == (1, 0, 0, 1)
-    assert awp.segmented_color(node, 0.5) == (0, 1, 0, 1)
-    assert awp.segmented_color(node, 1.0) == (0, 0, 1, 0)
-    mid = awp.segmented_color(node, 0.75)               # between green and blue
+    points = fxr._sample_segmented_color(node, random.Random(0))
+    assert fxr._sample_curve(points, 0.0)[:4] == (1, 0, 0, 1)
+    assert fxr._sample_curve(points, 0.5)[:4] == (0, 1, 0, 1)
+    assert fxr._sample_curve(points, 1.0)[:4] == (0, 0, 1, 0)
+    mid = fxr._sample_curve(points, 0.75)               # between green and blue
     assert mid[2] == 0.5 and mid[1] == 0.5
+
+
+def test_segmented_color_samples_random_values_once_per_particle():
+    """Random colour components are drawn once, not re-drawn per evaluation."""
+    rand = {"id": "OneDRandomValueSubParser", "data": {"min": 0.0, "max": 1.0}}
+    node = {"startColor": {"data": {"redMultiplierValue": rand}},
+            "endColor": {"data": {"redMultiplierValue": rand}}}
+    points = fxr._sample_segmented_color(node, random.Random(3))
+    assert fxr._sample_curve(points, 0.2) == fxr._sample_curve(points, 0.2)
+    unsegmented = {"startColor": {"data": {"mr": 1}}, "endColor": {"data": {"mr": 1}}}
+    assert fxr._sample_curve(fxr._sample_segmented_color(unsegmented, random.Random(0)),
+                             0.3)[4:] == (0.0, 0.0, 0.0, 0.0)
 
 
 def test_load_minimal_effect(tmp_path):
