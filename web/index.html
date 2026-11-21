@@ -142,7 +142,14 @@
   .card { box-shadow:0 1px 0 #00000022; }
   button.act:hover { filter:brightness(1.08); }
   details summary { cursor:pointer; color:var(--acc2); font-size:13px;
-                    user-select:none; outline:none; }
+                    user-select:none; }
+  :focus-visible { outline:2px solid var(--acc2); outline-offset:2px; }
+  #list div:focus-visible { outline-offset:-2px; }
+  #list .list-message { cursor:default; white-space:normal; }
+  #list .list-message:hover { background:none; }
+  #info { overflow-x:auto; }
+  #title, #status, #links { overflow-wrap:anywhere; }
+  button.act.alt:disabled { cursor:default; }
   details[open] summary { margin-bottom:2px; }
   label.chk { flex-direction:row; align-items:center; gap:6px; color:var(--fg);
               font-size:13px; }
@@ -212,20 +219,20 @@
           <button class="queue-toggle" id="queue-refresh" type="button" title="Refresh queue">Refresh</button>
         </div>
       </div>
-      <div id="queue-list"></div>
+      <div id="queue-list" tabindex="-1" aria-label="Jobs"></div>
       <div id="queue-empty" class="queue-empty mut" hidden>No queued or recent jobs. Start a render, conversion, or effect simulation to add one.</div>
     </section>
   </div>
 </header>
 <div class="wrap">
   <aside>
-    <div class="tabs">
-      <button data-kind="meshes" class="on">Meshes</button>
-      <button data-kind="fx">FX Meshes</button>
-      <button data-kind="effects">Effects</button>
+    <div class="tabs" role="group" aria-label="Asset type">
+      <button type="button" data-kind="meshes" class="on" aria-pressed="true">Meshes</button>
+      <button type="button" data-kind="fx" aria-pressed="false">FX Meshes</button>
+      <button type="button" data-kind="effects" aria-pressed="false">Effects</button>
     </div>
-    <input id="search" placeholder="filter…">
-    <div id="list"></div>
+    <input id="search" type="search" placeholder="filter…" aria-label="Filter assets" autocomplete="off">
+    <div id="list" aria-label="Assets" aria-busy="true"></div>
   </aside>
   <main>
     <div id="empty" class="mut">Select an asset on the left.</div>
@@ -238,14 +245,14 @@
       <div class="card" id="actions"></div>
 
       <div class="card">
-        <div id="status">Ready.</div>
+        <div id="status" role="status" aria-live="polite">Ready.</div>
         <div id="stage" style="margin-top:12px">
           <div id="viewer"><span class="mut">no preview yet</span></div>
           <div>
             <div class="row" style="margin-bottom:8px">
-              <button class="act alt" id="play">⏸ Pause</button>
-              <label>Frame <input type="range" id="scrub" min="0" value="0"></label>
-              <label>Speed <input type="range" id="speed" min="20" max="200" value="80"></label>
+              <button type="button" class="act alt" id="play" disabled>▶ Play</button>
+              <label>Frame <input type="range" id="scrub" min="0" max="0" value="0"></label>
+              <label>Speed <input type="range" id="speed" min="20" max="200" value="140"></label>
               <span id="fcount" class="pill"></span>
             </div>
             <div class="links" id="links"></div>
@@ -267,8 +274,22 @@ let queueClearing = false;
 const isFx = () => kind === "fx";
 const isEffect = () => kind === "effects";
 
-async function jget(u){ const r = await fetch(u); if(!r.ok) throw new Error((await r.json()).error||r.status); return r.json(); }
-async function jpost(u,b){ const r = await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}); if(!r.ok) throw new Error((await r.json()).error||r.status); return r.json(); }
+// escape server- or file-derived text before it goes into an HTML template
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+async function jfetch(u, init){
+  let r;
+  try { r = await fetch(u, init); }
+  catch(e) { throw new Error("server unreachable"); }
+  // error bodies are normally JSON, but a proxy or crash may return text
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch(e) {}
+  if(!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  if(data === null) throw new Error("invalid server response");
+  return data;
+}
+const jget = u => jfetch(u, {cache:"no-store"});
+const jpost = (u,b) => jfetch(u, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(b)});
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 // start a background job, poll it, stream its latest log line into the status
 async function runJob(endpoint, body, updateStatus){
@@ -276,9 +297,17 @@ async function runJob(endpoint, body, updateStatus){
   const {job} = await jpost(endpoint, body);
   refreshJobs();
   const t0 = Date.now();
+  let failures = 0;
   while(true){
     await sleep(700);
-    const s = await jget("/api/job?id="+job);
+    let s;
+    // the job keeps running server-side; ride out brief connection hiccups
+    try { s = await jget("/api/job?id="+encodeURIComponent(job)); failures = 0; }
+    catch(e) {
+      if(++failures >= 8) throw new Error(`lost contact with job ${job}: ${e.message}`);
+      updateStatus(`waiting for server… (${e.message})`);
+      continue;
+    }
     const secs = ((Date.now()-t0)/1000).toFixed(0);
     const last = s.log && s.log.length ? s.log[s.log.length-1] : "working";
     if(s.status==="queued") {
@@ -308,6 +337,8 @@ function addQueueLink(parent, href, label){
   const link = queueElement("a", "", label);
   link.href = href;
   link.target = "_blank";
+  link.rel = "noopener";
+  link.dataset.focusKey = label;
   if(label === "GLB" || label === "Frames ZIP") link.download = "";
   parent.append(link);
 }
@@ -321,6 +352,7 @@ function setQueueOpen(open, restoreFocus=false){
 const queueControl = $("#queue-control");
 $("#queue-trigger").addEventListener("click", ()=>{
   setQueueOpen(!queueOpen);
+  if(queueOpen) refreshJobs();
 });
 $("#queue-close").addEventListener("click", ()=>{
   setQueueOpen(false, true);
@@ -331,18 +363,25 @@ document.addEventListener("pointerdown", e=>{
 document.addEventListener("keydown", e=>{
   if(e.key === "Escape" && queueOpen) setQueueOpen(false, true);
 });
+let queueSignature = "", queueActive = false;
 function renderQueue(data){
+  // Polling returns the same data most of the time; rebuilding the cards
+  // anyway would steal keyboard focus from a Cancel button every second.
+  const signature = JSON.stringify([data, queueHistoryVisible, queueClearing]);
+  if(signature === queueSignature) return;
+  queueSignature = signature;
   const jobs = data.jobs || [];
   const list = $("#queue-list");
+  const focused = document.activeElement;
+  const focusCard = list.contains(focused) ? focused.closest(".queue-job") : null;
+  const focusTarget = focusCard ? [focusCard.dataset.jobId, focused.dataset.focusKey] : null;
   list.replaceChildren();
   const active = jobs.filter(j=>["running","cancelling","queued"].includes(j.status));
   const history = jobs.filter(j=>["done","error","cancelled"].includes(j.status));
   const visibleHistory = queueHistoryVisible ? history : history.slice(0,3);
   const visible = [...active, ...visibleHistory];
   const queued = data.counts?.queued || 0, running = data.counts?.running || 0;
-  $("#queue-summary").textContent = running || queued
-    ? `${running} running · ${queued} waiting`
-    : history.length ? "Idle · recent jobs below" : "Idle";
+  queueActive = running + queued > 0;
   queuePaused = !!data.paused;
   const summary = $("#queue-summary");
   if(queuePaused){
@@ -392,6 +431,7 @@ function renderQueue(data){
 
   visible.forEach(job=>{
     const card = queueElement("article", "queue-job");
+    card.dataset.jobId = job.id;
     const top = queueElement("div", "queue-job-top");
     const title = queueElement("div", "queue-job-title");
     title.append(queueElement("strong", "", job.asset || "Job"));
@@ -402,6 +442,8 @@ function renderQueue(data){
       const cancel = queueElement("button", "queue-cancel",
         job.status === "queued" ? "Cancel" : "Cancel job");
       cancel.type = "button";
+      cancel.dataset.focusKey = "cancel";
+      cancel.setAttribute("aria-label", `Cancel ${queueType(job).toLowerCase()} of ${job.asset || "job"}`);
       cancel.disabled = job.status === "cancelling";
       cancel.addEventListener("click", async ()=>{
         cancel.disabled = true;
@@ -442,11 +484,35 @@ function renderQueue(data){
     }
     list.append(card);
   });
+  if(focusTarget){
+    const card = [...list.children].find(c=>c.dataset.jobId === focusTarget[0]);
+    const target = card && [...card.querySelectorAll("[data-focus-key]")]
+      .find(el=>el.dataset.focusKey === focusTarget[1] && !el.disabled);
+    (target || list).focus();
+  }
 }
+let queueRequest = 0, queueTimer = null;
 async function refreshJobs(){
-  try { renderQueue(await jget("/api/jobs")); }
-  catch(e) { $("#queue-summary").textContent = `Queue unavailable · ${e.message}`; }
+  // drop responses that a newer refresh has already superseded
+  const request = ++queueRequest;
+  try {
+    const data = await jget("/api/jobs");
+    if(request === queueRequest) renderQueue(data);
+  } catch(e) {
+    if(request !== queueRequest) return;
+    queueSignature = "";
+    $("#queue-summary").textContent = `Queue unavailable · ${e.message}`;
+  }
 }
+function scheduleQueuePoll(){
+  clearTimeout(queueTimer);
+  const delay = document.hidden ? 15000 : (queueOpen || queueActive) ? 1000 : 4000;
+  queueTimer = setTimeout(async ()=>{ await refreshJobs(); scheduleQueuePoll(); }, delay);
+}
+document.addEventListener("visibilitychange", ()=>{
+  if(!document.hidden) refreshJobs();
+  scheduleQueuePoll();
+});
 $("#queue-refresh").onclick = refreshJobs;
 $("#queue-history").onclick = ()=>{ queueHistoryVisible=!queueHistoryVisible; refreshJobs(); };
 $("#queue-clear").onclick = async ()=>{
@@ -484,40 +550,77 @@ $("#queue-run-toggle").addEventListener("click", async ()=>{
     button.disabled = false;
   }
 });
-refreshJobs();
-setInterval(refreshJobs, 1000);
+refreshJobs().finally(scheduleQueuePoll);
 
+let listError = "", listLoading = false;
 async function loadList(){
-  const d = await jget("/api/list?kind="+kind);
-  items = d.items; renderList();
+  const requestedKind = kind;
+  items = []; listError = ""; listLoading = true; renderList();
+  try {
+    const d = await jget("/api/list?kind="+encodeURIComponent(requestedKind));
+    if(kind !== requestedKind) return;   // a newer tab click owns the list now
+    items = d.items || [];
+  } catch(e) {
+    if(kind !== requestedKind) return;
+    listError = e.message;
+  }
+  listLoading = false; renderList();
+}
+function listMessage(text){
+  const el = document.createElement("div");
+  el.className = "list-message mut";
+  el.textContent = text;
+  return el;
 }
 function renderList(){
   const f = $("#search").value.toLowerCase();
-  const box = $("#list"); box.innerHTML = "";
-  items.filter(n=>n.toLowerCase().includes(f)).forEach(n=>{
+  const box = $("#list");
+  const focusedName = box.contains(document.activeElement) ? document.activeElement.title : null;
+  box.replaceChildren();
+  box.setAttribute("aria-busy", String(listLoading));
+  if(listLoading){ box.append(listMessage("Loading…")); return; }
+  if(listError){ box.append(listMessage(`Could not load assets · ${listError}`)); return; }
+  const shown = items.filter(n=>n.toLowerCase().includes(f));
+  if(!shown.length){
+    box.append(listMessage(items.length ? "No assets match the filter." : "No assets found in this folder."));
+    return;
+  }
+  shown.forEach(n=>{
     const el = document.createElement("div");
     el.textContent = n; el.className = (n===sel?"on":"");
-    el.onclick = ()=>select(n); box.appendChild(el);
+    el.title = n;
+    el.tabIndex = 0;
+    el.setAttribute("role", "button");
+    if(n===sel) el.setAttribute("aria-current", "true");
+    el.onclick = ()=>select(n);
+    el.onkeydown = e=>{
+      if(e.key === "Enter" || e.key === " "){ e.preventDefault(); select(n); }
+    };
+    box.appendChild(el);
+    if(n === focusedName) el.focus();
   });
 }
 function setStatus(t){ $("#status").textContent = t; }
 
+let selectToken = 0;
 async function select(name){
   const selectedKind = kind;
+  const token = ++selectToken;
   sel = name; renderList();
   $("#empty").style.display="none"; $("#detail").style.display="block";
   $("#title").textContent = name;
   $("#meta").textContent = kind==="meshes"?"mesh":kind==="fx"?"fx mesh":"particle effect";
-  stopAnim(); frames=[]; $("#viewer").innerHTML='<span class="mut">no preview yet</span>';
-  $("#links").innerHTML=""; $("#fcount").textContent="";
+  resetPreview();
+  setStatus("Ready.");
   const savedSettings = renderActions();
   if(isEffect()){ $("#info").innerHTML='<span class="mut">Away3D particle effect — render to preview the sprite sequence.</span>'; return; }
   $("#info").innerHTML='<span class="mut">loading…</span>';
   try{
     const i = await jget(`/api/info?name=${encodeURIComponent(name)}&fx=${isFx()?1:0}`);
-    if(sel !== name || kind !== selectedKind) return;
+    // a newer select() (even of the same asset) rebuilt the panel; ignore this reply
+    if(token !== selectToken || sel !== name || kind !== selectedKind) return;
     const ds = $("#o_design");
-    ds.innerHTML = '<option value="">standard</option>' + Object.entries(i.designs||{}).map(([key,d])=>`<option value="${key}">${d.label}</option>`).join("");
+    ds.innerHTML = '<option value="">standard</option>' + Object.entries(i.designs||{}).map(([key,d])=>`<option value="${esc(key)}">${esc(d.label)}</option>`).join("");
     $("#design_label").hidden = !Object.keys(i.designs||{}).length;
     if(savedSettings?.design && i.designs?.[savedSettings.design]) ds.value = savedSettings.design;
     const effectPreset = $("#o_effect_preset");
@@ -572,16 +675,21 @@ async function select(name){
           el.value = savedAppearance[el.dataset.key];
       });
     }
-    let rows = i.objects.map(o=>`<tr><td><label class="chk" style="margin:0;font-size:13px;font-weight:normal;cursor:pointer;"><input type="checkbox" class="obj-visible" data-name="${o.name}" checked> ${o.name}${o.point?' <span class="pt">●point</span>':''}</label></td><td>${o.verts}v</td><td>${o.tris}t</td></tr>`).join("");
+    const objects = i.objects || [], clips = i.clips || [];
+    let rows = objects.map(o=>`<tr><td><label class="chk" style="margin:0;font-size:13px;font-weight:normal;cursor:pointer;"><input type="checkbox" class="obj-visible" data-name="${esc(o.name)}" checked> ${esc(o.name)}${o.point?' <span class="pt">●point</span>':''}</label></td><td>${esc(o.verts)}v</td><td>${esc(o.tris)}t</td></tr>`).join("");
+    if(!objects.length) rows = '<tr><td colspan="3" class="mut">no objects in this file</td></tr>';
     const detected = Object.keys(i.textures||{});
     $("#info").innerHTML = `<table><tr><th>object</th><th>verts</th><th>tris</th></tr>${rows}</table>
-      <div class="mut" style="margin-top:8px">auto textures: ${detected.join(", ")||"none"} · clips: ${i.clips.join(", ")||"none"}</div>`;
+      <div class="mut" style="margin-top:8px">auto textures: ${esc(detected.join(", ")||"none")} · clips: ${esc(clips.join(", ")||"none")}</div>`;
     applyDesignTextures();
     // populate the clip selector (vertex animations); "all" plays every clip
     const cl = $("#o_clip");
     if(cl) cl.innerHTML = '<option value="">all clips</option>' +
-      (i.clips||[]).map(c=>`<option value="${c}">${c}</option>`).join("");
-  }catch(e){ $("#info").innerHTML = `<span class="mut">info error: ${e.message}</span>`; }
+      clips.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join("");
+  }catch(e){
+    if(token !== selectToken) return;
+    $("#info").innerHTML = `<span class="mut">Could not read this asset · ${esc(e.message)}</span>`;
+  }
 }
 
 const HDRIS = ["studio","city","courtyard","forest","interior","night","sunrise","sunset"];
@@ -886,7 +994,7 @@ async function runConvert(){
       output_name: ($("#o_output_name")||{}).value||"",
       hide_objects: collectHiddenObjects()
     }, status);
-    if(sameSelection(s,k)){ setStatus("converted ✓"); showLinks({glb:r.glb,blend:r.blend}); }
+    if(sameSelection(s,k)){ setStatus("converted ✓"); showLinks({glb:r && r.glb, blend:r && r.blend}); }
   }catch(e){ if(sameSelection(s,k)) setStatus(jobFailure(e)); }
   finally{ if(sameSelection(s,k)) busy(false); }
 }
@@ -923,51 +1031,97 @@ async function runFx(){
     const r = await runJob("/api/fx", Object.assign({name:s}, collectOpts()), status);
     const fr = (r && r.frames) || [];
     if(sameSelection(s,k)){
-      const missing = r.warnings && r.warnings.length ? ` · missing textures: ${r.warnings.join(", ")}` : "";
+      const missing = r && r.warnings && r.warnings.length ? ` · missing textures: ${r.warnings.join(", ")}` : "";
       setStatus(`rendered ${fr.length} frames ✓${missing}`);
-      playFrames(fr); showLinks({archive:r.archive});
+      playFrames(fr); showLinks({archive:r && r.archive});
     }
   }catch(e){ if(sameSelection(s,k)) setStatus(jobFailure(e)); }
   finally{ if(sameSelection(s,k)) busy(false); }
 }
 
 function showLinks(r){
-  const l = $("#links"); l.innerHTML="";
+  const l = $("#links"); l.replaceChildren();
   const t = Date.now();
-  if(r.blend) l.innerHTML += `<a href="${r.blend}?t=${t}" download>⬇ Blender scene</a>`;
-  if(r.glb) l.innerHTML += `<a href="${r.glb}?t=${t}" download>⬇ glb</a>`;
-  if(r.coords) l.innerHTML += `<a href="${r.coords}?t=${t}" target="_blank">Coords.json</a>`;
-  if(r.archive) l.innerHTML += `<a href="${r.archive}?t=${t}" download>⬇ frames ZIP</a>`;
+  const add = (href, label, download) => {
+    if(!href) return;
+    const a = document.createElement("a");
+    a.href = `${href}?t=${t}`;
+    a.textContent = label;
+    if(download) a.download = "";
+    else { a.target = "_blank"; a.rel = "noopener"; }
+    l.append(a);
+  };
+  add(r.blend, "⬇ Blender scene", true);
+  add(r.glb, "⬇ glb", true);
+  add(r.coords, "Coords.json", false);
+  add(r.archive, "⬇ frames ZIP", true);
 }
 function stopAnim(){ if(timer){ clearInterval(timer); timer=null; } }
+function setPlayLabel(){
+  $("#play").textContent = timer ? "⏸ Pause" : "▶ Play";
+  $("#play").disabled = frames.length < 2;
+}
+function viewerMessage(text){
+  const span = document.createElement("span");
+  span.className = "mut";
+  span.textContent = text;
+  $("#viewer").replaceChildren(span);
+}
+function resetPreview(){
+  stopAnim(); frames = []; fi = 0;
+  viewerMessage("no preview yet");
+  $("#links").replaceChildren(); $("#fcount").textContent = "";
+  $("#scrub").max = 0; $("#scrub").value = 0;
+  setPlayLabel();
+}
 function playFrames(fr){
+  stopAnim();
   const t = Date.now();
   frames = fr.map(url => `${url}?t=${t}`);
   fi = 0;
   $("#scrub").max = Math.max(0, frames.length-1); $("#scrub").value = 0;
   $("#fcount").textContent = frames.length+" frames";
-  if(!frames.length){ $("#viewer").innerHTML='<span class="mut">no frames</span>'; return; }
-  $("#viewer").innerHTML = `<img id="frame" src="${frames[0]}">`;
+  if(!frames.length){ viewerMessage("no frames"); setPlayLabel(); return; }
+  const img = document.createElement("img");
+  img.id = "frame";
+  img.alt = `${sel || "sprite"} preview frame`;
+  img.onerror = () => { stopAnim(); setPlayLabel(); viewerMessage("could not load the rendered frame"); };
+  img.src = frames[0];
+  $("#viewer").replaceChildren(img);
+  // warm the cache so the first loop does not flicker while frames load
+  frames.slice(1).forEach(src => { new Image().src = src; });
   startAnim();
 }
 function startAnim(){
-  stopAnim(); $("#play").textContent="⏸ Pause";
-  const ms = +$("#speed").value;
-  timer = setInterval(()=>{ fi=(fi+1)%frames.length; show(fi); }, ms);
+  stopAnim();
+  if(frames.length > 1 && $("#frame")){
+    // slider reads as speed: further right = shorter frame interval
+    const ms = 220 - +$("#speed").value;
+    timer = setInterval(()=>{ fi=(fi+1)%frames.length; show(fi); }, ms);
+  }
+  setPlayLabel();
 }
-function show(i){ fi=i; $("#frame").src=frames[i]; $("#scrub").value=i; }
+function show(i){
+  const img = $("#frame");
+  if(!img || !frames.length) return;
+  fi=i; img.src=frames[i]; $("#scrub").value=i;
+}
 
-$("#play").onclick = ()=>{ if(timer){ stopAnim(); $("#play").textContent="▶ Play"; } else startAnim(); };
-$("#scrub").oninput = e=>{ if(frames.length){ stopAnim(); $("#play").textContent="▶ Play"; show(+e.target.value); } };
+$("#play").onclick = ()=>{ if(timer){ stopAnim(); setPlayLabel(); } else startAnim(); };
+$("#scrub").oninput = e=>{ if(frames.length){ stopAnim(); setPlayLabel(); show(+e.target.value); } };
 $("#speed").oninput = ()=>{ if(timer) startAnim(); };
 $("#search").oninput = renderList;
 document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
-  document.querySelectorAll(".tabs button").forEach(x=>x.classList.remove("on"));
-  b.classList.add("on"); kind=b.dataset.kind; sel=null;
+  document.querySelectorAll(".tabs button").forEach(x=>{
+    x.classList.remove("on"); x.setAttribute("aria-pressed", "false");
+  });
+  b.classList.add("on"); b.setAttribute("aria-pressed", "true");
+  kind=b.dataset.kind; sel=null; selectToken++;
+  closeTexturePicker(); resetPreview();
   $("#empty").style.display="block"; $("#detail").style.display="none";
   loadList();
 });
-let TEX_NAMES = [];
+let TEX_NAMES = [], TEX_SET = new Set(), texturesLoaded = false, textureLoadError = "";
 let textureInput = null, textureMatches = [], textureActiveIndex = -1;
 const TEXTURE_ROW_HEIGHT = 30, TEXTURE_OVERSCAN = 3, TEXTURE_VISIBLE_ROWS = 32;
 const texturePicker = $("#texture-picker");
@@ -979,7 +1133,8 @@ function renderTextureOptions(){
   if(!TEX_NAMES.length){
     const msg = document.createElement("div");
     msg.className = "picker-message";
-    msg.textContent = "Loading texture names…";
+    msg.textContent = textureLoadError ? `Texture list unavailable · ${textureLoadError}`
+      : texturesLoaded ? "No .atf textures found." : "Loading texture names…";
     texturePicker.append(msg);
     texturePicker.scrollTop = previousScrollTop;
     return;
@@ -1146,21 +1301,27 @@ window.addEventListener("scroll", positionTexturePicker, true);
 
 function validateTextureInput(el){
   const val = el.value.trim();
-  if(!val || val === "none"){ el.style.borderColor = ""; return; }
   const clean = val.endsWith(".atf") ? val.slice(0, -4) : val;
-  if(TEX_NAMES.includes(clean)){
-    el.style.borderColor = "";
+  // until the list has loaded, nothing can be judged unknown
+  const invalid = !!val && val !== "none" && texturesLoaded && !TEX_SET.has(clean);
+  el.style.borderColor = invalid ? "var(--err)" : "";
+  if(invalid){
+    el.setAttribute("aria-invalid", "true");
+    el.title = "No ATF texture with this name was found";
   } else {
-    el.style.borderColor = "var(--err)";
+    el.removeAttribute("aria-invalid");
+    el.removeAttribute("title");
   }
 }
 async function loadTextures(){
   try{
-    TEX_NAMES = (await jget("/api/textures")).items;
-    document.querySelectorAll(".tex").forEach(validateTextureInput);
-    if(textureInput && document.activeElement === textureInput) openTexturePicker(textureInput, true);
+    TEX_NAMES = (await jget("/api/textures")).items || [];
+    TEX_SET = new Set(TEX_NAMES);
+    texturesLoaded = true; textureLoadError = "";
   }
-  catch(e){}
+  catch(e){ textureLoadError = e.message; }
+  document.querySelectorAll(".tex").forEach(validateTextureInput);
+  if(textureInput && document.activeElement === textureInput) openTexturePicker(textureInput, true);
 }
 loadList(); loadTextures();
 </script>

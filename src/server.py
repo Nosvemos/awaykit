@@ -8,20 +8,26 @@ browser can preview sprite turntables and download the glb.
 """
 from __future__ import annotations
 
+import email.utils
 import glob
 import hashlib
+import ipaddress
 import json
 import os
 import queue
 import re
 import shutil
+import socket
+import stat
+import sys
 import tempfile
 import threading
 import time
+import traceback
 import webbrowser
 from concurrent.futures import CancelledError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit
 
 from src import config, fx_render, pipeline
 from src import render as render_mod
@@ -37,6 +43,28 @@ _NUM = re.compile(r"(\d+)")
 _PROFILE_OVERRIDE_KEYS = {
     key for profile in config.RENDER_PROFILES.values() for key in profile
 }
+MAX_BODY_BYTES = 1 << 20          # job bodies are a few KB of options
+_FINISHED = frozenset({"done", "error", "cancelled"})
+_HISTORY_LIMIT = 200              # finished job records kept in memory
+_CONTENT_TYPES = {
+    "html": "text/html; charset=utf-8", "png": "image/png", "jpg": "image/jpeg",
+    "jpeg": "image/jpeg", "webp": "image/webp", "json": "application/json",
+    "zip": "application/zip", "glb": "model/gltf-binary", "gltf": "model/gltf+json",
+    "bin": "application/octet-stream", "obj": "text/plain; charset=utf-8",
+    "mtl": "text/plain; charset=utf-8", "txt": "text/plain; charset=utf-8",
+}
+_PAGE_CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+             "script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; "
+             "form-action 'none'; frame-ancestors 'none'")
+
+
+class RequestError(Exception):
+    """A client error that maps to an HTTP status and a JSON error message."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
 
 
 def _stems(directory, pattern):
@@ -51,7 +79,111 @@ def _natural(name):
 def _rel_url(abs_path):
     """Map an absolute path under OUT_DIR to a /out/... URL."""
     rel = os.path.relpath(abs_path, config.OUT_DIR).replace(os.sep, "/")
-    return "/out/" + rel
+    return "/out/" + quote(rel, safe="/")
+
+
+def _out_file(url_path: str) -> str | None:
+    """Resolve a /out/... URL path to a file under OUT_DIR, or None if it escapes."""
+    try:
+        rel = unquote(url_path[len("/out/"):], errors="strict")
+    except UnicodeDecodeError:
+        return None
+    parts = rel.split("/")
+    if not rel or "\\" in rel or any(
+            part in {"", ".", ".."} or ":" in part or "\0" in part for part in parts):
+        return None
+    base = os.path.realpath(config.OUT_DIR)
+    target = os.path.realpath(os.path.join(base, *parts))
+    try:
+        inside = os.path.normcase(os.path.commonpath([base, target])) == \
+            os.path.normcase(base)
+    except ValueError:   # different drives on Windows
+        return None
+    return target if inside and target != base else None
+
+
+def _check_name(value, field: str, required: bool = False) -> None:
+    """Reject anything but a plain file basename for asset-like request fields."""
+    if value is None or value == "":
+        if required:
+            raise RequestError(400, f"{field} is required")
+        return
+    if not isinstance(value, str):
+        raise RequestError(400, f"{field} must be a string")
+    if (len(value) > 255 or value in {".", ".."} or value != value.strip()
+            or any(ch in value for ch in "/\\:") or any(ord(ch) < 32 for ch in value)):
+        raise RequestError(400, f"{field} must be a plain file name")
+
+
+def _validate_job_body(endpoint: str, body: dict, allow_local_paths: bool = False) -> None:
+    """Check request fields that become file paths before a job is queued."""
+    _check_name(body.get("name"), "name", required=True)
+    for field in ("output_name", "design", "clip", "effect_preset", "effect_style"):
+        value = body.get(field)
+        if value is not None and not isinstance(value, str):
+            raise RequestError(400, f"{field} must be a string")
+    if endpoint == "/api/fx":
+        try:
+            frames = int(body.get("frames", 30))
+            resolution = int(body.get("resolution", 256))
+            margin = float(body.get("margin", 1.2))
+        except (TypeError, ValueError, OverflowError):
+            raise RequestError(400, "frames, resolution and margin must be numbers") from None
+        try:
+            fx_render.validate_options(frames, resolution, margin)
+        except ValueError as e:
+            raise RequestError(400, str(e)) from None
+        return
+    _check_name(body.get("overlay"), "overlay")
+    textures = body.get("textures")
+    if textures not in (None, ""):
+        if not isinstance(textures, dict):
+            raise RequestError(400, "textures must be an object of channel: ATF name")
+        for channel, value in textures.items():
+            if channel not in config.CHANNELS:
+                raise RequestError(400, f"unknown texture channel '{channel}'")
+            _check_name(value, f"textures.{channel}")
+    hidden = body.get("hide_objects")
+    if hidden is not None and (not isinstance(hidden, list)
+                               or not all(isinstance(h, str) for h in hidden)):
+        raise RequestError(400, "hide_objects must be a list of object names")
+    if endpoint == "/api/render":
+        _check_name(body.get("world_hdri"), "world_hdri")
+        overrides = body.get("profile_overrides")
+        if overrides is not None and not isinstance(overrides, dict):
+            raise RequestError(400, "profile_overrides must be an object")
+        # crop_align also accepts a metadata file path; only the CLI queue
+        # (whose caller already has local file access) may use that form.
+        if not allow_local_paths:
+            _check_name(body.get("crop_align"), "crop_align")
+
+
+def _host_allowed(host_header: str, server_name: str = "") -> bool:
+    """Reject DNS-rebinding requests: only loopback/IP literals or this machine's name."""
+    if "@" in host_header:
+        return False
+    try:
+        hostname = urlsplit("//" + host_header).hostname
+    except ValueError:
+        return False
+    if not hostname:
+        return False
+    hostname = hostname.rstrip(".")
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        pass
+    allowed = {socket.gethostname().lower()}
+    if server_name:
+        allowed.add(server_name.lower())
+    return hostname in allowed
+
+
+def _reject_json_constant(name):
+    raise ValueError(f"invalid JSON number {name}")
 
 
 def _frame_urls(sprites_dir, name):
@@ -69,12 +201,15 @@ def api_list(q):
         "fx": (config.FX_DIR, "*.awd"),
         "effects": (config.FX_DIR, "*.zip"),
     }
-    directory, pattern = groups.get(kind, groups["meshes"])
+    if kind not in groups:
+        kind = "meshes"
+    directory, pattern = groups[kind]
     return {"kind": kind, "items": _stems(directory, pattern)}
 
 
 def api_info(q):
-    name = q["name"][0]
+    name = q.get("name", [""])[0]
+    _check_name(name, "name", required=True)
     fx = q.get("fx", ["0"])[0] == "1"
     src = config.FX_DIR if fx else config.MESHES_DIR
     scene = parse_file(os.path.join(src, f"{name}.awd"))
@@ -205,7 +340,7 @@ def _try_output_lock(key: str):
     lock_dir = os.path.join(tempfile.gettempdir(), "darkorbit-3d-tool-queue-locks")
     os.makedirs(lock_dir, exist_ok=True)
     lock_name = hashlib.sha256(key.encode("utf-8")).hexdigest() + ".lock"
-    handle = open(os.path.join(lock_dir, lock_name), "a+b")
+    handle = open(os.path.join(lock_dir, lock_name), "a+b")  # noqa: SIM115 - held open by the caller as the lock
     try:
         if os.fstat(handle.fileno()).st_size == 0:
             handle.write(b"\0")
@@ -527,7 +662,11 @@ def _job_worker():
                 with _LOCK:
                     job["log"].append("previous export backup could not be removed")
         except BaseException as e:   # incl. SystemExit, so failures never hang the job
-            removed, restored = _restore_output_update(job)
+            try:
+                removed, restored = _restore_output_update(job)
+            except Exception:   # never let rollback kill the only worker thread
+                traceback.print_exc()
+                removed, restored = -1, False
             if job["cancel_event"].is_set() or isinstance(e, CancelledError):
                 with _LOCK:
                     job["result"] = None
@@ -559,14 +698,26 @@ def _ensure_worker_locked():
     _WORKER_STARTED[0] = True
 
 
-def _queue_position(jid: str) -> int:
+def _queue_positions() -> dict[str, int]:
     with _QUEUE.mutex:
-        ids = [item[0] for item in list(_QUEUE.queue)]
-    return ids.index(jid) + 1 if jid in ids else 0
+        return {item[0]: index for index, item in enumerate(_QUEUE.queue, 1)}
+
+
+def _queue_position(jid: str) -> int:
+    return _queue_positions().get(jid, 0)
+
+
+def _prune_history_locked(limit: int | None = None) -> None:
+    """Bound memory in long-lived servers by dropping the oldest finished jobs."""
+    limit = _HISTORY_LIMIT if limit is None else limit
+    finished = [jid for jid, job in _JOBS.items() if job["status"] in _FINISHED]
+    for jid in finished[:max(0, len(finished) - limit)]:
+        del _JOBS[jid]
 
 
 def _start_job(fn, endpoint=None, body=None):
     with _LOCK:
+        _prune_history_locked()
         _SEQ[0] += 1
         jid = str(_SEQ[0])
         job = {"id": jid, "status": "queued", "log": ["queued"],
@@ -642,8 +793,9 @@ def api_jobs(_q=None):
                 "finished_at": job["finished_at"],
                 "cancelable": job["status"] in {"queued", "running"},
             })
+    positions = _queue_positions()
     for view in views:
-        view["queue_position"] = _queue_position(view["id"])
+        view["queue_position"] = positions.get(view["id"], 0)
     active = [j for j in views if j["status"] in {"running", "cancelling"}]
     queued = sorted((j for j in views if j["status"] == "queued"),
                     key=lambda j: j["queue_position"])
@@ -700,24 +852,104 @@ def api_cancel_job(jid: str):
     return {"ok": True, "status": "cancelling" if not queued_cancel else "cancelled"}
 
 
+def _shutdown_jobs(timeout: float = 10.0) -> None:
+    """Cancel outstanding work so no Blender child outlives the server process."""
+    with _LOCK:
+        _QUEUE_PAUSED[0] = True
+        pending = [jid for jid, job in _JOBS.items() if job["status"] not in _FINISHED]
+    for jid in pending:
+        api_cancel_job(jid)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with _LOCK:
+            if all(job["status"] in _FINISHED for job in _JOBS.values()):
+                return
+        time.sleep(0.05)
+
+
 class Handler(BaseHTTPRequestHandler):
+    server_version = "DarkOrbit3D"
+    sys_version = ""
+    timeout = 60                 # drop stalled connections instead of pinning a thread
+    allow_local_paths = False    # see _validate_job_body (crop_align)
+
     def log_message(self, *a):
         pass  # quiet
 
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", headers=None):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except ConnectionError:
+            pass   # client went away; nothing left to report
+
+    def _send_error(self, exc: BaseException) -> None:
+        if isinstance(exc, RequestError):
+            return self._send(exc.status, {"error": exc.message})
+        if isinstance(exc, FileNotFoundError):
+            return self._send(404, {"error": "not found"})
+        # The handler silences request logging, so keep the cause on stderr.
+        traceback.print_exc()
+        self._send(500, {"error": str(exc) or exc.__class__.__name__})
+
+    def _check_request(self) -> None:
+        """Block DNS rebinding (Host) and cross-site requests (Origin / content type)."""
+        host = self.headers.get("Host")
+        if host is not None and not _host_allowed(
+                host, getattr(self.server, "server_name", "") or ""):
+            raise RequestError(403, "request host is not allowed")
+        if self.command != "POST":
+            return
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            parsed = urlsplit(origin)
+            if parsed.scheme not in {"http", "https"} or \
+                    parsed.netloc.lower() != (host or "").lower():
+                raise RequestError(403, "cross-origin requests are not allowed")
+        # Requiring JSON forces a CORS preflight (which is never granted) for
+        # any cross-site browser request, so plain HTML forms cannot post here.
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            raise RequestError(415, "Content-Type must be application/json")
+
+    def _read_json(self) -> dict:
+        if self.headers.get("Transfer-Encoding"):
+            raise RequestError(411, "a Content-Length request body is required")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise RequestError(400, "invalid Content-Length") from None
+        if length < 0:
+            raise RequestError(400, "invalid Content-Length")
+        if length > MAX_BODY_BYTES:
+            raise RequestError(413, "request body is too large")
+        data = self.rfile.read(length) if length else b""
+        if len(data) != length:
+            raise RequestError(400, "incomplete request body")
+        try:
+            body = json.loads(data.decode("utf-8") or "{}",
+                              parse_constant=_reject_json_constant)
+        except (UnicodeDecodeError, ValueError) as e:
+            raise RequestError(400, f"invalid JSON body: {e}") from None
+        if not isinstance(body, dict):
+            raise RequestError(400, "JSON body must be an object")
+        return body
 
     def do_GET(self):
-        u = urlparse(self.path)
-        path, q = u.path, parse_qs(u.query)
         try:
+            self._check_request()
+            u = urlparse(self.path)
+            path, q = u.path, parse_qs(u.query)
             if path == "/" or path == "/index.html":
-                return self._send_file(os.path.join(WEB_DIR, "index.html"))
+                return self._send_file(os.path.join(WEB_DIR, "index.html"), page=True)
             if path == "/api/list":
                 return self._send(200, api_list(q))
             if path == "/api/info":
@@ -729,49 +961,92 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/jobs":
                 return self._send(200, api_jobs(q))
             if path.startswith("/out/"):
-                return self._send_file(os.path.join(
-                    config.OUT_DIR, path[len("/out/"):].replace("/", os.sep)))
+                target = _out_file(path)
+                if target is None:
+                    return self._send(404, {"error": "not found"})
+                return self._send_file(target)
             self._send(404, {"error": "not found"})
         except Exception as e:
-            self._send(500, {"error": str(e)})
+            self._send_error(e)
 
     def do_POST(self):
-        u = urlparse(self.path)
-        length = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(length) or b"{}")
-        if u.path == "/api/queue/control":
-            result = api_queue_control(str(body.get("action") or ""))
-            return self._send(200 if result["ok"] else 400, result)
-        if u.path == "/api/job/cancel":
-            result = api_cancel_job(str(body.get("id") or ""))
-            return self._send(200 if result["ok"] else 404, result)
-        if u.path == "/api/jobs/clear":
-            return self._send(200, api_clear_history())
-        routes = {"/api/convert": api_convert, "/api/render": api_render,
-                  "/api/fx": api_fx}
-        fn = routes.get(u.path)
-        if not fn:
-            return self._send(404, {"error": "not found"})
-        # run as a background job and return its id; the UI polls /api/job
         try:
-            jid = _start_job(lambda control: fn(body, control, control=control),
-                             endpoint=u.path, body=body)
-        except (OSError, ValueError) as e:
-            return self._send(400, {"error": str(e)})
-        self._send(200, {"job": jid, "output_name": _JOBS[jid]["output_name"]})
+            self._check_request()
+            path = urlparse(self.path).path
+            routes = {"/api/convert": api_convert, "/api/render": api_render,
+                      "/api/fx": api_fx}
+            if path not in routes and path not in {
+                    "/api/queue/control", "/api/job/cancel", "/api/jobs/clear"}:
+                return self._send(404, {"error": "not found"})
+            body = self._read_json()
+            if path == "/api/queue/control":
+                result = api_queue_control(str(body.get("action") or ""))
+                return self._send(200 if result["ok"] else 400, result)
+            if path == "/api/job/cancel":
+                result = api_cancel_job(str(body.get("id") or ""))
+                code = 200 if result["ok"] else 404 if result["status"] == "unknown" else 409
+                return self._send(code, result)
+            if path == "/api/jobs/clear":
+                return self._send(200, api_clear_history())
+            fn = routes[path]
+            _validate_job_body(path, body, self.allow_local_paths)
+            # run as a background job and return its id; the UI polls /api/job
+            try:
+                jid = _start_job(lambda control: fn(body, control, control=control),
+                                 endpoint=path, body=body)
+            except (OSError, ValueError) as e:
+                raise RequestError(400, str(e)) from None
+            with _LOCK:
+                output_name = _JOBS.get(jid, {}).get("output_name", "")
+            self._send(200, {"job": jid, "output_name": output_name})
+        except Exception as e:
+            self._send_error(e)
 
-    def _send_file(self, abs_path):
-        if not os.path.isfile(abs_path):
+    def _send_file(self, abs_path, page=False):
+        try:
+            handle = open(abs_path, "rb")  # noqa: SIM115 - entered as a context manager below, after the OSError check
+        except OSError:   # missing, a directory (PermissionError on Windows), ...
             return self._send(404, {"error": "not found"})
-        ctype = {"html": "text/html", "png": "image/png", "json": "application/json",
-                 "zip": "application/zip", "glb": "model/gltf-binary"}.get(abs_path.rsplit(".", 1)[-1],
-                                                 "application/octet-stream")
-        with open(abs_path, "rb") as f:
-            self._send(200, f.read(), ctype)
+        with handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return self._send(404, {"error": "not found"})
+            ext = abs_path.rsplit(".", 1)[-1].lower()
+            ctype = _CONTENT_TYPES.get(ext, "application/octet-stream")
+            last_modified = email.utils.formatdate(info.st_mtime, usegmt=True)
+            since = self.headers.get("If-Modified-Since")
+            if since:
+                try:
+                    since_ts = email.utils.parsedate_to_datetime(since).timestamp()
+                except (TypeError, ValueError, IndexError, OverflowError):
+                    since_ts = None
+                if since_ts is not None and int(info.st_mtime) <= since_ts:
+                    self.send_response(304)
+                    self.send_header("Last-Modified", last_modified)
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(info.st_size))
+            # Outputs are rewritten in place under stable names: always revalidate.
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Last-Modified", last_modified)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if page:
+                self.send_header("Content-Security-Policy", _PAGE_CSP)
+                self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            try:
+                shutil.copyfileobj(handle, self.wfile, 256 * 1024)
+            except ConnectionError:
+                pass
 
 
 class QueueHandler(Handler):
     """Queue-only HTTP surface for the standalone CLI worker process."""
+
+    allow_local_paths = True
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -788,10 +1063,25 @@ class QueueHandler(Handler):
         return super().do_POST()
 
 
+def _warn_if_exposed(host: str) -> None:
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        print(f"warning: listening on {host}; anyone who can reach this address can "
+              "start renders and read the out/ folder", file=sys.stderr)
+
+
+def _browser_host(host: str) -> str:
+    return "127.0.0.1" if host in {"", "0.0.0.0", "::"} else host
+
+
 def serve_queue(host="127.0.0.1", port=8766):
     """Run a headless queue instance for CLI jobs, separate from the web UI."""
     httpd = ThreadingHTTPServer((host, port), QueueHandler)
-    url = f"http://{host}:{port}"
+    url = f"http://{_browser_host(host)}:{port}"
+    _warn_if_exposed(host)
     print(f"DarkOrbit 3D CLI queue -> {url}  (Ctrl+C to stop)")
     try:
         httpd.serve_forever()
@@ -799,11 +1089,13 @@ def serve_queue(host="127.0.0.1", port=8766):
         print("\nCLI queue stopped")
     finally:
         httpd.server_close()
+        _shutdown_jobs()
 
 
 def serve(host="127.0.0.1", port=8765, open_browser=True):
     httpd = ThreadingHTTPServer((host, port), Handler)
-    url = f"http://{host}:{port}"
+    url = f"http://{_browser_host(host)}:{port}"
+    _warn_if_exposed(host)
     print(f"DarkOrbit 3D tool UI -> {url}  (Ctrl+C to stop)")
     if open_browser:
         try:
@@ -814,3 +1106,6 @@ def serve(host="127.0.0.1", port=8765, open_browser=True):
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nstopped")
+    finally:
+        httpd.server_close()
+        _shutdown_jobs()
