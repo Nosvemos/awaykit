@@ -96,7 +96,7 @@ class AnimationClip:
     """
     name: str
     raw: bytes = b""
-    frames: list = field(default_factory=list)   # list[list[float]] (positions per frame)
+    frames: list[list[float]] = field(default_factory=list)   # positions per frame
     geometry_id: int = -1
 
 

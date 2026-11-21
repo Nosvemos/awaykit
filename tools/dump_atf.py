@@ -8,7 +8,8 @@ import sys
 
 
 def parse_header(d: bytes):
-    assert d[:3] == b"ATF", f"bad sig {d[:3]!r}"
+    if d[:3] != b"ATF" or len(d) < 16:
+        sys.exit(f"bad sig / truncated header {d[:3]!r}")
     offset = 12 if d[6] == 0xFF else 6
     fmt = d[offset]
     width = 1 << d[offset + 1]
@@ -37,10 +38,11 @@ def lzma_decode(block: bytes, expected: int) -> bytes:
 
 def walk(d: bytes):
     fmt, w, h, mips, off = parse_header(d)
+    prefix = 4 if d[6] == 0xFF else 3   # new header: UI32 block lengths, old: UI24
     idx = 0
-    while off + 4 <= len(d):
-        blen = struct.unpack_from(">I", d, off)[0]
-        body = d[off + 4:off + 4 + blen]
+    while off + prefix <= len(d):
+        blen = int.from_bytes(d[off:off + prefix], "big")
+        body = d[off + prefix:off + prefix + blen]
         head = body[:5].hex(" ") if body else "-"
         note = ""
         if body and body[0] == 0x5D:
@@ -50,14 +52,15 @@ def walk(d: bytes):
             except Exception as e:
                 note = f"-> LZMA fail: {e}"
         print(f"#{idx:<2} off={off:<8} len={blen:<7} head=[{head}] {note}")
-        if blen == 0 or off + 4 + blen > len(d):
+        if blen == 0 or off + prefix + blen > len(d):
             print("  (zero/overrun -> stop)")
             break
-        off += 4 + blen
+        off += prefix + blen
         idx += 1
     print(f"ended off={off}/{len(d)}, blocks={idx}, mips={mips}")
 
 
 if __name__ == "__main__":
     path = sys.argv[1] if len(sys.argv) > 1 else "textures/cubikon_diffuse_512.atf"
-    walk(open(path, "rb").read())
+    with open(path, "rb") as f:
+        walk(f.read())

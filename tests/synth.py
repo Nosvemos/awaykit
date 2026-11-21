@@ -16,8 +16,8 @@ def _str16(s: str) -> bytes:
     return struct.pack("<H", len(b)) + b
 
 
-def _block(block_id: int, btype: int, data: bytes) -> bytes:
-    return struct.pack("<I", block_id) + bytes([0, btype, 0]) + \
+def _block(block_id: int, btype: int, data: bytes, flags: int = 0) -> bytes:
+    return struct.pack("<I", block_id) + bytes([0, btype, flags]) + \
         struct.pack("<I", len(data)) + data
 
 
@@ -26,9 +26,11 @@ def _stream(stype: int, ftype: int, payload: bytes) -> bytes:
 
 
 def geometry_block(block_id: int, name: str, positions, indices, uvs,
-                   geom_prop_len: int = 0) -> bytes:
+                   geom_prop_len: int = 0, pos_ftype: int = 7) -> bytes:
     streams = b""
-    streams += _stream(1, 7, struct.pack(f"<{len(positions)}f", *positions))
+    pos_fmt = "d" if pos_ftype == 8 else "f"
+    streams += _stream(1, pos_ftype,
+                       struct.pack(f"<{len(positions)}{pos_fmt}", *positions))
     streams += _stream(2, 5, struct.pack(f"<{len(indices)}H", *indices))
     if uvs:
         streams += _stream(3, 7, struct.pack(f"<{len(uvs)}f", *uvs))
@@ -46,15 +48,16 @@ def material_block(block_id: int, name: str) -> bytes:
 
 
 def instance_block(block_id: int, name: str, matrix12, geom_id: int,
-                   material_ids=()) -> bytes:
+                   material_ids=(), matrix_f64: bool = False) -> bytes:
+    """MeshInstance block; matrix_f64 sets block flag 0x01 and stores 12 doubles."""
     data = struct.pack("<I", 0)                         # parent
-    data += struct.pack("<12f", *matrix12)
+    data += struct.pack("<12d" if matrix_f64 else "<12f", *matrix12)
     data += _str16(name)
     data += struct.pack("<I", geom_id)
     data += struct.pack("<H", len(material_ids))
     for mid in material_ids:
         data += struct.pack("<I", mid)
-    return _block(block_id, 23, data)
+    return _block(block_id, 23, data, flags=0x07 if matrix_f64 else 0)
 
 
 def vertex_clip_block(block_id: int, name: str, frames) -> bytes:
@@ -68,10 +71,11 @@ def vertex_clip_block(block_id: int, name: str, frames) -> bytes:
     return _block(block_id, 112, data)
 
 
-def awd_file(blocks: bytes, magic4: bytes = b"AWDc") -> bytes:
-    body = blocks
-    header = magic4 + bytes([1, 0, 0, 1]) + struct.pack("<I", len(body))
-    return header + zlib.compress(body)
+def awd_file(blocks: bytes, magic4: bytes = b"AWDc", compression: int = 1) -> bytes:
+    """Header + body; the u32 at +8 is the stored (possibly compressed) body length."""
+    body = zlib.compress(blocks) if compression == 1 else blocks
+    header = magic4 + bytes([1, 0, 0, compression]) + struct.pack("<I", len(body))
+    return header + body
 
 
 # --- ATF --------------------------------------------------------------------
@@ -101,3 +105,30 @@ def atf_file(width: int, height: int, endpoints: np.ndarray,
     body = struct.pack(">I", len(blk_idx)) + blk_idx + \
         struct.pack(">I", len(blk_ep)) + blk_ep
     return header + body
+
+
+def atf_raw_file(fmt: int, width: int, height: int, payload: bytes,
+                 new_header: bool = True) -> bytes:
+    """ATF with one plain-DXT block (format 3 = DXT1, 5 = DXT5).
+
+    New header: fields at offset 12, UI32 block length. Old header: fields at
+    offset 6, UI24 block length.
+    """
+    fields = bytes([fmt, width.bit_length() - 1, height.bit_length() - 1, 1])
+    if new_header:
+        header = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 0, 0, 0]) + fields
+        return header + struct.pack(">I", len(payload)) + payload
+    header = b"ATF" + bytes([0, 0, 0]) + fields
+    return header + len(payload).to_bytes(3, "big") + payload
+
+
+def dxt1_block(c0: int, c1: int, selectors) -> bytes:
+    """One BC1 block: two RGB565 endpoints + 16 2-bit selectors (row-major)."""
+    bits = sum((s & 3) << (2 * i) for i, s in enumerate(selectors))
+    return struct.pack("<HHI", c0, c1, bits)
+
+
+def dxt5_block(a0: int, a1: int, alpha_sel, c0: int, c1: int, color_sel) -> bytes:
+    """One BC3 block: BC4 alpha (2 endpoints + 16 3-bit selectors) + BC1 colour."""
+    abits = sum((s & 7) << (3 * i) for i, s in enumerate(alpha_sel))
+    return bytes([a0, a1]) + abits.to_bytes(6, "little") + dxt1_block(c0, c1, color_sel)

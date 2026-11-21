@@ -1,5 +1,5 @@
 """Tests for the AWD intermediate model dataclasses."""
-from src.awd.model import Geometry, MeshInstance, Scene, SubMesh
+from src.awd.model import Geometry, Material, MeshInstance, Scene, SubMesh
 
 
 def test_submesh_counts():
@@ -25,6 +25,28 @@ def test_is_point_prefixes():
     assert MeshInstance("laserpoint_left", [], 1).is_point
     assert MeshInstance("light_position", [], 1).is_point
     assert not MeshInstance("sibelon", [], 1).is_point
+
+
+def test_instance_short_matrix_falls_back_to_identity():
+    inst = MeshInstance(name="x", matrix=[], geometry_id=1)
+    assert inst.translation == (0.0, 0.0, 0.0)
+    assert inst.matrix_rows() == [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+
+
+def test_geometry_counts_sum_over_subs():
+    geo = Geometry("g", [SubMesh([0] * 9, [0, 1, 2]), SubMesh([0] * 12, [0, 1, 2, 0, 2, 3])])
+    assert geo.vertex_count == 7
+    assert geo.triangle_count == 3
+
+
+def test_materials_for_skips_missing_and_summary_handles_missing_geometry():
+    scene = Scene(source="s")
+    scene.materials[2] = Material("m")
+    inst = MeshInstance("engine_0", [], geometry_id=42, material_ids=[2, 3])
+    scene.instances.append(inst)
+    assert [m.name for m in scene.materials_for(inst)] == ["m"]
+    assert scene.geometry_for(inst) is None
+    assert "engine_0*[0v/0t]" in scene.summary()     # '*' marks reference points
 
 
 def test_scene_lookup_and_summary():

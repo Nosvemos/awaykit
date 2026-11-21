@@ -46,14 +46,7 @@ def sample1d(node, rng) -> float:
     return float(d.get("value", 0.0))
 
 
-def _unit_sphere(rng):
-    u = rng.uniform(-1.0, 1.0)
-    th = rng.uniform(0.0, 2.0 * math.pi)
-    s = math.sqrt(max(0.0, 1.0 - u * u))
-    return s * math.cos(th), s * math.sin(th), u
-
-
-def sample3d(node, rng):
+def sample3d(node, rng) -> tuple[float, float, float]:
     """Return an (x, y, z) sample from a 1D/3D value sub-parser."""
     if not node:
         return (0.0, 0.0, 0.0)
@@ -118,11 +111,6 @@ def color_transform(node, rng=None) -> tuple[float, ...]:
     return multipliers + tuple(offset_values)
 
 
-def _color_mult(node, rng=None):
-    """Return the (r, g, b, a) multiplier of a CompositeColor value."""
-    return color_transform(node, rng)[:4]
-
-
 def segmented_color_transform(node, life: float, rng=None) -> tuple[float, ...]:
     """Interpolate multiplier and offset values along a segmented colour curve."""
     if not node:
@@ -178,14 +166,16 @@ class Effect:
     duration: float = 1.0
 
 
-def _assembler_shape(data: dict):
+def _assembler_shape(data: dict) -> tuple[float, float, int]:
     asm = data.get("geometry", {}).get("data", {}).get("assembler", {}).get("data", {})
     shape = asm.get("shape", {}).get("data", {})
     return shape.get("width", 10.0), shape.get("height", 10.0), int(asm.get("num", 1) or 1)
 
 
 def load(path: str) -> Effect:
-    with open(path, encoding="utf-8") as f:
+    """Load an .awp file into an Effect (layers + duration from the 'end' event)."""
+    # utf-8-sig: tolerate a UTF-8 BOM, which json.load rejects outright
+    with open(path, encoding="utf-8-sig") as f:
         d = json.load(f)
 
     layers = []

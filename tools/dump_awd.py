@@ -15,16 +15,24 @@ def ascii_preview(b: bytes, n: int = 48) -> str:
 
 
 def decompress(path: str) -> bytes:
-    raw = open(path, "rb").read()
-    assert raw[:4] == b"AWDc", f"bad magic {raw[:4]!r}"
+    with open(path, "rb") as f:
+        raw = f.read()
+    # 'AWDc' (DarkOrbit variant) and standard 'AWD\x02' share the header layout
+    if raw[:3] != b"AWD" or len(raw) < 12:
+        sys.exit(f"bad magic / truncated header {raw[:4]!r}")
     ver_major = raw[4]
     flags = struct.unpack("<H", raw[5:7])[0]
     compression = raw[7]
-    ulen = struct.unpack("<I", raw[8:12])[0]
-    print(f"header: ver_major={ver_major} flags=0x{flags:04x} "
-          f"compression={compression} ulen={ulen} filesize={len(raw)}")
-    body = zlib.decompress(raw[12:])
-    print(f"decompressed body = {len(body)} bytes (declared {ulen})\n")
+    body_len = struct.unpack("<I", raw[8:12])[0]   # stored (compressed) body size
+    print(f"header: magic={raw[:4]!r} ver_major={ver_major} flags=0x{flags:04x} "
+          f"compression={compression} body_len={body_len} filesize={len(raw)}")
+    if compression == 0:
+        body = raw[12:12 + body_len]
+    elif compression == 1:
+        body = zlib.decompress(raw[12:])
+    else:
+        sys.exit(f"unsupported compression {compression}")
+    print(f"body = {len(body)} bytes\n")
     return body
 
 
