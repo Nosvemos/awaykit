@@ -62,6 +62,12 @@ All notable changes to this project are documented here. The format follows
   center, base": its `--origin` (the corner the marker coordinates count
   from) was taken for the model origin of `convert`.
 
+### Security
+
+- The desktop application builds on Tauri 2.13, whose Linux libraries use
+  glib 0.22. glib 0.18 had an unsound string iterator
+  ([GHSA-wrw7-89jp-8q8g](https://github.com/advisories/GHSA-wrw7-89jp-8q8g)).
+
 ## [1.0.0] - 2026-12-20
 
 ### Changed
