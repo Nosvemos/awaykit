@@ -7,7 +7,7 @@
 **Convert Away3D AWD meshes and Adobe ATF textures to glTF, no Blender needed.**
 
 ```bash
-pip install git+https://github.com/Nosvemos/awd2gltf
+pip install awd2gltf
 awd2gltf convert model.awd          # -> model.glb, textures included
 ```
 
@@ -44,7 +44,7 @@ comes with a command line tool, a Python API and a local web interface.
 `awd2gltf` needs Python 3.10 or newer.
 
 ```bash
-pip install git+https://github.com/Nosvemos/awd2gltf
+pip install awd2gltf
 ```
 
 or, from a clone:
