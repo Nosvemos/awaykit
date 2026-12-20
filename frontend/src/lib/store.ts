@@ -14,6 +14,7 @@ import {
   type Origin,
   type ServerState,
 } from './api'
+import { listenToDesktop } from './desktop'
 import { baseName, bytes, extension } from './format'
 
 // --- settings: everything the page remembers between visits ----------------
@@ -309,7 +310,8 @@ interface AppStore {
   /** Choose a file for a channel, null for none, or undefined to go back to the found one. */
   setTexture: (channel: string, file: string | null | undefined) => void
   pickTexture: (channel: string) => void
-  openFolder: (path: string) => Promise<boolean>
+  /** Show another folder. `quiet` leaves out the message when it cannot be opened. */
+  openFolder: (path: string, quiet?: boolean) => Promise<boolean>
   convert: () => Promise<void>
   runBatch: () => Promise<void>
   stopBatch: () => void
@@ -410,11 +412,15 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const server = await api.state()
       set({ server, offline: false })
-      remember(server.root)
+      if (server.root) remember(server.root)
     } catch {
       set({ offline: true })
       return
     }
+    listenToDesktop((path) => void get().openFolder(path))
+    // Started without a folder: go back to the one that was open last time, if it is still there.
+    const last = useSettings.getState().recent[0]
+    if (get().server?.root === null && get().server?.switchable && last) await get().openFolder(last, true)
     void get().loadBlender()
     // A render started before the page was reloaded is still running: follow it again.
     api
@@ -511,7 +517,7 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   pickTexture: (channel) => set({ picking: channel, dialog: 'texture' }),
 
-  openFolder: async (path) => {
+  openFolder: async (path, quiet = false) => {
     try {
       const { select, ...server } = await api.open(path)
       infoRequest?.abort()
@@ -520,13 +526,13 @@ export const useApp = create<AppStore>()((set, get) => ({
         result: null, convertError: null, batch: get().batch?.running ? get().batch : null, ...sceneReset,
       })
       history.replaceState(null, '', location.pathname)
-      remember(server.root)
+      if (server.root) remember(server.root)
       if (select) set({ kind: extension(select) === 'awd' ? 'model' : 'texture' })
       await get().loadFiles()
       if (select) get().select(select)
       return true
     } catch (error) {
-      toast.error('The folder could not be opened', { description: (error as Error).message })
+      if (!quiet) toast.error('The folder could not be opened', { description: (error as Error).message })
       return false
     }
   },

@@ -50,6 +50,10 @@ npm run build       # type-checks, then writes src/awd2gltf/web/
 The build in `src/awd2gltf/web/` is committed, so commit it together with the
 source change. See [docs/web-ui.md](docs/web-ui.md#working-on-the-page).
 
+The desktop application in `desktop/` is a Tauri shell around that page. It
+needs Rust and PyInstaller, and only when you change the application itself:
+see [docs/desktop.md](docs/desktop.md#building-it).
+
 ## Guidelines
 
 - **Tests build their own files.** Use the builders in `tests/builders.py`

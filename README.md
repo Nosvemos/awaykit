@@ -38,10 +38,16 @@ comes with a command line tool, a Python API and a local web interface.
   frames, no Blender needed.
 - **Web interface.** Browse a folder, preview models in 3D, and queue
   conversions and renders from the browser.
+- **Desktop application.** The same interface in a window of its own, with
+  everything it needs inside: no Python to install.
 
 ## Installation
 
-`awd2gltf` needs Python 3.10 or newer.
+The [desktop application](docs/desktop.md) has an installer for Windows,
+macOS and Linux on the [releases page](https://github.com/Nosvemos/awd2gltf/releases)
+and needs nothing else.
+
+The command line and the Python package need Python 3.10 or newer.
 
 ```bash
 pip install awd2gltf
@@ -172,6 +178,7 @@ See [docs/api.md](docs/api.md).
 - [Rendering sprites](docs/rendering.md)
 - [Working with Blender: the import add-on, opening models](docs/blender.md)
 - [Web interface](docs/web-ui.md)
+- [Desktop application](docs/desktop.md)
 - [Python API](docs/api.md)
 - [File formats: AWD2, ATF and AWP](docs/formats.md)
 - [How the conversion works](docs/architecture.md)

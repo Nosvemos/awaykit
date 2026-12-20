@@ -1,0 +1,17 @@
+{
+  "name": "awd2gltf-desktop",
+  "private": true,
+  "version": "1.0.0",
+  "description": "The awd2gltf desktop application: the web interface in a window of its own",
+  "license": "MIT",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "backend": "python backend/build.py",
+    "build": "npm run backend && tauri build --config src-tauri/tauri.bundle.conf.json",
+    "icons": "python backend/icon.py src-tauri/icons/icon.png"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

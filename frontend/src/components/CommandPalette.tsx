@@ -70,7 +70,7 @@ export function CommandPalette() {
     action()
   }
   const commands: { label: string; icon: ReactNode; keys?: string; show?: boolean; run: () => void }[] = [
-    { label: 'Open a folder…', icon: <FolderOpen />, keys: 'Ctrl O', show: switchable, run: () => setDialog('folder') },
+    { label: 'Open a folder…', icon: <FolderOpen />, keys: 'Ctrl O', show: switchable, run: actions.openFolder },
     { label: 'Convert the open file', icon: <Sparkles />, keys: 'Ctrl Enter', show: canConvert, run: actions.convert },
     { label: 'Convert every listed file…', icon: <Layers />, keys: 'Ctrl Shift Enter', run: actions.batch },
     { label: 'Render sprites with Blender', icon: <Clapperboard />, show: isModel, run: actions.showRender },

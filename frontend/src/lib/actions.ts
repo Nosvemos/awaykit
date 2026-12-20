@@ -1,4 +1,5 @@
 // Things the menus, the command palette and the keyboard all do.
+import { desktop } from './desktop'
 import { useApp, useSettings, type Shading } from './store'
 
 export const SHADINGS: Shading[] = ['textured', 'solid', 'wireframe', 'normals']
@@ -12,7 +13,13 @@ export const actions = {
   openInBlender: () => void useApp.getState().openInBlender(),
   openFolder: () => {
     const app = useApp.getState()
-    if (app.server?.switchable) app.open('folder')
+    if (!app.server?.switchable) return
+    if (!desktop) return app.open('folder')
+    // The application has the system's own dialog; the page's stays as a fallback.
+    desktop
+      .pickFolder(app.server.root)
+      .then((path) => (path ? app.openFolder(path) : false))
+      .catch(() => app.open('folder'))
   },
   focusSearch: () => {
     const settings = useSettings.getState()

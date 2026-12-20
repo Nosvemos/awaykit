@@ -91,8 +91,8 @@ def install(blender: str | os.PathLike | None = None) -> dict:
         cmd = [str(exe), "--command", "extension", "install-file", "--repo", REPOSITORY,
                "--enable", str(package)]
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", timeout=300, check=False)
+            done = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, text=True,
+                                  encoding="utf-8", errors="replace", timeout=300, check=False)
         except (OSError, subprocess.SubprocessError) as exc:
             raise BlenderError(f"cannot start Blender ({exe}): {exc}") from exc
     version = host.blender_version(exe)

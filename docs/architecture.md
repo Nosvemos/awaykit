@@ -73,6 +73,10 @@ committed and shipped in the package. `server.py` serves those files and a
 small JSON API; the page builds its 3D view from the same GLB the converter
 writes, with the same options.
 
+The desktop application in `desktop/` adds a window around that page: a
+Tauri shell in Rust that starts the Python program, packed with PyInstaller,
+as a local server and shows what it serves. See [desktop.md](desktop.md).
+
 ## Design notes
 
 - **Pure Python, few dependencies.** numpy for geometry, Pillow for images,

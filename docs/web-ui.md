@@ -160,19 +160,22 @@ changes your Blender setup, so it only happens when you press the button. See
 
 Opening Blender and installing the add-on are for the machine the server runs
 on: a server started with a `--host` that other machines can reach renders,
-but refuses both.
+but refuses both. The same goes for **Show in folder** on converted files and
+rendered sprites, which opens the file manager; such a server offers **Copy
+folder path** instead.
 
 ## Command options
 
 | Option          | Default             | Meaning                               |
 |-----------------|---------------------|---------------------------------------|
-| `DIR`           | current folder      | Folder whose files are shown          |
+| `DIR`           | current folder      | Folder whose files are shown, or a file to open in its folder |
 | `-o DIR`        | `DIR/awd2gltf-out`  | Folder for converted files            |
 | `-t DIR`        | none                | Extra texture folder (repeatable)     |
 | `--host`        | `127.0.0.1`         | Address to listen on                  |
 | `--port`        | `8765`              | Port to listen on                     |
 | `--no-browser`  | off                 | Do not open a browser                 |
 | `--blender EXE` | auto-detect         | The Blender to render and open with   |
+| `--embedded`    | off                 | For a program that shows the page itself: see [cli.md](cli.md#ui) |
 
 The page works offline: its scripts, styles and fonts ship inside the Python
 package and nothing is loaded from another host.
@@ -219,6 +222,7 @@ The page talks to a small JSON API, which scripts can use too:
 | `POST /api/job/cancel`             | Stop a running job: `{"id": "..."}`                    |
 | `POST /api/blender/open`           | Open a model in a Blender window; takes the keys of a conversion |
 | `POST /api/blender/addon`          | Install the import add-on into Blender                 |
+| `POST /api/reveal`                 | Show a file or folder in the file manager: `{"path": "@out/models/ship.glb"}` |
 
 Paths are relative to the shown folder; converted files are addressed as
 `@out/...`.

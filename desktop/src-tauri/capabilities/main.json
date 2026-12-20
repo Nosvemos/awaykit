@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "What the main window may ask the application for: the folder dialog, opening a web address in the system's browser, the file the application was opened with, and why starting failed. The window shows the starting screen and then the page that the application's own backend serves on this machine.",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*"]
+  },
+  "permissions": ["allow-pick-folder", "allow-open-external", "allow-take-opened", "allow-startup-problem"]
+}

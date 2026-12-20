@@ -23,6 +23,8 @@ import mimetypes
 import os
 import re
 import string
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -34,7 +36,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from . import __version__, blender
 from . import textures as tex
@@ -69,12 +71,15 @@ class RequestError(Exception):
 class App:
     """State shared by every request: the folders and two small caches."""
 
-    def __init__(self, root: Path, output: Path | None = None,
+    def __init__(self, root: Path | None, output: Path | None = None,
                  texture_dirs: list[Path] | None = None, *, switchable: bool = True,
                  blender_exe: str | None = None):
-        self.root = root.resolve()
+        #: the shown folder; ``None`` until the page opens one (the desktop application
+        #: starts that way)
+        self.root = root.resolve() if root is not None else None
         self.fixed_output = output is not None
-        self.output = (output or self.root / "awd2gltf-out").resolve()
+        self.output = (output or self.root / "awd2gltf-out").resolve() \
+            if output is not None or self.root is not None else None
         self.texture_dirs = [d.resolve() for d in texture_dirs or ()]
         #: whether the page may browse folders and open another one as the root
         self.switchable = switchable
@@ -94,6 +99,8 @@ class App:
             raise RequestError(400, "missing path")
         base, rel = (self.output, ref[len(OUT_PREFIX):]) if ref.startswith(OUT_PREFIX) \
             else (self.root, ref)
+        if base is None:
+            raise RequestError(409, "no folder is open")
         path = (base / rel).resolve()
         if path != base and base not in path.parents:
             raise RequestError(403, "path is outside the served folders")
@@ -109,9 +116,9 @@ class App:
     def ref(self, path: Path) -> str | None:
         """The client path of a file, or ``None`` when it is outside both folders."""
         path = path.resolve()
-        if path == self.output or self.output in path.parents:
+        if self.output is not None and (path == self.output or self.output in path.parents):
             return OUT_PREFIX + path.relative_to(self.output).as_posix()
-        if self.root in path.parents:
+        if self.root is not None and self.root in path.parents:
             return path.relative_to(self.root).as_posix()
         return None
 
@@ -131,7 +138,9 @@ class App:
         return path
 
     def state(self) -> dict:
-        return {"version": __version__, "root": str(self.root), "output": str(self.output),
+        return {"version": __version__,
+                "root": None if self.root is None else str(self.root),
+                "output": None if self.output is None else str(self.output),
                 "formats": list(FORMATS), "channels": list(tex.CHANNELS),
                 "switchable": self.switchable}
 
@@ -143,7 +152,7 @@ class App:
     def browse(self, path: str = "") -> dict:
         """The folders inside ``path`` (the root when empty), for the folder picker."""
         self._need_switchable()
-        folder = _folder(path) if path else self.root
+        folder = _folder(path) if path else self.root or Path.home()
         folders: list[dict] = []
         models = 0
         try:
@@ -202,6 +211,8 @@ class App:
             if self._listing is not None and now - self._listing[0] < LISTING_TTL:
                 return self._listing[1]
             root = self.root
+        if root is None:
+            return []
         out: list[dict] = []
         stack = [(str(root), "")]
         while stack and len(out) < MAX_FILES:
@@ -366,10 +377,22 @@ class App:
                 "presets": {name: dataclasses.asdict(RenderOptions.preset(name))
                             for name in PRESETS}}
 
-    def _need_local(self) -> None:
+    def _need_local(self, what: str = "Blender") -> None:
         if not self.switchable:
-            raise RequestError(403, "Blender opens on the machine the server runs on; "
+            raise RequestError(403, f"{what} opens on the machine the server runs on; "
                                     "this server is used from another one")
+
+    def reveal(self, ref: str) -> dict:
+        """Show a file or a folder of the served folders in the system's file manager."""
+        self._need_local("the file manager")
+        path = self.resolve(ref)
+        if not path.exists():
+            raise RequestError(404, f"no such file or folder: {ref}")
+        try:
+            show_in_file_manager(path)
+        except OSError as exc:
+            raise OptionError(f"cannot open the file manager: {exc.strerror or exc}") from exc
+        return {"path": str(path)}
 
     def open_in_blender(self, source: Path, params: dict) -> dict:
         """Open a model in a Blender window, converted with the request's options."""
@@ -440,6 +463,15 @@ class App:
             job.cancel.set()
             job.message = "stopping"
         return job.public()
+
+    def close(self, patience: float = 5.0) -> None:
+        """Stop the running jobs and give them a moment: a render must not outlive the server."""
+        for job in self.jobs.all():
+            if job.state == RUNNING:
+                job.cancel.set()
+        deadline = time.monotonic() + patience
+        while self.jobs.running() and time.monotonic() < deadline:
+            time.sleep(0.05)
 
     def archive(self, refs: list[str]) -> tuple[str, bytes]:
         """A zip of converted files, for results that are more than one file."""
@@ -668,7 +700,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(exc.status, {"error": str(exc)})
         if isinstance(exc, (OptionError, Awd2GltfError)):
             # Paths read better relative to the folder the page is showing.
-            return self._send(400, {"error": str(exc).replace(f"{self.app.root}{os.sep}", "")})
+            text = str(exc)
+            if self.app.root is not None:
+                text = text.replace(f"{self.app.root}{os.sep}", "")
+            return self._send(400, {"error": text})
         traceback.print_exc()
         self._send(500, {"error": f"internal error: {exc!r}"})
 
@@ -774,6 +809,8 @@ class Handler(BaseHTTPRequestHandler):
                                                            body))
             if route == "/api/blender/addon":
                 return self._send(200, app.install_addon())
+            if route == "/api/reveal":
+                return self._send(200, app.reveal(body.get("path", "")))
             raise RequestError(404, "not found")
         except Exception as exc:
             self._fail(exc)
@@ -804,27 +841,80 @@ def make_server(app: App, host: str = "127.0.0.1", port: int = 8765) -> Threadin
     return server
 
 
-def serve(host: str = "127.0.0.1", port: int = 8765, root: Path = Path("."),
+def show_in_file_manager(path: Path) -> None:
+    """Open the system's file manager on a folder, or on a file's folder with the file marked."""
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+             "stderr": subprocess.DEVNULL}
+    if sys.platform == "win32":
+        if path.is_dir():
+            os.startfile(path)
+        else:   # Explorer wants the quotes inside its own argument
+            subprocess.Popen(f'explorer /select,"{path}"', **quiet)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)] if path.is_dir() else ["open", "-R", str(path)],
+                         **quiet)
+    else:
+        subprocess.Popen(["xdg-open", str(path if path.is_dir() else path.parent)], **quiet)
+
+
+def _stop_when_stdin_closes(server: ThreadingHTTPServer) -> None:
+    """Stop the server once the program that started it goes away, however it ends."""
+    def watch() -> None:
+        try:
+            while sys.stdin.buffer.read(4096):
+                pass
+        except (OSError, ValueError):
+            pass
+        server.shutdown()
+
+    if sys.stdin is not None:
+        threading.Thread(target=watch, daemon=True, name="awd2gltf-stdin").start()
+
+
+def serve(host: str = "127.0.0.1", port: int = 8765, root: Path | None = Path("."),
           output: Path | None = None, texture_dirs: list[Path] | None = None,
-          open_browser: bool = True, blender_exe: str | None = None) -> None:
-    root = Path(root)
-    if not root.is_dir():
-        raise OptionError(f"no such folder: {root}")
+          open_browser: bool = True, blender_exe: str | None = None,
+          embedded: bool = False) -> None:
+    """Serve the page until interrupted.
+
+    ``root`` is the folder to show, a file to show in its folder, or ``None`` to
+    start with no folder open. ``embedded`` is for a program that hosts the
+    page, such as the desktop application: no browser is opened, the only
+    output is one JSON line with the address, and the server stops when its
+    standard input closes.
+    """
+    select = None
+    if root is not None:
+        root = Path(root)
+        if root.is_file():
+            select, root = root.name, root.parent
+        elif not root.is_dir():
+            raise OptionError(f"no such folder: {root}")
     app = App(root, output, texture_dirs, switchable=_local_only(host),
               blender_exe=blender_exe)
     try:
         server = make_server(app, host, port)
     except OSError as exc:
         raise OptionError(f"cannot listen on {host}:{port}: {exc.strerror or exc}") from exc
-    url = f"http://{'localhost' if host in ('127.0.0.1', '::1') else host}:{server.server_port}/"
-    print(f"awd2gltf {__version__} serving {app.root}")
-    print(f"  converted files go to {app.output}")
-    print(f"  open {url}  (Ctrl+C to stop)")
-    if open_browser:
-        threading.Timer(0.5, webbrowser.open, (url,)).start()
+    name = host if embedded else "localhost" if host in ("127.0.0.1", "::1") else host
+    name = f"[{name}]" if ":" in name else name
+    url = f"http://{name}:{server.server_port}/" + (f"#{quote(select)}" if select else "")
+    if embedded:
+        print(json.dumps({"awd2gltf": __version__, "url": url, "port": server.server_port}),
+              flush=True)
+        _stop_when_stdin_closes(server)
+    else:
+        print(f"awd2gltf {__version__} serving {app.root or 'no folder yet'}")
+        if app.output is not None:
+            print(f"  converted files go to {app.output}")
+        print(f"  open {url}  (Ctrl+C to stop)")
+        if open_browser:
+            threading.Timer(0.5, webbrowser.open, (url,)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("stopped")
+        if not embedded:
+            print("stopped")
     finally:
+        app.close()
         server.server_close()
