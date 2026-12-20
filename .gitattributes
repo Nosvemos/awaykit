@@ -1,14 +1,27 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Normalize line endings for text files.
+* text=auto eol=lf
 
-# Binary game assets and outputs: never diff or normalize line endings.
+# Windows scripts keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# The built web UI: made by `npm run build` in frontend/, not edited by hand.
+src/awd2gltf/web/**         linguist-generated
+src/awd2gltf/web/assets/*.js  -diff
+src/awd2gltf/web/assets/*.css -diff
+frontend/package-lock.json  linguist-generated
+*.woff2 binary
+
+# Binary assets: never diff or convert.
 *.awd   binary
 *.atf   binary
 *.awp   binary
 *.zip   binary
 *.png   binary
 *.jpg   binary
+*.jpeg  binary
 *.exr   binary
 *.glb   binary
-*.blend binary
 *.bin   binary
+*.blend binary

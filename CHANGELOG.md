@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[semantic versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Changed
+
+- The project is now **awd2gltf**, a general tool for Away3D files. It used to
+  be `do3d`, a pipeline for one game's assets. Everything game-specific is
+  gone, and every command, option and module was redesigned.
+
+### Added
+
+- `awd2gltf convert`: AWD to GLB, glTF (separate `.bin` and textures) or OBJ,
+  with vertex animations as morph targets, marker nodes, node exclusion and
+  per-channel texture overrides.
+- AWD 2.0/2.1 parsing with zlib and LZMA compression, 64-bit precision,
+  per-block compression and known exporter quirks.
+- Automatic texture lookup by file name for eight channels, and decoding of
+  ATF formats 0–5.
+- `awd2gltf render`: Blender turntable sprites with `studio`, `unlit` and
+  `away3d` presets, shared crop boxes, sprite sheets and marker coordinates.
+- `awd2gltf particles`: Away3D `.awp` particle effects rendered to frames
+  without Blender, from loose files or `.zip` archives.
+- `awd2gltf info`, `awd2gltf textures` and `awd2gltf doctor`.
+- `awd2gltf convert --scale`, `--origin`, `--recompute-normals`,
+  `--double-sided`, `--unlit` and `--max-texture-size`, and the matching
+  `ConvertOptions` fields.
+- `awd2gltf ui [DIR]`: a local workspace in the browser. A file list, a 3D
+  view with shading modes, overlays and an animation timeline, a texture
+  viewer with channel views, an outliner to hide objects, every export option
+  with a live preview, batch conversion, a command palette, keyboard shortcuts
+  and dark and light themes. It works offline.
+- A Python API, documentation and a test suite that builds its own files,
+  with an 80% coverage gate in CI.
+- A generated demo model in `docs/images/demo/` and a release workflow that
+  publishes to PyPI through trusted publishing.

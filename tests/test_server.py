@@ -1,525 +1,403 @@
-"""Tests for the web UI server: pure helpers plus a loopback HTTP instance (no assets)."""
+"""The web UI server: path safety, request checks and conversions over real HTTP."""
 import http.client
+import io
 import json
-import os
+import struct
 import threading
-import time
-from http.server import ThreadingHTTPServer
+import zipfile
+from urllib.parse import quote
 
 import pytest
+from PIL import Image
 
-from do3d import config, server
+from awd2gltf.errors import OptionError
+from awd2gltf.server import App, RequestError, _preview_params, make_server, serve
+from tests.builders import atf_raw_file, dxt1_block, quad_file
 
-
-def test_natural_sort_orders_frames_numerically():
-    names = ["m_10.png", "m_2.png", "m_1.png"]
-    assert sorted(names, key=lambda n: server._natural(n)) == \
-        ["m_1.png", "m_2.png", "m_10.png"]
-
-
-def test_rel_url_maps_under_out():
-    p = os.path.join(config.OUT_DIR, "sibelon", "sprites", "sibelon_1.png")
-    assert server._rel_url(p) == "/out/sibelon/sprites/sibelon_1.png"
-
-
-def test_rel_url_percent_encodes_special_characters():
-    p = os.path.join(config.OUT_DIR, "my ship", "a#1.png")
-    assert server._rel_url(p) == "/out/my%20ship/a%231.png"
-
-
-def test_api_list_unknown_kind_defaults_to_meshes(tmp_path, monkeypatch):
-    # point the meshes dir at an empty tmp dir so this needs no real assets
-    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
-    out = server.api_list({"kind": ["meshes"]})
-    assert out == {"kind": "meshes", "items": []}
-    assert server.api_list({"kind": ["bogus"]}) == {"kind": "meshes", "items": []}
-
-
-def _wait_status(jid, statuses, timeout=3.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        status = server.api_job({"id": [jid]})["status"]
-        if status in statuses:
-            return status
-        time.sleep(0.01)
-    return server.api_job({"id": [jid]})["status"]
-
-
-def test_jobs_are_queued_serially():
-    gate = threading.Event()
-    seen = []
-
-    def first(_progress):
-        seen.append("first")
-        gate.wait(2)
-        return {"ok": 1}
-
-    def second(_progress):
-        seen.append("second")
-        return {"ok": 2}
-
-    jid1 = server._start_job(first)
-    jid2 = server._start_job(second)
-
-    for _ in range(100):
-        if server.api_job({"id": [jid1]})["status"] == "running":
-            break
-        time.sleep(0.01)
-
-    queued = server.api_job({"id": [jid2]})
-    assert queued["status"] == "queued"
-    assert queued["queue_position"] >= 1
-    assert seen == ["first"]
-
-    gate.set()
-    for _ in range(100):
-        if server.api_job({"id": [jid2]})["status"] == "done":
-            break
-        time.sleep(0.01)
-
-    assert server.api_job({"id": [jid1]})["status"] == "done"
-    assert server.api_job({"id": [jid2]})["result"] == {"ok": 2}
-    assert seen == ["first", "second"]
-
-
-def test_worker_survives_a_failing_output_rollback(monkeypatch):
-    def broken_restore(_job):
-        raise RuntimeError("rollback exploded")
-
-    monkeypatch.setattr(server, "_restore_output_update", broken_restore)
-
-    def fails(_progress):
-        raise ValueError("render failed")
-
-    bad = server._start_job(fails)
-    assert _wait_status(bad, {"error"}) == "error"
-    assert server.api_job({"id": [bad]})["error"] == "render failed"
-    good = server._start_job(lambda _progress: {"ok": True})
-    assert _wait_status(good, {"done"}) == "done"
-
-
-def test_finished_history_is_bounded(monkeypatch):
-    monkeypatch.setattr(server, "_HISTORY_LIMIT", 3)
-    ids = [server._start_job(lambda _p: {"ok": True}) for _ in range(5)]
-    for jid in ids:
-        _wait_status(jid, {"done"})
-    server._start_job(lambda _p: {"ok": True})
-    finished = [j for j in server._JOBS.values() if j["status"] in server._FINISHED]
-    assert len(finished) <= 4
-    assert ids[0] not in server._JOBS
-
-
-def test_cancel_reports_unknown_and_finished_jobs():
-    assert server.api_cancel_job("no-such-job")["status"] == "unknown"
-    jid = server._start_job(lambda _p: {"ok": True})
-    _wait_status(jid, {"done"})
-    result = server.api_cancel_job(jid)
-    assert result == {"ok": False, "status": "done", "error": "job is already done"}
-
-
-def test_shutdown_cancels_running_and_queued_jobs(monkeypatch):
-    stopped = []
-    monkeypatch.setattr(server.pipeline, "stop_process", stopped.append)
-    started = threading.Event()
-
-    def long_running(control):
-        control.set_process("fake-process")
-        started.set()
-        control.cancel_event.wait(3)
-        control.check_cancelled()
-        return {"ok": True}
-
-    running = server._start_job(long_running)
-    assert started.wait(3)
-    queued = server._start_job(lambda _p: {"ok": True})
-    try:
-        server._shutdown_jobs(timeout=3)
-        assert server.api_job({"id": [running]})["status"] == "cancelled"
-        assert server.api_job({"id": [queued]})["status"] == "cancelled"
-        assert stopped == ["fake-process"]
-    finally:
-        server._QUEUE_PAUSED[0] = False
-        server._QUEUE_WAKE.set()
-
-
-# --- request validation ------------------------------------------------------
-
-@pytest.mark.parametrize("field,value", [
-    ("name", "../meshes/x"), ("name", "..\\x"), ("name", "C:secret"),
-    ("name", ".."), ("name", ""), ("name", 5), ("overlay", "../../etc/passwd"),
-    ("world_hdri", "../../x.exr"), ("crop_align", "C:\\Users\\meta.json"),
-    ("textures", {"diffuse": "../secret"}), ("textures", {"bogus": "x"}),
-    ("textures", "diffuse"), ("hide_objects", "main"), ("profile_overrides", []),
-    ("design", 3),
-])
-def test_render_body_rejects_unsafe_fields(field, value):
-    body = {"name": "sibelon", field: value}
-    with pytest.raises(server.RequestError) as exc:
-        server._validate_job_body("/api/render", body)
-    assert exc.value.status == 400
-
-
-def test_render_body_accepts_ui_payload_and_cli_crop_paths():
-    body = {"name": "sibelon", "fx": False, "design": "", "effect_preset": "auto",
-            "textures": {"diffuse": "sibelon_diffuse_512.atf", "glow": "none"},
-            "clip": "", "hide_objects": ["engine_1"], "world_hdri": "studio.exr",
-            "crop_align": "aegis_full", "profile_overrides": {"cam_fov": 30}}
-    server._validate_job_body("/api/render", body)
-    server._validate_job_body("/api/render", dict(body, crop_align="C:\\ref\\meta.json"),
-                              allow_local_paths=True)
-
-
-@pytest.mark.parametrize("body", [
-    {"name": "boom", "frames": "lots"}, {"name": "boom", "frames": 0},
-    {"name": "boom", "resolution": 99999}, {"name": "../boom"},
-])
-def test_fx_body_rejects_invalid_options(body):
-    with pytest.raises(server.RequestError):
-        server._validate_job_body("/api/fx", body)
-
-
-def test_api_info_requires_safe_name():
-    for q in ({}, {"name": ["../../x"]}):
-        with pytest.raises(server.RequestError) as exc:
-            server.api_info(q)
-        assert exc.value.status == 400
-
-
-def test_out_file_stays_under_out_dir(tmp_path, monkeypatch):
-    out = tmp_path / "out"
-    (out / "m").mkdir(parents=True)
-    (out / "m" / "a b.png").write_bytes(b"x")
-    monkeypatch.setattr(config, "OUT_DIR", str(out))
-    assert server._out_file("/out/m/a%20b.png") == os.path.realpath(out / "m" / "a b.png")
-    for bad in ("/out/../secret", "/out/m/../../secret", "/out/%2e%2e/secret",
-                "/out/m%5c..%5c..%5csecret", "/out/C:/Windows/win.ini",
-                "/out//etc/passwd", "/out/", "/out/m/%ff"):
-        assert server._out_file(bad) is None, bad
-
-
-@pytest.mark.parametrize("host,allowed", [
-    ("127.0.0.1:8765", True), ("localhost:8765", True), ("[::1]:8765", True),
-    ("LOCALHOST", True), ("evil.example:8765", False), ("evil.com@127.0.0.1", False),
-    ("", False),
-])
-def test_host_check_blocks_dns_rebinding(host, allowed):
-    assert server._host_allowed(host) is allowed
-
-
-# --- HTTP surface ------------------------------------------------------------
 
 @pytest.fixture
-def http_server(tmp_path, monkeypatch):
-    out = tmp_path / "out"
-    out.mkdir()
-    (tmp_path / "secret.txt").write_text("top secret")
-    monkeypatch.setattr(config, "OUT_DIR", str(out))
-    servers = []
-
-    def start(handler=server.Handler):
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
-        servers.append(httpd)
-        return httpd.server_address[1]
-
-    yield start
-    for httpd in servers:
-        httpd.shutdown()
-        httpd.server_close()
+def workspace(tmp_path):
+    root = tmp_path / "assets"
+    (root / "models").mkdir(parents=True)
+    (root / "models" / "quad.awd").write_bytes(quad_file(animated=True))
+    Image.new("RGB", (4, 4), (200, 40, 40)).save(root / "models" / "quad_diffuse.png")
+    (root / "models" / "broken.awd").write_bytes(b"AWD\x02\x01\x00\x00\x01\x10\x00\x00\x00not zlib")
+    (root / "textures").mkdir()
+    (root / "textures" / "panel.atf").write_bytes(
+        atf_raw_file(3, 4, 4, dxt1_block(0xF800, 0x001F, [0] * 16)))
+    (root / "notes.txt").write_text("not listed")
+    (tmp_path / "secret.txt").write_text("outside the root")
+    return root
 
 
-def _request(port, method, path, body=None, headers=None):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        conn.request(method, path, body=body, headers=headers or {})
-        response = conn.getresponse()
-        return response.status, dict(response.getheaders()), response.read()
-    finally:
-        conn.close()
+@pytest.fixture
+def server(workspace):
+    app = App(workspace)
+    httpd = make_server(app, "127.0.0.1", 0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
 
 
-def _post(port, path, payload, headers=None):
-    data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-    return _request(port, "POST", path, data,
-                    {"Content-Type": "application/json", **(headers or {})})
+def call(server, method, path, body=None, headers=None, raw=False):
+    host, port = server.server_address[:2]
+    conn = http.client.HTTPConnection(host, port, timeout=30)
+    data = None if body is None else json.dumps(body).encode()
+    sent = {"Host": f"127.0.0.1:{port}"}
+    if data is not None:
+        sent["Content-Type"] = "application/json"
+    sent.update(headers or {})
+    conn.request(method, path, body=data, headers=sent)
+    response = conn.getresponse()
+    payload = response.read()
+    conn.close()
+    if raw:
+        return response, payload
+    is_json = response.getheader("Content-Type", "").startswith("application/json")
+    return response.status, json.loads(payload) if is_json else payload
 
 
-def test_http_out_serves_files_but_blocks_traversal(http_server, tmp_path):
-    port = http_server()
-    frame = tmp_path / "out" / "ship" / "sprites"
-    frame.mkdir(parents=True)
-    (frame / "ship 1.png").write_bytes(b"\x89PNG")
-    status, headers, data = _request(port, "GET", "/out/ship/sprites/ship%201.png")
-    assert (status, data) == (200, b"\x89PNG")
-    assert headers["Content-Type"] == "image/png"
-    assert headers["Cache-Control"] == "no-cache"
-    for path in ("/out/../secret.txt", "/out/%2e%2e/secret.txt",
-                 "/out/..%5csecret.txt", "/out/ship"):
-        status, _, data = _request(port, "GET", path)
-        assert status == 404, path
-        assert b"top secret" not in data
+def glb_json(data: bytes) -> dict:
+    size = struct.unpack_from("<I", data, 12)[0]
+    return json.loads(data[20:20 + size])
 
 
-def test_http_api_and_page_headers(http_server, monkeypatch):
-    monkeypatch.setattr(config, "TEXTURES_DIR", os.devnull)
-    monkeypatch.setattr(config, "FX_DIR", os.devnull)
-    port = http_server()
-    status, headers, data = _request(port, "GET", "/api/textures")
-    assert status == 200 and json.loads(data) == {"items": []}
-    assert headers["Cache-Control"] == "no-store"
-    status, headers, data = _request(port, "GET", "/")
-    assert status == 200 and data.startswith(b"<!DOCTYPE html>")
-    assert headers["Content-Type"].startswith("text/html")
-    assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+def convert(server, path, **params):
+    return call(server, "POST", "/api/convert", {"path": path, **params})
 
 
-def test_http_rejects_foreign_host_header(http_server):
-    port = http_server()
-    status, _, data = _request(port, "GET", "/api/jobs", headers={"Host": "attacker.example"})
-    assert status == 403 and "host" in json.loads(data)["error"]
+# --- App ----------------------------------------------------------------------
+
+def test_resolve_stays_inside_the_served_folders(workspace):
+    app = App(workspace)
+    assert app.resolve("models/quad.awd") == (workspace / "models" / "quad.awd").resolve()
+    assert app.resolve("@out/quad/quad.glb").parent.parent == app.output
+    for bad in ("../secret.txt", "@out/../../secret.txt", "", "a\0b"):
+        with pytest.raises(RequestError):
+            app.resolve(bad)
 
 
-def test_http_post_rejects_cross_site_requests(http_server):
-    port = http_server()
-    status, _, _ = _post(port, "/api/jobs/clear", {},
-                         {"Origin": "http://attacker.example"})
-    assert status == 403
-    status, _, _ = _request(port, "POST", "/api/jobs/clear", b"{}",
-                            {"Content-Type": "text/plain"})
-    assert status == 415
-    status, _, _ = _post(port, "/api/jobs/clear", {},
-                         {"Origin": f"http://127.0.0.1:{port}"})
+def test_ref_is_none_outside_the_served_folders(workspace, tmp_path):
+    app = App(workspace)
+    assert app.ref(workspace / "models" / "quad.awd") == "models/quad.awd"
+    assert app.ref(app.output / "models" / "quad.glb") == "@out/models/quad.glb"
+    assert app.ref(tmp_path / "secret.txt") is None
+
+
+def test_files_lists_models_and_textures_with_counts(workspace):
+    app = App(workspace)
+    listing = app.files("model")
+    assert [f["path"] for f in listing["files"]] == ["models/broken.awd", "models/quad.awd"]
+    assert listing["counts"] == {"model": 2, "texture": 2, "atf": 1}
+    textures = app.files("texture")
+    assert {f["path"] for f in textures["files"]} == {"models/quad_diffuse.png", "textures/panel.atf"}
+    assert app.files("model", "QUAD")["total"] == 1
+    assert app.files("model", "nothing matches")["files"] == []
+    assert app.files("model", limit=1)["total"] == 2
+
+
+def test_converted_files_are_not_listed_as_sources(workspace):
+    app = App(workspace)
+    app.convert(workspace / "textures" / "panel.atf", {})
+    assert (app.output / "textures" / "panel.png").is_file()
+    assert all("awd2gltf-out" not in f["path"] for f in app.files()["files"])
+
+
+def test_target_mirrors_the_source_folder(workspace, tmp_path):
+    app = App(workspace)
+    source = workspace / "models" / "quad.awd"
+    assert app.target(source, "glb") == app.output / "models" / "quad.glb"
+    assert app.target(source, "gltf") == app.output / "models" / "quad" / "quad.gltf"
+    assert app.target(source, "obj") == app.output / "models" / "quad" / "quad.obj"
+    assert app.target(tmp_path / "elsewhere.awd", "glb") == app.output / "elsewhere.glb"
+
+
+def test_preview_is_cached_until_the_file_changes(workspace):
+    app = App(workspace)
+    source = workspace / "models" / "quad.awd"
+    first = app.preview(source)
+    assert first[:4] == b"glTF"
+    assert app.preview(source) is first
+    source.write_bytes(quad_file("a_longer_name"))
+    assert app.preview(source) is not first
+
+
+def test_preview_is_built_with_the_export_options(workspace):
+    app = App(workspace)
+    source = workspace / "models" / "quad.awd"
+    plain = app.preview(source)
+    scaled = app.preview(source, {"scale": 2, "unlit": True})
+    assert scaled is not plain
+    assert app.preview(source, {"scale": 2, "unlit": True}) is scaled
+    assert app.preview(source, {}) is plain
+    # options the preview does not show (clips, hidden objects) share one build
+    assert app.preview(source, {"animations": False, "skip_nodes": ["quad"]}) is plain
+
+    document = glb_json(scaled)
+    assert document["extensionsUsed"] == ["KHR_materials_unlit"]
+    position = document["accessors"][document["meshes"][0]["primitives"][0]["attributes"]["POSITION"]]
+    assert position["max"][:2] == [2, 2]
+
+
+def test_preview_params_read_a_query_like_a_request_body():
+    assert _preview_params({"path": "a.awd"}) == {}
+    assert _preview_params({
+        "textures": "0", "recompute_normals": "", "double_sided": "false", "unlit": "1",
+        "scale": "0.5", "max_texture_size": "512", "origin": "base",
+    }) == {
+        "textures": False, "recompute_normals": False, "double_sided": False, "unlit": True,
+        "scale": 0.5, "max_texture_size": 512, "origin": "base",
+    }
+    for query in ({"scale": "big"}, {"max_texture_size": "1.5"}):
+        with pytest.raises(OptionError, match="must be a number"):
+            _preview_params(query)
+
+
+# --- HTTP: reading -----------------------------------------------------------
+
+def test_index_and_state(server, workspace):
+    status, page = call(server, "GET", "/")
+    assert status == 200 and b"<title>awd2gltf</title>" in page
+    status, state = call(server, "GET", "/api/state")
     assert status == 200
+    assert state["root"] == str(workspace.resolve())
+    assert state["output"] == str((workspace / "awd2gltf-out").resolve())
+    assert state["formats"] == ["glb", "gltf", "obj"]
 
 
-def test_http_post_body_errors_return_json(http_server):
-    port = http_server()
-    cases = [(b"{not json", 400), (b"[1, 2]", 400), (b'{"id": NaN}', 400)]
-    for payload, expected in cases:
-        status, headers, data = _post(port, "/api/job/cancel", payload)
-        assert status == expected, payload
-        assert "error" in json.loads(data)
-    status, _, data = _request(port, "POST", "/api/job/cancel", b"",
-                               {"Content-Type": "application/json",
-                                "Content-Length": str(server.MAX_BODY_BYTES + 1)})
-    assert status == 413
+def test_page_assets(server):
+    _, page = call(server, "GET", "/")
+    assert b"assets/app.js" in page and b"assets/index.css" in page
+    for name, ctype in (("app.js", "text/javascript; charset=utf-8"),
+                        ("index.css", "text/css; charset=utf-8"),
+                        ("favicon.svg", "image/svg+xml")):
+        response, body = call(server, "GET", f"/assets/{name}", raw=True)
+        assert response.status == 200 and body
+        assert response.getheader("Content-Type") == ctype
+    # the page asks for nothing from another host
+    _, script = call(server, "GET", "/assets/app.js")
+    assert b"cdn.jsdelivr.net" not in script and b"unpkg.com" not in script
 
 
-def test_http_job_submission_validates_before_queueing(http_server, monkeypatch):
-    calls = []
-    monkeypatch.setattr(server, "api_render", lambda *a, **k: calls.append(a) or {})
-    port = http_server()
-    before = len(server._JOBS)
-    status, _, data = _post(port, "/api/render", {"name": "../../etc/passwd"})
-    assert status == 400 and "name" in json.loads(data)["error"]
-    status, _, _ = _post(port, "/api/render",
-                         {"name": "ship", "textures": {"diffuse": "..\\..\\x"}})
+@pytest.mark.parametrize("name", [
+    "missing.js",
+    "..%2Findex.html",
+    "..%2F..%2Fserver.py",
+    "..%5Cindex.html",
+    "sub/app.js",
+    ".hidden.js",
+    "app.exe",
+    "",
+])
+def test_assets_serve_only_the_files_of_the_page(server, name):
+    assert call(server, "GET", f"/assets/{name}")[0] == 404
+
+
+def test_files_endpoint(server):
+    status, data = call(server, "GET", "/api/files?kind=model&q=quad")
+    assert status == 200 and [f["path"] for f in data["files"]] == ["models/quad.awd"]
+    status, data = call(server, "GET", "/api/files")
+    assert status == 200 and data["total"] == 4
+    assert {f["kind"] for f in data["files"]} == {"model", "texture"}
+    assert call(server, "GET", "/api/files?limit=many")[0] == 400
+    assert call(server, "GET", "/api/files?limit=many")[0] == 400
+
+
+def test_info_names_the_textures_it_found(server):
+    status, info = call(server, "GET", "/api/info?path=models/quad.awd")
+    assert status == 200
+    assert info["file"] == "models/quad.awd" and info["bytes"] > 0
+    assert info["textures"] == [
+        {"channel": "diffuse", "name": "quad_diffuse.png", "path": "models/quad_diffuse.png"}]
+    assert [clip["name"] for clip in info["animations"]] == ["idle"]
+
+
+def test_info_of_a_texture(server):
+    status, info = call(server, "GET", "/api/info?path=textures/panel.atf")
+    assert status == 200 and (info["width"], info["height"]) == (4, 4)
+
+
+def test_unreadable_file_is_a_400_with_a_relative_path(server, workspace):
+    status, data = call(server, "GET", "/api/info?path=models/broken.awd")
     assert status == 400
-    assert len(server._JOBS) == before and calls == []
+    assert "broken.awd" in data["error"] and str(workspace.resolve()) not in data["error"]
 
 
-def test_http_job_submission_runs_valid_job(http_server, monkeypatch):
-    monkeypatch.setattr(server, "api_render",
-                        lambda body, progress=None, control=None: {"ok": True,
-                                                                    "name": body["name"]})
-    port = http_server()
-    status, _, data = _post(port, "/api/render", {"name": "ship", "output_name": "ship v2"})
+def test_preview_is_a_glb(server):
+    response, body = call(server, "GET", "/api/preview?path=models/quad.awd", raw=True)
+    assert response.status == 200
+    assert response.getheader("Content-Type") == "model/gltf-binary" and body[:4] == b"glTF"
+
+
+def test_preview_takes_the_export_options(server):
+    response, body = call(
+        server, "GET", "/api/preview?path=models/quad.awd&scale=2&origin=base&unlit=1", raw=True)
+    assert response.status == 200
+    document = glb_json(body)
+    assert document["extensionsUsed"] == ["KHR_materials_unlit"]
+    assert document["nodes"][0]["matrix"][12:14] == [-1, 0]
+
+
+@pytest.mark.parametrize("query", [
+    "scale=big", "scale=0", "max_texture_size=1.5", "max_texture_size=-1", "origin=left",
+])
+def test_preview_refuses_bad_options(server, query):
+    status, result = call(server, "GET", f"/api/preview?path=models/quad.awd&{query}")
+    assert status == 400 and result["error"]
+
+
+def test_image_serves_atf_as_png(server):
+    response, body = call(server, "GET", "/api/image?path=textures/panel.atf&download=1", raw=True)
+    assert response.status == 200 and response.getheader("Content-Type") == "image/png"
+    assert 'filename="panel.png"' in response.getheader("Content-Disposition")
+    assert Image.open(io.BytesIO(body)).size == (4, 4)
+    response, body = call(server, "GET", "/api/image?path=models/quad_diffuse.png", raw=True)
+    assert response.status == 200 and body[:4] == b"\x89PNG"
+
+
+@pytest.mark.parametrize(("path", "status"), [
+    ("/api/info?path=models/missing.awd", 404),
+    ("/api/info", 400),
+    ("/api/file?path=../secret.txt", 403),
+    ("/api/image?path=@out/../../secret.txt", 403),
+    ("/api/preview?path=models/missing.awd", 404),
+    ("/api/nothing", 404),
+])
+def test_bad_requests(server, path, status):
+    assert call(server, "GET", path)[0] == status
+
+
+# --- HTTP: converting --------------------------------------------------------
+
+def test_convert_to_glb(server, workspace):
+    status, result = convert(server, "models/quad.awd")
     assert status == 200
-    reply = json.loads(data)
-    assert reply["output_name"] == "ship_v2"
-    assert _wait_status(reply["job"], {"done"}) == "done"
-    status, _, data = _post(port, "/api/job/cancel", {"id": reply["job"]})
-    assert status == 409
-    status, _, _ = _post(port, "/api/job/cancel", {"id": "does-not-exist"})
-    assert status == 404
+    assert result["files"][0]["path"] == "@out/models/quad.glb"
+    assert result["folder"] == str((workspace / "awd2gltf-out" / "models").resolve())
+    assert result["summary"]["vertices"] == 4 and result["summary"]["animations"] == ["idle"]
+    response, body = call(server, "GET", "/api/file?download=1&path=" + quote("@out/models/quad.glb"),
+                          raw=True)
+    assert response.status == 200 and body[:4] == b"glTF"
+    assert 'filename="quad.glb"' in response.getheader("Content-Disposition")
 
 
-def test_http_info_errors_map_to_client_statuses(http_server, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
-    port = http_server()
-    assert _request(port, "GET", "/api/info")[0] == 400
-    assert _request(port, "GET", "/api/info?name=..%2F..%2Fx")[0] == 400
-    assert _request(port, "GET", "/api/info?name=missing")[0] == 404
-    (tmp_path / "stub.awd").write_bytes(b"//Generated by Prefab3D 2.143\n")
-    status, _headers, data = _request(port, "GET", "/api/info?name=stub")
-    assert status == 400 and b"Prefab3D text export" in data
+def test_convert_to_gltf_and_download_as_zip(server):
+    status, result = convert(server, "models/quad.awd", format="gltf")
+    assert status == 200
+    names = [f["name"] for f in result["files"]]
+    assert names[0] == "quad.gltf" and "quad.bin" in names
+    assert all(f["path"].startswith("@out/models/quad/") for f in result["files"])
+    query = "&".join("path=" + quote(f["path"]) for f in result["files"])
+    response, body = call(server, "GET", "/api/archive?" + query, raw=True)
+    assert response.status == 200 and response.getheader("Content-Type") == "application/zip"
+    assert 'filename="quad.zip"' in response.getheader("Content-Disposition")
+    assert sorted(zipfile.ZipFile(io.BytesIO(body)).namelist()) == sorted(names)
 
 
-def test_http_unexpected_errors_return_json_500(http_server, monkeypatch, capsys):
-    def boom(_q):
-        raise RuntimeError("disk on fire")
-
-    monkeypatch.setattr(server, "api_textures", boom)
-    port = http_server()
-    status, headers, data = _request(port, "GET", "/api/textures")
-    assert status == 500
-    assert json.loads(data) == {"error": "disk on fire"}
-    assert "Traceback" not in data.decode()
+def test_convert_to_obj(server, workspace):
+    status, result = convert(server, "models/quad.awd", format="obj")
+    assert status == 200
+    assert {f["name"] for f in result["files"]} >= {"quad.obj", "quad.mtl"}
+    assert (workspace / "awd2gltf-out" / "models" / "quad" / "quad.obj").is_file()
 
 
-def test_queue_handler_exposes_only_queue_routes(http_server):
-    port = http_server(server.QueueHandler)
-    assert _request(port, "GET", "/")[0] == 404
-    assert _request(port, "GET", "/api/list")[0] == 404
-    assert _request(port, "GET", "/api/jobs")[0] == 200
+def test_convert_without_animations(server, workspace):
+    status, result = convert(server, "models/quad.awd", format="gltf", animations=False)
+    assert status == 200 and result["summary"]["animations"] == []
+    document = json.loads((workspace / "awd2gltf-out" / "models" / "quad" / "quad.gltf").read_text())
+    assert "animations" not in document
 
 
-def test_second_server_on_same_port_fails_clearly():
-    from do3d.errors import UserError
-    first = server.make_server("127.0.0.1", 0, server.Handler)
-    try:
-        port = first.server_address[1]
-        with pytest.raises(UserError, match=f"port {port} .*already in use"):
-            server.make_server("127.0.0.1", port, server.QueueHandler)
-    finally:
-        first.server_close()
+def test_convert_with_shaping_options(server, workspace):
+    status, result = convert(server, "models/quad.awd", format="gltf", scale=2, origin="base",
+                             recompute_normals=True, double_sided=True, unlit=True,
+                             max_texture_size=2, skip_nodes=[])
+    assert status == 200
+    folder = workspace / "awd2gltf-out" / "models" / "quad"
+    document = json.loads((folder / "quad.gltf").read_text())
+    assert document["extensionsUsed"] == ["KHR_materials_unlit"]
+    assert document["materials"][0]["doubleSided"] is True
+    assert document["nodes"][0]["matrix"][12:14] == [-1, 0]
+    [texture] = folder.glob("*.png")
+    assert Image.open(texture).size == (2, 2)
 
 
-# --- queued mesh jobs keep unrelated outputs and their own caches ------------
-
-def _run_job(endpoint, body, timeout=10.0):
-    fn = server.api_convert if endpoint == "/api/convert" else server.api_render
-    jid = server._start_job(lambda control: fn(body, control, control=control),
-                            endpoint=endpoint, body=body)
-    status = _wait_status(jid, {"done", "error", "cancelled"}, timeout)
-    return status, server.api_job({"id": [jid]})
+def test_convert_can_leave_objects_out(server):
+    status, result = convert(server, "models/quad.awd", skip_nodes=["quad"])
+    assert status == 200 and result["summary"]["vertices"] == 0
 
 
-def _no_backups_left(out):
-    return not [p for p in os.listdir(out) if p.startswith(".darkorbit-output-backup-")]
+def test_convert_atf_to_png(server, workspace):
+    status, result = convert(server, "textures/panel.atf")
+    assert status == 200
+    assert result["files"][0]["path"] == "@out/textures/panel.png"
+    assert result["summary"] == {"width": 4, "height": 4}
+    assert Image.open(workspace / "awd2gltf-out" / "textures" / "panel.png").size == (4, 4)
 
 
-@pytest.fixture
-def mesh_out(tmp_path, monkeypatch):
-    out = tmp_path / "out"
-    out.mkdir()
-    monkeypatch.setattr(config, "OUT_DIR", str(out))
-    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path / "meshes"))
-    monkeypatch.setattr(config, "TEXTURES_DIR", str(tmp_path / "textures"))
-    return out
+@pytest.mark.parametrize(("body", "status"), [
+    ({"path": "models/quad.awd", "format": "fbx"}, 400),
+    ({"path": "models/quad.awd", "clips": "idle"}, 400),
+    ({"path": "models/quad.awd", "skip_nodes": "quad"}, 400),
+    ({"path": "models/quad.awd", "skip_nodes": [1]}, 400),
+    ({"path": "models/quad.awd", "scale": "big"}, 400),
+    ({"path": "models/quad.awd", "scale": True}, 400),
+    ({"path": "models/quad.awd", "scale": 0}, 400),
+    ({"path": "models/quad.awd", "origin": 3}, 400),
+    ({"path": "models/quad.awd", "origin": "left"}, 400),
+    ({"path": "models/quad.awd", "max_texture_size": "small"}, 400),
+    ({"path": "models/quad.awd", "max_texture_size": -1}, 400),
+    ({"path": "textures/panel.atf", "format": "glb"}, 400),
+    ({"path": "models/quad_diffuse.png"}, 400),
+    ({"path": "models/broken.awd"}, 400),
+    ({"path": "models/missing.awd"}, 404),
+    ({"path": "../secret.txt"}, 403),
+    ({}, 400),
+])
+def test_convert_rejects_bad_requests(server, body, status):
+    result = call(server, "POST", "/api/convert", body)
+    assert result[0] == status and result[1]["error"]
 
 
-def _fake_build(calls):
-    """Stand-in for pipeline.convert that writes a GLB and a valid build stamp."""
-    from do3d import pipeline
-
-    def fake_convert(mesh, fx=False, textures=None, clip=None, overlay=None,
-                     output_name=None, hide_objects=None, design=None, **_kwargs):
-        calls.append(mesh)
-        export = output_name or mesh
-        model = config.model_dir(export, config.OUT_DIR)
-        work = config.work_dir(export, config.OUT_DIR)
-        os.makedirs(model, exist_ok=True)
-        os.makedirs(work, exist_ok=True)
-        glb = os.path.join(model, f"{export}.glb")
-        with open(glb, "wb") as f:
-            f.write(b"new glb")
-        stamp = {"version": config.MODEL_BUILD_VERSION,
-                 **pipeline.build_inputs(mesh, fx=fx, textures=textures, clip=clip,
-                                         overlay=overlay, hide_objects=hide_objects,
-                                         output_name=export, design=design)}
-        with open(os.path.join(work, f"{export}_build.json"), "w") as f:
-            json.dump(stamp, f)
-        return glb
-    return fake_convert
+def test_archive_needs_existing_files(server):
+    assert call(server, "GET", "/api/archive")[0] == 400
+    assert call(server, "GET", "/api/archive?path=" + quote("@out/nothing.glb"))[0] == 404
+    assert call(server, "GET", "/api/archive?path=../secret.txt")[0] == 403
 
 
-def _fake_blender_render(cmd, *args, **kwargs):
-    sprites = cmd[-2]
-    export = os.path.basename(os.path.dirname(sprites))
-    with open(os.path.join(sprites, f"{export}_render_raw.json"), "w") as f:
-        json.dump({"resolution": 32, "frames": [], "points": {}}, f)
+# --- HTTP: request checks ----------------------------------------------------
+
+def test_foreign_host_header_is_refused(server):
+    assert call(server, "GET", "/api/state", headers={"Host": "evil.example"})[0] == 403
+    assert call(server, "GET", "/api/state", headers={"Host": "localhost:1"})[0] == 200
 
 
-def test_queued_convert_keeps_existing_sprites(mesh_out, monkeypatch):
-    sprites = mesh_out / "ship" / "sprites"
-    sprites.mkdir(parents=True)
-    (sprites / "ship_1.png").write_bytes(b"frame")
-    (sprites / "ship_Coords.json").write_text("{}")
-    monkeypatch.setattr(server.pipeline, "convert", _fake_build([]))
-    status, job = _run_job("/api/convert", {"name": "ship"})
-    assert status == "done", job
-    assert (sprites / "ship_1.png").read_bytes() == b"frame"
-    assert (sprites / "ship_Coords.json").exists()
-    assert (mesh_out / "ship" / "model" / "ship.glb").read_bytes() == b"new glb"
-    assert _no_backups_left(mesh_out)
+def test_cross_origin_post_is_refused(server):
+    body = {"path": "models/quad.awd"}
+    status, data = call(server, "POST", "/api/convert", body, {"Origin": "http://evil.example"})
+    assert status == 403 and "cross-origin" in data["error"]
+    port = server.server_address[1]
+    same = {"Origin": f"http://127.0.0.1:{port}"}
+    assert call(server, "POST", "/api/convert", body, same)[0] == 200
 
 
-def test_failed_queued_job_restores_only_what_it_touched(mesh_out, monkeypatch):
-    ship = mesh_out / "ship"
-    for sub in ("model", "sprites", "work"):
-        (ship / sub).mkdir(parents=True)
-    (ship / "model" / "ship.glb").write_bytes(b"old glb")
-    (ship / "model" / "ship.gltf").write_text("old gltf")
-    (ship / "sprites" / "ship_1.png").write_bytes(b"old frame")
-
-    def failing_render(name, overrides, **kwargs):
-        (ship / "model" / "ship.glb").write_bytes(b"half-written")
-        (ship / "sprites" / "ship_1.png").unlink()
-        (ship / "sprites" / "ship_2.png").write_bytes(b"partial")
-        (ship / "work" / "new").mkdir()
-        (ship / "work" / "new" / "tmp.json").write_text("{}")
-        raise RuntimeError("blender crashed")
-    monkeypatch.setattr(server.render_mod, "render", failing_render)
-    status, job = _run_job("/api/render", {"name": "ship"})
-    assert status == "error" and job["error"] == "blender crashed"
-    assert (ship / "model" / "ship.glb").read_bytes() == b"old glb"
-    assert (ship / "model" / "ship.gltf").read_text() == "old gltf"
-    assert (ship / "sprites" / "ship_1.png").read_bytes() == b"old frame"
-    assert not (ship / "sprites" / "ship_2.png").exists()
-    assert not (ship / "work" / "new").exists()
-    assert _no_backups_left(mesh_out)
+def test_post_must_be_json(server):
+    headers = {"Content-Type": "text/plain"}
+    assert call(server, "POST", "/api/convert", {"path": "models/quad.awd"}, headers)[0] == 415
+    host, port = server.server_address[:2]
+    conn = http.client.HTTPConnection(host, port, timeout=30)
+    conn.request("POST", "/api/convert", body=b"[1, 2]",
+                 headers={"Content-Type": "application/json"})
+    assert conn.getresponse().status == 400
+    conn.close()
 
 
-def test_failed_first_queued_job_removes_its_new_output_folder(mesh_out, monkeypatch):
-    def failing_convert(name, **kwargs):
-        os.makedirs(config.model_dir(name, config.OUT_DIR))
-        raise RuntimeError("boom")
-    monkeypatch.setattr(server.pipeline, "convert", failing_convert)
-    status, _job = _run_job("/api/convert", {"name": "ship"})
-    assert status == "error"
-    assert not (mesh_out / "ship").exists()
+def test_post_to_an_unknown_route(server):
+    assert call(server, "POST", "/api/jobs", {"path": "models/quad.awd"})[0] == 404
 
 
-def test_queued_render_can_crop_align_to_itself(mesh_out, monkeypatch):
-    monkeypatch.setattr(server.render_mod, "convert", _fake_build([]))
-    monkeypatch.setattr(server.render_mod, "run_cmd", _fake_blender_render)
-    status, job = _run_job("/api/render", {"name": "ship"})
-    assert status == "done", job
-    assert (mesh_out / "ship" / "work" / "ship_meta.json").exists()
-    status, job = _run_job("/api/render", {"name": "ship", "crop_align": "ship"})
-    assert status == "done", job
-
-
-def test_queued_renders_reuse_the_glb(mesh_out, monkeypatch):
-    builds = []
-    monkeypatch.setattr(server.render_mod, "convert", _fake_build(builds))
-    monkeypatch.setattr(server.render_mod, "run_cmd", _fake_blender_render)
-    status, job = _run_job("/api/render", {"name": "ship"})
-    assert status == "done", job
-    gltf = mesh_out / "ship" / "model" / "ship.gltf"     # from an earlier convert --gltf
-    gltf.write_text("{}")
-    status, job = _run_job("/api/render", {"name": "ship"})
-    assert status == "done", job
-    assert builds == ["ship"]
-    assert gltf.exists()
-
-
-def test_api_list_hides_prefab3d_stubs_and_handles_brackets(tmp_path, monkeypatch):
-    meshes = tmp_path / "meshes[1]"
-    meshes.mkdir()
-    (meshes / "ship.awd").write_bytes(b"AWD\x01")
-    (meshes / "stub.awd").write_bytes(b"//Generated by Prefab3D 2.143\n")
-    monkeypatch.setattr(config, "MESHES_DIR", str(meshes))
-    assert server.api_list({"kind": ["meshes"]})["items"] == ["ship"]
-
-
-def test_frame_urls_match_only_this_export_in_bracketed_path(tmp_path, monkeypatch):
-    out = tmp_path / "out[1]"
-    sprites = out / "fx" / "effects" / "boom" / "sprites"
-    sprites.mkdir(parents=True)
-    for name in ("boom_10.png", "boom_2.png", "boom_big_1.png", "boom_1.png.tmp"):
-        (sprites / name).write_bytes(b"")
-    monkeypatch.setattr(config, "OUT_DIR", str(out))
-    urls = server._frame_urls(str(sprites), "boom")
-    assert [u.rsplit("/", 1)[-1] for u in urls] == ["boom_2.png", "boom_10.png"]
+def test_serve_needs_an_existing_folder(tmp_path):
+    with pytest.raises(OptionError, match="no such folder"):
+        serve(root=tmp_path / "missing", open_browser=False)

@@ -2,9 +2,16 @@
 import numpy as np
 import pytest
 
-from do3d.atf.decoder import (ATFError, _decode_alpha, _decode_dxt1, _decode_dxt5_raw,
-                             _lzma_raw, _parse_header, decode)
-from tests import synth
+from awd2gltf.atf.decoder import (
+    _decode_alpha,
+    _decode_dxt1,
+    _decode_dxt5_raw,
+    _lzma_raw,
+    _parse_header,
+    decode,
+)
+from awd2gltf.errors import AtfError
+from tests import builders as synth
 
 
 def test_parse_header_new_format():
@@ -23,7 +30,7 @@ def test_parse_header_old_format():
 
 
 def test_parse_header_bad_signature():
-    with pytest.raises(ATFError):
+    with pytest.raises(AtfError):
         _parse_header(b"XYZ" + b"\x00" * 16)
 
 
@@ -54,7 +61,7 @@ def test_decode_dxt5_raw_block():
 def test_decode_rejects_unsupported_format():
     # format 3 is not handled (only 0/1/2/4)
     d = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 1, 0, 0]) + bytes([3, 3, 3, 1])
-    with pytest.raises(ATFError):
+    with pytest.raises(AtfError):
         decode(d)
 
 
@@ -136,39 +143,39 @@ def test_decode_raw_dxt_below_block_size():
 
 def test_decode_raw_truncated_payload():
     blk = synth.dxt5_block(255, 0, [0] * 16, RED565, BLACK565, [0] * 16)
-    with pytest.raises(ATFError, match="too short"):
+    with pytest.raises(AtfError, match="too short"):
         decode(synth.atf_raw_file(5, 8, 8, blk))      # needs 4 blocks, has 1
 
 
 def test_decode_raw_missing_block():
     header_only = synth.atf_raw_file(5, 4, 4, b"")[:16]
-    with pytest.raises(ATFError, match="no data block"):
+    with pytest.raises(AtfError, match="no data block"):
         decode(header_only)
 
 
 @pytest.mark.parametrize("data", [b"ATF", b"ATF\x00\x00\x00\xff\x02\x00"])
 def test_truncated_header(data):
-    with pytest.raises(ATFError, match="truncated"):
+    with pytest.raises(AtfError, match="truncated"):
         decode(data)
 
 
 def test_lzma_block_errors():
-    with pytest.raises(ATFError, match="too short"):
+    with pytest.raises(AtfError, match="too short"):
         _lzma_raw(b"\x5d\x00", 16)
-    with pytest.raises(ATFError, match="properties"):
+    with pytest.raises(AtfError, match="properties"):
         _lzma_raw(bytes([225]) + b"\x00" * 10, 16)
-    with pytest.raises(ATFError, match="corrupt LZMA"):
+    with pytest.raises(AtfError, match="corrupt LZMA"):
         _lzma_raw(bytes([0x5D]) + (1 << 16).to_bytes(4, "little") + b"\xff" * 32, 64)
 
 
 def test_decode_dxt1_short_index_stream():
     endpoints = np.zeros((2, 1, 3), np.uint8)
-    with pytest.raises(ATFError, match="index stream too short"):
+    with pytest.raises(AtfError, match="index stream too short"):
         _decode_dxt1(endpoints, b"\x00\x00", 4, 4)
 
 
 def test_decode_dxt1_small_endpoint_image():
-    with pytest.raises(ATFError, match="endpoint image"):
+    with pytest.raises(AtfError, match="endpoint image"):
         _decode_dxt1(np.zeros((1, 1, 3), np.uint8), bytes(4), 4, 4)
 
 
@@ -197,7 +204,7 @@ def test_decode_corrupt_jpegxr_block():
     import struct
     junk = b"\x00" * 32
     header = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 1, 0, 0]) + bytes([0, 3, 3, 1])
-    with pytest.raises(ATFError, match="JPEG-XR"):
+    with pytest.raises(AtfError, match="JPEG-XR"):
         decode(header + struct.pack(">I", len(junk)) + junk)
 
 
@@ -205,14 +212,14 @@ def test_decode_format2_missing_blocks():
     import struct
     header = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 1, 0, 0]) + bytes([2, 2, 2, 1])
     blk = synth.lzma_raw_block(bytes(4))
-    with pytest.raises(ATFError, match="expected 2 blocks"):
+    with pytest.raises(AtfError, match="expected 2 blocks"):
         decode(header + struct.pack(">I", len(blk)) + blk)
 
 
 def test_atf_to_png_roundtrip(tmp_path):
     from PIL import Image
 
-    from do3d.atf import atf_to_png
+    from awd2gltf.atf import atf_to_png
     blk = synth.dxt1_block(RED565, BLACK565, [0] * 16)
     src = tmp_path / "t.atf"
     src.write_bytes(synth.atf_raw_file(3, 4, 4, blk))
@@ -242,7 +249,7 @@ def test_full_roundtrip():
 
 
 def test_strip_index_keeps_leading_byte_and_drops_trailing_padding():
-    from do3d.atf.decoder import _strip_index
+    from awd2gltf.atf.decoder import _strip_index
     assert _strip_index(b"\x55\x01\x02\x03\x00\x00", 4) == b"\x55\x01\x02\x03"
     assert _strip_index(b"\x55\x01", 4) == b"\x55\x01"
 

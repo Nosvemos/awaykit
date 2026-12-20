@@ -1,53 +1,81 @@
 # Contributing
 
+Thanks for helping! Bug reports, files that do not convert, fixes and new
+features are all welcome.
+
+## Reporting a problem
+
+[Open an issue](https://github.com/Nosvemos/awd2gltf/issues) with:
+
+- the command you ran and its full output,
+- `awd2gltf doctor` output,
+- for a file that does not convert: `awd2gltf info --json FILE`, and the file
+  itself if you are allowed to share it.
+
 ## Development setup
 
 ```bash
+git clone https://github.com/Nosvemos/awd2gltf
+cd awd2gltf
 python -m venv .venv
-.venv\Scripts\activate          # Windows; use `source .venv/bin/activate` elsewhere
-pip install -r requirements-dev.txt
-pip install -e .                # optional: installs the `do3d` command
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
 ```
 
-Python 3.10+ is supported. Blender 5.x is only needed for export and rendering;
-the test suite does not use it. Point the tool at a non-Steam Blender with the
-`BLENDER` environment variable.
+Python 3.10 or newer. Blender is only needed for the render test, which is
+skipped without it.
 
-Game assets (`meshes/`, `textures/`, `fx/`) are not part of the repository and
-must never be committed. Generated output goes to `out/`, which is ignored.
-
-## Tests
+## Checks
 
 ```bash
-pytest
+ruff check .        # lint (CI runs the same pinned ruff version)
+pytest              # all tests
+pytest -m "not slow"   # skip the test that starts Blender
+pytest --cov        # with a coverage report (CI requires 80%)
 ```
 
-Tests build synthetic AWD/ATF byte streams (`tests/synth.py`) and small inline
-AWP fixtures, so they run without game assets or Blender. Add a test alongside any parser, decoder, CLI or
-queue change.
+CI runs both on Linux, Windows and macOS and builds the package; a pull
+request needs them to pass.
 
-## Lint
+The web interface is a React app in `frontend/`. It needs Node 22.12 or newer,
+and only when you change the page:
 
 ```bash
-ruff check .   # full rule set from pyproject.toml; CI enforces the same
+cd frontend
+npm ci
+npm run lint
+npm run build       # type-checks, then writes src/awd2gltf/web/
 ```
 
-CI runs `ruff check .` with the full rule set from `pyproject.toml` and fails
-on any finding. Fix findings rather than silencing them; where a rule is wrong
-for a specific line, use a targeted `# noqa: <code>` with a short reason.
-`ruff format` is configured but not applied: the existing code uses aligned
-continuation lines and trailing comments. Do not reformat unrelated code in a
-feature change.
+The build in `src/awd2gltf/web/` is committed, so commit it together with the
+source change. See [docs/web-ui.md](docs/web-ui.md#working-on-the-page).
 
-## Blender scripts
+## Guidelines
 
-Files in `do3d/blender/` run inside Blender's bundled Python. They may import only
-`bpy`, `mathutils`, the standard library and sibling modules in that folder, and
-they receive their inputs as JSON written by the system-side Python. CI
-byte-compiles them but cannot execute them; test rendering changes locally with a
-real Blender install.
+- **Tests build their own files.** Use the builders in `tests/builders.py`
+  (`AwdBuilder`, `atf_file`, `effect_json`, ...) instead of adding binary
+  assets. Never commit third-party models, textures or effects.
+- **README images** come from `python tools/make_readme_images.py` (needs
+  Blender); regenerate them rather than editing the PNGs.
+- **Add a test with every fix or feature**, next to the module it covers
+  (`test_awd_parser.py`, `test_convert.py`, `test_cli.py`, ...).
+- **Keep the stages separate**: parsing in `awd/`, the Away3D → glTF mapping in
+  `build.py`, writing in `gltf.py`/`obj.py`. See
+  [docs/architecture.md](docs/architecture.md).
+- **User-facing errors** raise a subclass of `awd2gltf.errors.Awd2GltfError`
+  with a message that names the file and says what is wrong.
+- **Format discoveries** (new block types, exporter quirks) belong in
+  [docs/formats.md](docs/formats.md).
+- Update [CHANGELOG.md](CHANGELOG.md) under *Unreleased* for changes users
+  will notice.
 
-## Documentation
+Ruff enforces style; a targeted `# noqa: CODE` with a reason is fine where a
+rule does not fit. Please keep unrelated reformatting out of feature changes.
 
-Update `README.md` when a CLI flag, default or output path changes; defaults live
-in `RENDER_DEFAULTS` and `RENDER_PROFILES` in `do3d/config.py`.
+## Releases
+
+1. Set `__version__` in `src/awd2gltf/__init__.py` and move the `Unreleased`
+   notes in `CHANGELOG.md` under the new version.
+2. Tag the commit `v<version>` and publish a GitHub release for it.
+3. `.github/workflows/release.yml` builds the package and publishes it to PyPI
+   through trusted publishing (see the setup notes at the top of that file).

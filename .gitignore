@@ -1,62 +1,62 @@
-# --- Asset data (game-owned / large binaries, not for distribution) ---
-# anchored to repo root so they don't also match do3d/fx/, etc.
+# --- Your own assets and outputs -----------------------------------------------
+# Models, textures and effects are usually third-party data: keep them out of
+# the repository. Tests build every file they need from code.
 /meshes/
 /textures/
 /models/
 /fx/
 /out/
+/blender_scripts/
+awd2gltf-out/
 *.awd
 *.atf
 *.awp
-
-# --- Personal Blender scripts ---
-blender_scripts/
-
-# --- Render / export output (normally under out/) ---
-RenderOutput/
-*.png
 *.glb
 *.gltf
+*.bin
 *.obj
 *.mtl
 *.blend
 *.blend[0-9]
-# documentation images are the exception
-!docs/**/*.png
+*.png
+*.jpg
+*.jpeg
+*.exr
+# documentation images and the generated demo model are the exception
+!docs/images/**
 
-# --- Python ---
+# --- Python ---------------------------------------------------------------------
 __pycache__/
 *.py[cod]
 *.egg-info/
-*.egg
-.eggs/
 build/
 dist/
 .venv/
 venv/
-env/
 .env
 .pytest_cache/
-.mypy_cache/
 .ruff_cache/
+.mypy_cache/
 .coverage
 .coverage.*
 htmlcov/
-.tox/
-.nox/
 
-# --- OS / editor ---
+# --- Web UI sources (frontend/) ---------------------------------------------------
+# The built page in src/awd2gltf/web/ is committed, so the Python package needs
+# no Node to install or run.
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# --- OS / editor ----------------------------------------------------------------
 .DS_Store
 Thumbs.db
 desktop.ini
 .vscode/
 .idea/
 *.swp
-*.swo
 *~
 
-commitmsg.tmp
-
-# --- Local agent / tool settings ---
+# --- Local tool settings ----------------------------------------------------------
 .claude/launch.json
 .claude/settings.local.json
