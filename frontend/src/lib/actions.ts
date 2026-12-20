@@ -8,6 +8,8 @@ export const actions = {
   convert: () => void useApp.getState().convert(),
   batch: () => useApp.getState().open('batch'),
   refresh: () => void useApp.getState().loadFiles(),
+  showRender: () => useApp.getState().showRender(),
+  openInBlender: () => void useApp.getState().openInBlender(),
   openFolder: () => {
     const app = useApp.getState()
     if (app.server?.switchable) app.open('folder')

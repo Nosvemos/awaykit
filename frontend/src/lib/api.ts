@@ -106,6 +106,64 @@ export interface ConvertResult {
   warnings: string[]
 }
 
+/** The options of a sprite render, as `awd2gltf render` names them. */
+export interface RenderRequestOptions {
+  frames: number
+  resolution: number
+  engine: string
+  samples: number
+  camera_elevation: number
+  camera_azimuth: number
+  fov: number
+  orthographic: boolean
+  crop: boolean
+  blend: boolean
+  sheet_columns?: number
+  animation?: string
+}
+
+export interface BlenderState {
+  found: boolean
+  path: string | null
+  version: string | null
+  error: string | null
+  /** Whether the AWD import add-on is installed in this Blender. */
+  addon: boolean
+  /** Whether Blender runs on the machine the page is used from. */
+  local: boolean
+  shadings: string[]
+  engines: string[]
+  presets: Record<string, RenderRequestOptions & { shading: string }>
+}
+
+export interface RenderResult {
+  folder: string
+  /** The folder as the server names it, for a download. */
+  ref: string
+  name: string
+  frames: string[]
+  size: [number, number]
+  points: string | null
+  sheet: string | null
+  blend: string | null
+}
+
+export interface Job {
+  id: string
+  kind: string
+  path: string
+  state: 'running' | 'done' | 'failed' | 'cancelled'
+  done: number
+  total: number
+  message: string
+  warnings: string[]
+  result: RenderResult | null
+  error: string | null
+  seconds: number
+}
+
+export type RenderRequest = Omit<ConvertRequest, 'format'> & { preset: string; render: RenderRequestOptions }
+
 async function read<T>(response: Response): Promise<T> {
   if (response.ok) return response.json() as Promise<T>
   let message = `${response.status} ${response.statusText}`
@@ -159,6 +217,17 @@ export const api = {
     return `api/preview?${params}`
   },
   imageUrl: (path: string) => `api/image?${query({ path })}`,
+  /** A converted or rendered file; `version` keeps a newer file from being taken from the cache. */
+  fileUrl: (path: string, version = '') => `api/file?${query(version ? { path, v: version } : { path })}`,
+  /** Every file of a results folder as one zip. */
+  folderUrl: (folder: string) => `api/archive?${query({ folder })}`,
+  blender: (refresh = false) => fetch(refresh ? 'api/blender?refresh=1' : 'api/blender').then(read<BlenderState>),
+  render: (body: RenderRequest) => post<Job>('api/render', body),
+  job: (id: string) => fetch(`api/job?${query({ id })}`).then(read<Job>),
+  jobs: () => fetch('api/jobs').then(read<{ jobs: Job[] }>),
+  cancelJob: (id: string) => post<Job>('api/job/cancel', { id }),
+  openInBlender: (body: Omit<ConvertRequest, 'format'>) => post<{ blender: string }>('api/blender/open', body),
+  installAddon: () => post<{ blender: string; version: string | null; addon: boolean }>('api/blender/addon', {}),
   downloadUrl: (result: ConvertResult) =>
     result.files.length === 1
       ? `api/file?${query({ path: result.files[0].path, download: 1 })}`
