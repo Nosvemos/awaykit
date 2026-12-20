@@ -37,7 +37,7 @@ zoom, right-drag to pan. The bar above it holds
 - light strength and angle, field of view and the backdrop;
 - a button that saves the view as a PNG.
 
-A model with vertex animations gets a timeline under the view: pick a clip,
+A model with vertex or skeleton animations gets a timeline under the view: pick a clip,
 play it, drag through its frames, change the speed, loop.
 
 A texture opens in a viewer with zoom and pan, a switch for the channels (RGBA,

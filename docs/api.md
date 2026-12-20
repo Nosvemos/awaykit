@@ -73,9 +73,11 @@ scene.geometries                       # id -> Geometry with SubGeometry streams
 scene.materials                        # id -> Material (colour, textures, alpha, ...)
 scene.textures                         # id -> Texture (url or embedded data)
 scene.clips                            # VertexClip: name, frames, durations, looping
+scene.skeletons                        # id -> Skeleton with its joints
+scene.skeleton_clips                   # SkeletonClip: name, poses, durations, looping
 scene.skipped                          # block type -> count of blocks not read
 
-awd.sniff("ship.awd")                  # "awd", "prefab3d" (a text format, not supported) or "unknown"
+awd.sniff("ship.awd")                  # "awd", "prefab3d" (the AWD1 text format) or "unknown"
 ```
 
 The scene keeps Away3D's own conventions (left-handed, Y up). `build_model`

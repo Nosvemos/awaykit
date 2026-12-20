@@ -19,7 +19,8 @@ Each stage has one job, and the stages share plain data classes:
    (left-handed, Away3D matrices). It knows nothing about glTF.
 2. **Build** — `build.py` turns a `Scene` into a `Model`: the axis conversion,
    triangle winding, materials as metallic-roughness PBR, textures found and
-   decoded (`textures.py`, `atf/`), vertex clips as morph targets. This is the
+   decoded (`textures.py`, `atf/`), vertex clips as morph targets, skeletons
+   as skins with one animation for each skeleton clip. This is the
    only module that knows how Away3D concepts map to glTF ones.
 3. **Write** — `gltf.py` and `obj.py` serialise a `Model`. They make no
    decisions of their own, so every output format shows the same result.
@@ -37,8 +38,10 @@ functions.
 ```
 src/awd2gltf/
 ├── awd/                  AWD2 parser and its data model
-│   ├── model.py          Scene, Node, Geometry, Material, Texture, VertexClip
-│   └── parser.py         bytes → Scene
+│   ├── model.py          Scene, Node, Geometry, Material, Texture, clips, Skeleton
+│   ├── parser.py         AWD2 bytes → Scene
+│   ├── text.py           AWD1 text → Scene
+│   └── primitives.py     planes, cubes, spheres, ... as triangles
 ├── atf/decoder.py        ATF → RGBA pixels (DXT1/DXT5, LZMA, JPEG-XR)
 ├── textures.py           texture lookup by file name, channel repacking
 ├── build.py              Scene → Model (the Away3D → glTF mapping)
