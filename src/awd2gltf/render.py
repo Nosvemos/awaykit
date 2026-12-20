@@ -203,8 +203,12 @@ def render(source: str | os.PathLike, out_dir: str | os.PathLike,
         job_path.write_text(json.dumps(job, indent=1), encoding="utf-8")
         if progress:
             progress(f"rendering {options.frames} frame(s) with Blender")
-        blender.run_script(blender.RENDER_SCRIPT, [str(job_path)], blender=blender_path,
-                           progress=progress, cancel=cancel)
+        try:
+            blender.run_script(blender.RENDER_SCRIPT, [str(job_path)], blender=blender_path,
+                               progress=progress, cancel=cancel)
+        except blender.Cancelled:
+            clean_frames(out_dir, name)   # half a render is of no use
+            raise
 
     raw_path = out_dir / job["raw"]
     try:
@@ -334,7 +338,8 @@ def clean_frames(out_dir: Path, name: str) -> None:
     pattern = _frame_pattern(name)
     for path in out_dir.iterdir():
         if pattern.match(path.name) or path.name in (
-                f"{name}_points.json", f"{name}_sheet.png", f"{name}_sheet.json"):
+                f"{name}_points.json", f"{name}_sheet.png", f"{name}_sheet.json",
+                f".{name}_raw.json"):
             path.unlink()
 
 

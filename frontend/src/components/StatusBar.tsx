@@ -10,6 +10,9 @@ export function StatusBar() {
   const selected = useApp((s) => s.selected)
   const info = useApp((s) => s.info)
   const batch = useApp((s) => s.batch)
+  const job = useApp((s) => s.job)
+  const select = useApp((s) => s.select)
+  const showRender = useApp((s) => s.showRender)
   const open = useApp((s) => s.open)
   return (
     <footer className="flex h-6 shrink-0 items-center gap-4 border-t border-seam bg-bar px-2.5 text-[0.82rem] text-muted-foreground">
@@ -42,6 +45,16 @@ export function StatusBar() {
           <button onClick={() => open('batch')} className="flex items-center gap-1.5 text-foreground outline-none hover:text-mark focus-visible:text-mark">
             <LoaderCircle className="size-3 animate-spin text-mark" />
             Converting {count(batch.done)} of {count(batch.total)}
+          </button>
+        )}
+        {job?.state === 'running' && (
+          <button
+            title={`${baseName(job.path)}: show the render`}
+            onClick={() => (select(job.path), showRender())}
+            className="flex items-center gap-1.5 text-foreground outline-none hover:text-mark focus-visible:text-mark"
+          >
+            <LoaderCircle className="size-3 animate-spin text-mark" />
+            {job.total && job.done ? `Rendering ${job.done} of ${job.total}` : 'Rendering'}
           </button>
         )}
         <span className="flex items-center gap-1.5" role="status">

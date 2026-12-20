@@ -10,13 +10,18 @@ any path outside the root and output folders. While it listens on the local
 machine only, the page may also browse the machine's folders and open another
 one as the root; a server bound to a network address keeps the folder it was
 started with.
+
+Blender work goes through the same server: turntable renders run as jobs the
+page can follow and cancel, and a model can be opened in a Blender window.
 """
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import json
 import mimetypes
 import os
+import re
 import string
 import tempfile
 import threading
@@ -31,16 +36,19 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__
+from . import __version__, blender
 from . import textures as tex
 from .build import ConvertOptions
 from .convert import FORMATS
-from .errors import Awd2GltfError, OptionError
+from .errors import Awd2GltfError, BlenderError, OptionError
+from .jobs import RUNNING, Busy, Job, Jobs
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 MAX_BODY = 1 << 20
 MAX_FILES = 500_000
 MAX_ARCHIVE_FILES = 64
+MAX_FOLDER_FILES = 20_000
+FRAME_LINE = re.compile(r"\[awd2gltf\] frame (\d+)/(\d+)")
 LISTING_TTL = 10.0
 PREVIEW_CACHE_BYTES = 256 << 20
 LISTED = {".awd": "model", ".atf": "texture", ".png": "texture", ".jpg": "texture",
@@ -62,7 +70,8 @@ class App:
     """State shared by every request: the folders and two small caches."""
 
     def __init__(self, root: Path, output: Path | None = None,
-                 texture_dirs: list[Path] | None = None, *, switchable: bool = True):
+                 texture_dirs: list[Path] | None = None, *, switchable: bool = True,
+                 blender_exe: str | None = None):
         self.root = root.resolve()
         self.fixed_output = output is not None
         self.output = (output or self.root / "awd2gltf-out").resolve()
@@ -73,6 +82,10 @@ class App:
         self.preview_lock = threading.Lock()
         self._listing: tuple[float, list[dict]] | None = None
         self._previews: OrderedDict[tuple, bytes] = OrderedDict()
+        #: the Blender to use, or ``None`` to look for one
+        self.blender_exe = blender_exe
+        self._blender: dict | None = None
+        self.jobs = Jobs()
 
     # paths ------------------------------------------------------------------
     def resolve(self, ref: str) -> Path:
@@ -156,6 +169,8 @@ class App:
         self._need_switchable()
         if not isinstance(path, str) or not path or "\0" in path:
             raise RequestError(400, "missing path")
+        if self.jobs.running():
+            raise RequestError(409, "a render is running; wait for it or cancel it first")
         target = Path(path).expanduser()
         if not target.is_absolute():
             raise RequestError(400, "give the full path of a folder")
@@ -315,6 +330,117 @@ class App:
                           for f in files],
                 "folder": str(files[0].parent), "summary": summary, "warnings": list(warnings)}
 
+    def archive_folder(self, ref: str) -> tuple[str, bytes]:
+        """A zip of every file directly inside a folder of results."""
+        folder = self.resolve(ref)
+        if not ref.startswith(OUT_PREFIX) or not folder.is_dir():
+            raise RequestError(404, f"no such folder of results: {ref}")
+        paths = sorted(p for p in folder.iterdir() if p.is_file() and not p.name.startswith("."))
+        if not 0 < len(paths) <= MAX_FOLDER_FILES:
+            raise RequestError(400, "the folder is empty or holds too many files")
+        buffer = BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:   # PNGs are packed
+            for path in paths:
+                archive.write(path, path.name)
+        return f"{folder.name}.zip", buffer.getvalue()
+
+    # Blender ----------------------------------------------------------------
+    def blender_state(self, refresh: bool = False) -> dict:
+        """Whether Blender is there, what the add-on's state is and the render presets."""
+        from .blender import extension
+        from .render import ENGINES, PRESETS, SHADINGS, RenderOptions
+
+        with self.lock:
+            found = None if refresh else self._blender
+        if found is None:
+            try:
+                exe = blender.find_blender(self.blender_exe)
+                found = {"found": True, "path": str(exe),
+                         "version": blender.blender_version(exe), "error": None}
+            except BlenderError as exc:
+                found = {"found": False, "path": None, "version": None, "error": str(exc)}
+            with self.lock:
+                self._blender = found
+        return {**found, "addon": extension.installed(found["version"]),
+                "local": self.switchable, "shadings": list(SHADINGS), "engines": list(ENGINES),
+                "presets": {name: dataclasses.asdict(RenderOptions.preset(name))
+                            for name in PRESETS}}
+
+    def _need_local(self) -> None:
+        if not self.switchable:
+            raise RequestError(403, "Blender opens on the machine the server runs on; "
+                                    "this server is used from another one")
+
+    def open_in_blender(self, source: Path, params: dict) -> dict:
+        """Open a model in a Blender window, converted with the request's options."""
+        self._need_local()
+        if source.suffix.lower() not in (".awd", *blender.MODEL_SUFFIXES):
+            raise OptionError("only models open in Blender")
+        options = _options(params, self.search_dirs(source), self.texture)
+        exe = blender.open_models([source], options, blender=self.blender_exe)
+        return {"blender": str(exe)}
+
+    def install_addon(self) -> dict:
+        """Install the AWD import add-on into Blender."""
+        from .blender import extension
+
+        self._need_local()
+        used = extension.install(self.blender_exe)
+        return {**used, "addon": True}
+
+    def render(self, source: Path, params: dict) -> Job:
+        """Start a turntable render of a model as a job."""
+        from .render import render
+
+        if source.suffix.lower() != ".awd":
+            raise OptionError("only models can be rendered")
+        options = _render_options(params)
+        convert = _options(params, self.search_dirs(source), self.texture)
+        exe = blender.find_blender(self.blender_exe)   # fail now, not inside the job
+        folder = self.target(source, "glb").parent / f"{source.stem}_render"
+
+        def work(job: Job) -> dict:
+            def progress(line: str) -> None:
+                frame = FRAME_LINE.match(line)
+                if frame:
+                    job.done, job.total = int(frame[1]), int(frame[2])
+                    job.message = f"frame {frame[1]} of {frame[2]}"
+                elif line.startswith("[awd2gltf] "):
+                    job.warnings.append(line[len("[awd2gltf] "):])
+
+            job.message = "starting Blender"
+            result = render(source, folder, options, convert, blender_exe=exe,
+                            progress=progress, cancel=job.cancel)
+            job.warnings += result.warnings
+            job.done = job.total = len(result.frames)
+
+            def ref(path: Path | None) -> str | None:
+                return self.ref(path) if path else None
+
+            return {"folder": str(folder), "ref": self.ref(folder), "name": source.stem,
+                    "frames": [self.ref(f) for f in result.frames], "size": list(result.size),
+                    "points": ref(result.points), "sheet": ref(result.sheet),
+                    "blend": ref(result.blend)}
+
+        try:
+            return self.jobs.start("render", self.ref(source) or source.name, work,
+                                   total=options.frames)
+        except Busy:
+            raise RequestError(409, "a render is already running") from None
+
+    def job(self, job_id: str) -> Job:
+        job = self.jobs.get(job_id) if isinstance(job_id, str) else None
+        if job is None:
+            raise RequestError(404, "no such job")
+        return job
+
+    def cancel(self, job_id: str) -> dict:
+        job = self.job(job_id)
+        if job.state == RUNNING:
+            job.cancel.set()
+            job.message = "stopping"
+        return job.public()
+
     def archive(self, refs: list[str]) -> tuple[str, bytes]:
         """A zip of converted files, for results that are more than one file."""
         if not 0 < len(refs) <= MAX_ARCHIVE_FILES:
@@ -398,6 +524,52 @@ def _options(params: dict, texture_dirs: list[Path],
         unlit=bool(params.get("unlit", False)),
         max_texture_size=number("max_texture_size", 0, int),
     )
+
+
+def _render_options(params: dict):
+    """The render options of a request: a ``preset`` and the ``render`` values over it."""
+    from .render import RenderOptions
+
+    preset = params.get("preset", "studio")
+    chosen = params.get("render") or {}
+    if not isinstance(preset, str):
+        raise OptionError("preset must be text")
+    if not isinstance(chosen, dict):
+        raise OptionError("render must hold the render options")
+    specs = {spec.name: str(spec.type) for spec in dataclasses.fields(RenderOptions)}
+    unknown = sorted(set(chosen) - set(specs))
+    if unknown:
+        raise OptionError(f"unknown render option(s): {', '.join(unknown)}")
+    values: dict = {}
+    for name, value in chosen.items():
+        kind = specs[name]
+        if value is None and "None" in kind:
+            values[name] = "" if name == "hdri" else None
+        elif kind.startswith("tuple"):
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise OptionError(f"{name} must be a list of names")
+            values[name] = tuple(value)
+        elif kind.startswith("bool"):
+            if not isinstance(value, bool):
+                raise OptionError(f"{name} must be true or false")
+            values[name] = value
+        elif kind.startswith("str"):
+            if not isinstance(value, str):
+                raise OptionError(f"{name} must be text")
+            values[name] = value
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or \
+                (kind.startswith("int") and int(value) != value):
+            raise OptionError(f"{name} must be a {'whole ' if kind.startswith('int') else ''}"
+                              "number")
+        else:
+            values[name] = int(value) if kind.startswith("int") else float(value)
+    hdri = values.get("hdri")
+    if hdri and any(mark in hdri for mark in "/\\"):
+        raise OptionError("hdri must be the name of one of Blender's studio lights")
+    options = RenderOptions.preset(preset, **values)
+    if options.hdri == "":
+        options.hdri = None
+    return options
 
 
 #: The options a preview request may carry, by their ConvertOptions names.
@@ -569,8 +741,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, app.preview(path, _preview_params(query, lists)),
                                   "model/gltf-binary")
             if route == "/api/archive":
-                name, data = app.archive(lists.get("path", []))
+                name, data = app.archive_folder(query["folder"]) if "folder" in query \
+                    else app.archive(lists.get("path", []))
                 return self._send(200, data, "application/zip", name)
+            if route == "/api/blender":
+                return self._send(200, app.blender_state(query.get("refresh") == "1"))
+            if route == "/api/jobs":
+                return self._send(200, {"jobs": [job.public() for job in app.jobs.all()]})
+            if route == "/api/job":
+                return self._send(200, app.job(query.get("id", "")).public())
             raise RequestError(404, "not found")
         except Exception as exc:
             self._fail(exc)
@@ -585,6 +764,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, app.convert(app.source(body.get("path", "")), body))
             if route == "/api/open":
                 return self._send(200, app.open(body.get("path", "")))
+            if route == "/api/render":
+                return self._send(200, app.render(app.source(body.get("path", "")),
+                                                  body).public())
+            if route == "/api/job/cancel":
+                return self._send(200, app.cancel(body.get("id", "")))
+            if route == "/api/blender/open":
+                return self._send(200, app.open_in_blender(app.source(body.get("path", "")),
+                                                           body))
+            if route == "/api/blender/addon":
+                return self._send(200, app.install_addon())
             raise RequestError(404, "not found")
         except Exception as exc:
             self._fail(exc)
@@ -617,11 +806,12 @@ def make_server(app: App, host: str = "127.0.0.1", port: int = 8765) -> Threadin
 
 def serve(host: str = "127.0.0.1", port: int = 8765, root: Path = Path("."),
           output: Path | None = None, texture_dirs: list[Path] | None = None,
-          open_browser: bool = True) -> None:
+          open_browser: bool = True, blender_exe: str | None = None) -> None:
     root = Path(root)
     if not root.is_dir():
         raise OptionError(f"no such folder: {root}")
-    app = App(root, output, texture_dirs, switchable=_local_only(host))
+    app = App(root, output, texture_dirs, switchable=_local_only(host),
+              blender_exe=blender_exe)
     try:
         server = make_server(app, host, port)
     except OSError as exc:

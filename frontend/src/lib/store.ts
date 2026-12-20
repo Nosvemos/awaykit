@@ -3,10 +3,12 @@ import { persist } from 'zustand/middleware'
 import { toast } from 'sonner'
 import {
   api,
+  type BlenderState,
   type ConvertRequest,
   type ConvertResult,
   type Format,
   type Info,
+  type Job,
   type Kind,
   type Listing,
   type Origin,
@@ -35,6 +37,23 @@ export interface ExportOptions {
   markers: string
   /** Name patterns of the objects left out, separated by commas. */
   exclude: string
+}
+
+/** How Blender renders the sprites of a model. */
+export interface RenderSettings {
+  preset: string
+  frames: number
+  resolution: number
+  engine: string
+  samples: number
+  elevation: number
+  azimuth: number
+  fov: number
+  orthographic: boolean
+  crop: boolean
+  sheet: boolean
+  columns: number
+  blend: boolean
 }
 
 export interface ViewOptions {
@@ -88,6 +107,21 @@ const defaults = {
     markers: '',
     exclude: '',
   } as ExportOptions,
+  render: {
+    preset: 'studio',
+    frames: 36,
+    resolution: 512,
+    engine: 'eevee',
+    samples: 64,
+    elevation: 30,
+    azimuth: -90,
+    fov: 35,
+    orthographic: false,
+    crop: true,
+    sheet: false,
+    columns: 6,
+    blend: false,
+  } as RenderSettings,
   view: {
     shading: 'textured',
     grid: true,
@@ -114,10 +148,11 @@ type SettingsData = typeof defaults
 interface SettingsStore extends SettingsData {
   set: (patch: Partial<SettingsData>) => void
   setExport: (patch: Partial<ExportOptions>) => void
+  setRender: (patch: Partial<RenderSettings>) => void
   setView: (patch: Partial<ViewOptions>) => void
   setTexture: (patch: Partial<TextureOptions>) => void
   togglePanel: (panel: keyof Panels) => void
-  reset: (part?: 'export' | 'view') => void
+  reset: (part?: 'export' | 'view' | 'render') => void
 }
 
 export const useSettings = create<SettingsStore>()(
@@ -126,6 +161,7 @@ export const useSettings = create<SettingsStore>()(
       ...defaults,
       set: (patch) => set(patch),
       setExport: (patch) => set((s) => ({ export: { ...s.export, ...patch } })),
+      setRender: (patch) => set((s) => ({ render: { ...s.render, ...patch } })),
       setView: (patch) => set((s) => ({ view: { ...s.view, ...patch } })),
       setTexture: (patch) => set((s) => ({ texture: { ...s.texture, ...patch } })),
       togglePanel: (panel) => set((s) => ({ panels: { ...s.panels, [panel]: !s.panels[panel] } })),
@@ -142,6 +178,7 @@ export const useSettings = create<SettingsStore>()(
           ...current,
           ...old,
           export: { ...current.export, ...old.export },
+          render: { ...current.render, ...old.render },
           view: { ...current.view, ...old.view },
           texture: { ...current.texture, ...old.texture },
           panels: { ...current.panels, ...old.panels },
@@ -152,6 +189,14 @@ export const useSettings = create<SettingsStore>()(
 )
 
 export const exportDefaults = defaults.export
+export const renderDefaults = defaults.render
+
+/** How many render options differ from their defaults. */
+export function changedRenderOptions(options: RenderSettings): number {
+  return (Object.keys(defaults.render) as (keyof RenderSettings)[]).filter(
+    (key) => options[key] !== defaults.render[key],
+  ).length
+}
 
 /** How many export options differ from their defaults. */
 export function changedExportOptions(options: ExportOptions): number {
@@ -199,6 +244,8 @@ export interface BatchState {
   current: string
 }
 
+export type SideTab = 'export' | 'object' | 'render' | 'file'
+
 interface AppStore {
   server: ServerState | null
   offline: boolean
@@ -233,6 +280,18 @@ interface AppStore {
   convertError: string | null
   batch: BatchState | null
 
+  /** The tab the properties panel shows. */
+  tab: SideTab
+  /** What the server knows of Blender; null until it has answered. */
+  blender: BlenderState | null
+  /** The latest sprite render, running or finished. */
+  job: Job | null
+  renderError: string | null
+  /** The clip the sprites play, or null for a still model. */
+  renderClip: string | null
+  /** What is being asked of Blender right now. */
+  asking: 'open' | 'addon' | 'find' | null
+
   dialog: 'settings' | 'shortcuts' | 'palette' | 'batch' | 'about' | 'folder' | 'texture' | null
   /** The channel the texture picker is choosing a file for. */
   picking: string | null
@@ -254,11 +313,18 @@ interface AppStore {
   convert: () => Promise<void>
   runBatch: () => Promise<void>
   stopBatch: () => void
+  loadBlender: (refresh?: boolean) => Promise<void>
+  showRender: () => void
+  render: () => Promise<void>
+  cancelRender: () => Promise<void>
+  openInBlender: () => Promise<void>
+  installAddon: () => Promise<void>
   open: (dialog: AppStore['dialog']) => void
 }
 
 let infoRequest: AbortController | null = null
 let batchStopped = false
+let watched: string | null = null
 
 const sceneReset = {
   model: 'idle' as const,
@@ -274,6 +340,8 @@ const sceneReset = {
   skippedClips: {},
   playing: false,
   time: 0,
+  renderClip: null,
+  renderError: null,
 }
 
 /** The export options that change how the model looks, as the server names them. */
@@ -331,6 +399,10 @@ export const useApp = create<AppStore>()((set, get) => ({
   result: null,
   convertError: null,
   batch: null,
+  tab: 'export',
+  blender: null,
+  job: null,
+  asking: null,
   dialog: null,
   picking: null,
 
@@ -343,6 +415,17 @@ export const useApp = create<AppStore>()((set, get) => ({
       set({ offline: true })
       return
     }
+    void get().loadBlender()
+    // A render started before the page was reloaded is still running: follow it again.
+    api
+      .jobs()
+      .then(({ jobs }) => {
+        const job = jobs.filter((j) => j.kind === 'render').at(-1)
+        if (!job || get().job) return
+        set({ job })
+        if (job.state === 'running') void watch(job.id)
+      })
+      .catch(() => {})
     const wanted = hashPath()
     if (wanted) set({ kind: extension(wanted) === 'awd' ? 'model' : 'texture' })
     await get().loadFiles()
@@ -457,19 +540,12 @@ export const useApp = create<AppStore>()((set, get) => ({
     }),
 
   convert: async () => {
-    const { selected, info, converting, nodes, hidden, skippedClips, textures } = get()
+    const { selected, info, converting } = get()
     if (!selected || converting || !info) return
     const settings = useSettings.getState()
     let request: ConvertRequest
     if (info.type === 'awd') {
-      const kept = info.animations.map((a) => a.name).filter((name) => !skippedClips[name])
-      request = { path: selected, format: settings.format, ...optionsOf(settings.export) }
-      if (settings.export.animations && kept.length < info.animations.length) {
-        if (kept.length) request.clips = [...new Set(kept)]
-        else request.animations = false
-      }
-      if (settings.export.skipHidden) request.skip_nodes = hiddenNames(nodes, hidden)
-      if (Object.keys(textures).length) request.texture_overrides = textures
+      request = { ...modelRequest(selected), format: settings.format }
     } else if (info.type === 'atf') {
       request = { path: selected, format: 'png' }
     } else {
@@ -547,8 +623,149 @@ export const useApp = create<AppStore>()((set, get) => ({
     batchStopped = true
   },
 
+  loadBlender: async (refresh = false) => {
+    if (refresh) set({ asking: 'find' })
+    try {
+      set({ blender: await api.blender(refresh) })
+    } catch {
+      // the server is not answering: the status bar says so
+    } finally {
+      if (refresh) set({ asking: null })
+    }
+  },
+
+  showRender: () => {
+    const settings = useSettings.getState()
+    if (!settings.panels.side) settings.togglePanel('side')
+    set({ tab: 'render' })
+  },
+
+  render: async () => {
+    const { selected, info, job, renderClip } = get()
+    if (!selected || info?.type !== 'awd' || job?.state === 'running') return
+    const { render } = useSettings.getState()
+    set({ renderError: null })
+    try {
+      const started = await api.render({
+        ...modelRequest(selected),
+        // The clip the sprites play has to be in the model, whatever the export leaves out.
+        ...(renderClip ? { animations: true, clips: [renderClip] } : {}),
+        preset: render.preset,
+        render: {
+          frames: render.frames,
+          resolution: render.resolution,
+          engine: render.engine,
+          samples: render.samples,
+          camera_elevation: render.elevation,
+          camera_azimuth: render.azimuth,
+          fov: render.fov,
+          orthographic: render.orthographic,
+          crop: render.crop,
+          blend: render.blend,
+          ...(render.sheet ? { sheet_columns: render.columns } : {}),
+          ...(renderClip ? { animation: renderClip } : {}),
+        },
+      })
+      set({ job: started })
+      void watch(started.id)
+    } catch (error) {
+      set({ renderError: (error as Error).message })
+    }
+  },
+
+  cancelRender: async () => {
+    const job = get().job
+    if (job?.state !== 'running') return
+    try {
+      set({ job: await api.cancelJob(job.id) })
+    } catch (error) {
+      toast.error('The render could not be stopped', { description: (error as Error).message })
+    }
+  },
+
+  openInBlender: async () => {
+    const { selected, info, asking } = get()
+    if (!selected || info?.type !== 'awd' || asking) return
+    set({ asking: 'open' })
+    try {
+      await api.openInBlender(modelRequest(selected))
+      toast.success(`${baseName(selected)} is opening in Blender`, {
+        description: 'Blender takes a few seconds to start.',
+      })
+    } catch (error) {
+      toast.error(`${baseName(selected)} did not open in Blender`, { description: (error as Error).message })
+    } finally {
+      set({ asking: null })
+    }
+  },
+
+  installAddon: async () => {
+    if (get().asking) return
+    set({ asking: 'addon' })
+    try {
+      const used = await api.installAddon()
+      toast.success(`The add-on is installed in Blender${used.version ? ` ${used.version}` : ''}`, {
+        description: 'In Blender: File, Import, Away3D (.awd). Files can also be dropped into its window.',
+      })
+      await get().loadBlender()
+    } catch (error) {
+      toast.error('The add-on was not installed', { description: (error as Error).message })
+    } finally {
+      set({ asking: null })
+    }
+  },
+
   open: (dialog) => set({ dialog }),
 }))
+
+/** The open model with the options and choices an export of it would use. */
+function modelRequest(path: string): Omit<ConvertRequest, 'format'> {
+  const { info, nodes, hidden, textures, skippedClips } = useApp.getState()
+  const settings = useSettings.getState()
+  const request: Omit<ConvertRequest, 'format'> = { path, ...optionsOf(settings.export) }
+  const clips = info?.type === 'awd' ? info.animations.map((a) => a.name) : []
+  const kept = clips.filter((name) => !skippedClips[name])
+  if (settings.export.animations && kept.length < clips.length) {
+    if (kept.length) request.clips = [...new Set(kept)]
+    else request.animations = false
+  }
+  if (settings.export.skipHidden) request.skip_nodes = hiddenNames(nodes, hidden)
+  if (Object.keys(textures).length) request.texture_overrides = textures
+  return request
+}
+
+/** Ask for a render job until it ends, and say how it went. */
+async function watch(id: string) {
+  if (watched === id) return
+  watched = id
+  let missed = 0
+  while (watched === id) {
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    let job: Job
+    try {
+      job = await api.job(id)
+      missed = 0
+    } catch {
+      // A server that was restarted has forgotten the job.
+      if (++missed < 8) continue
+      useApp.setState((s) => (s.job?.id === id ? { job: null } : {}))
+      break
+    }
+    if (useApp.getState().job?.id !== id) break
+    useApp.setState({ job })
+    if (job.state === 'running') continue
+    const app = useApp.getState()
+    const seen = useSettings.getState().panels.side && app.tab === 'render' && app.selected === job.path
+    if (!seen) {
+      const name = baseName(job.path)
+      const look = { label: 'Show', onClick: () => (app.select(job.path), app.showRender()) }
+      if (job.state === 'done') toast.success(`${name}: ${job.result?.frames.length ?? 0} frames rendered`, { action: look })
+      else if (job.state === 'failed') toast.error(`${name} was not rendered`, { description: job.error ?? '', action: look })
+    }
+    break
+  }
+  if (watched === id) watched = null
+}
 
 /** Put a folder at the top of the ones opened lately. */
 function remember(root: string) {

@@ -60,6 +60,8 @@ function Menus() {
   const canConvert = useApp((s) => s.info !== null && s.info.type !== 'image' && !s.converting)
   const hasFiles = useApp((s) => (s.listing?.files.length ?? 0) > 0)
   const switchable = useApp((s) => s.server?.switchable ?? false)
+  const isModel = useApp((s) => s.info?.type === 'awd')
+  const canOpen = useApp((s) => s.info?.type === 'awd' && Boolean(s.blender?.found && s.blender.local))
   const root = useApp((s) => s.server?.root)
   const openFolder = useApp((s) => s.openFolder)
   const recent = useSettings((s) => s.recent).filter((path) => path !== root)
@@ -95,6 +97,13 @@ function Menus() {
             <a href={result ? api.downloadUrl(result) : undefined} download>
               Download the result
             </a>
+          </MenubarItem>
+          <MenubarSeparator />
+          <MenubarItem disabled={!isModel} onSelect={actions.showRender}>
+            Render sprites…
+          </MenubarItem>
+          <MenubarItem disabled={!canOpen} onSelect={actions.openInBlender}>
+            Open in Blender
           </MenubarItem>
           <MenubarSeparator />
           <MenubarItem disabled={!viewer} onSelect={() => viewer?.screenshot()}>

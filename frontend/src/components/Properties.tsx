@@ -3,10 +3,11 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { api, type ModelInfo, type TextureInfo } from '@/lib/api'
 import { baseName, bytes, count, extension, num } from '@/lib/format'
-import { changedExportOptions, useApp, useSettings } from '@/lib/store'
+import { changedExportOptions, useApp, useSettings, type SideTab } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { Fact, NumberField, Section, SwitchRow, Tip } from '@/components/kit'
 import { ExportOptionsForm, FormatPicker } from '@/components/ExportOptions'
+import { RenderBar, RenderTab } from '@/components/RenderPanel'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -17,7 +18,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 
-type Tab = 'export' | 'object' | 'file'
 const AXES = ['X', 'Y', 'Z'] as const
 const TINTS = ['var(--color-axis-x)', 'var(--color-axis-y)', 'var(--color-axis-z)']
 
@@ -500,7 +500,12 @@ export function Properties() {
   const selected = useApp((s) => s.selected)
   const isModel = useApp((s) => s.selected !== null && extension(s.selected) === 'awd')
   const hasNode = useApp((s) => s.selectedNode !== null)
-  const [tab, setTab] = useState<Tab>('export')
+  const tab = useApp((s) => s.tab)
+  const patch = useApp((s) => s.patch)
+  const rendering = useApp((s) => s.job?.state === 'running')
+  // A finished render puts its sprites at the top of the tab: show the tab from its top again.
+  const finished = useApp((s) => (s.job?.state === 'done' && s.job.path === s.selected ? s.job.id : ''))
+  const setTab = (next: SideTab) => patch({ tab: next })
   const [seenNode, setSeenNode] = useState(false)
   // Picking an object brings its details forward; dropping the pick goes back.
   if (hasNode !== seenNode) {
@@ -508,10 +513,11 @@ export function Properties() {
     if (hasNode) setTab('object')
     else if (tab === 'object') setTab('export')
   }
-  const tabs: { value: Tab; label: string }[] = isModel
+  const tabs: { value: SideTab; label: string }[] = isModel
     ? [
         { value: 'export', label: 'Export' },
         { value: 'object', label: 'Object' },
+        { value: 'render', label: 'Render' },
         { value: 'file', label: 'File' },
       ]
     : [
@@ -534,6 +540,9 @@ export function Properties() {
             )}
           >
             {t.label}
+            {t.value === 'render' && rendering && (
+              <span aria-label="A render is running" className="ml-1 inline-block size-1.5 animate-pulse rounded-full bg-mark align-middle" />
+            )}
             <span
               aria-hidden
               className={cn(
@@ -544,7 +553,7 @@ export function Properties() {
           </button>
         ))}
       </div>
-      <div key={`${selected}:${shown}`} role="tabpanel" className="min-h-0 flex-1 animate-rise overflow-y-auto">
+      <div key={`${selected}:${shown}:${shown === 'render' ? finished : ''}`} role="tabpanel" className="min-h-0 flex-1 animate-rise overflow-y-auto">
         {infoError ? (
           <div role="alert" className="m-2.5 flex gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 p-2">
             <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
@@ -554,6 +563,8 @@ export function Properties() {
           <ExportTab info={info} />
         ) : shown === 'object' ? (
           <ObjectTab />
+        ) : shown === 'render' ? (
+          <RenderTab info={info?.type === 'awd' ? info : null} />
         ) : !info ? (
           <Empty>Reading the file…</Empty>
         ) : info.type === 'awd' ? (
@@ -562,7 +573,7 @@ export function Properties() {
           <TextureFile info={info} />
         )}
       </div>
-      {!infoError && <ConvertBar />}
+      {!infoError && (shown === 'render' ? <RenderBar /> : <ConvertBar />)}
     </section>
   )
 }

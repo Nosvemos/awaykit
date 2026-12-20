@@ -1,0 +1,15 @@
+schema_version = "1.0.0"
+
+id = "awd2gltf_importer"
+version = "0.0.0"
+name = "Away3D AWD import"
+tagline = "Import Away3D AWD models through awd2gltf"
+maintainer = "Nosvemos"
+type = "add-on"
+website = "https://github.com/Nosvemos/awd2gltf"
+tags = ["Import-Export"]
+blender_version_min = "4.2.0"
+license = ["SPDX:MIT"]
+
+[permissions]
+files = "Read AWD models and the textures beside them"

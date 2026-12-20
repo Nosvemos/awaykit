@@ -30,6 +30,20 @@ All notable changes to this project are documented here. The format follows
   outliner with their own icons, and branches that fold.
 - Web interface: a link to another file (`#models/ship.awd`) opens it without
   reloading the page.
+- A Blender add-on that imports `.awd` files: **File › Import › Away3D
+  (.awd)** and drag and drop, with scale, texture, animation, marker and
+  exclusion options. `awd2gltf addon install` puts it into Blender (4.2 or
+  newer) and `awd2gltf addon zip` writes it as a file.
+- `awd2gltf open` converts models and opens them in a Blender window, without
+  writing anything next to them.
+- Web interface: a **Render** tab that draws sprites of the open model with
+  Blender: looks, renderer, frames, camera, animation clip, sprite sheet;
+  progress and cancel while it runs, the frames played back and a zip
+  download when it ends.
+- Web interface: **Open in Blender**, and a button that installs the import
+  add-on.
+- `awd2gltf ui --blender` names the Blender the page uses, and `doctor` says
+  whether the add-on is installed.
 
 ### Fixed
 

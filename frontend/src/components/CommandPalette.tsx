@@ -2,6 +2,8 @@ import {
   Bone,
   Box,
   Camera,
+  Clapperboard,
+  ExternalLink,
   Focus,
   FolderOpen,
   Image,
@@ -56,6 +58,8 @@ export function CommandPalette() {
   const hasClips = useApp((s) => s.clips.length > 0)
   const canConvert = useApp((s) => s.info !== null && s.info.type !== 'image')
   const switchable = useApp((s) => s.server?.switchable ?? false)
+  const isModel = useApp((s) => s.info?.type === 'awd')
+  const canOpen = useApp((s) => s.info?.type === 'awd' && Boolean(s.blender?.found && s.blender.local))
   const sort = useSettings((s) => s.sort)
   const setView = useSettings((s) => s.setView)
   const togglePanel = useSettings((s) => s.togglePanel)
@@ -69,6 +73,8 @@ export function CommandPalette() {
     { label: 'Open a folder…', icon: <FolderOpen />, keys: 'Ctrl O', show: switchable, run: () => setDialog('folder') },
     { label: 'Convert the open file', icon: <Sparkles />, keys: 'Ctrl Enter', show: canConvert, run: actions.convert },
     { label: 'Convert every listed file…', icon: <Layers />, keys: 'Ctrl Shift Enter', run: actions.batch },
+    { label: 'Render sprites with Blender', icon: <Clapperboard />, show: isModel, run: actions.showRender },
+    { label: 'Open the model in Blender', icon: <ExternalLink />, show: canOpen, run: actions.openInBlender },
     { label: 'Frame the model', icon: <Focus />, keys: 'F', show: Boolean(viewer), run: () => viewer?.frame() },
     { label: 'Save a picture of the view', icon: <Camera />, show: Boolean(viewer), run: () => viewer?.screenshot() },
     { label: 'Play or pause the animation', icon: <Play />, keys: 'Space', show: hasClips, run: actions.togglePlay },
