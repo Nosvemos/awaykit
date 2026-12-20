@@ -189,6 +189,29 @@ All notable changes to this project are documented here. The format follows
   output folder should be) fails that input only, and `--json` still prints
   its report. `info --json` prints a failure as JSON too. `particles
   --effect` on a single `.awp` file and `open` without a model are errors.
+- Web interface: converting every listed file stopped at 5,000 files; the
+  rest were left out without a word. The list is now read a part at a time
+  (`offset` of `/api/files`).
+- Web interface: another folder cannot be opened while every listed file is
+  being converted, which made the rest of them fail or converted files of
+  the same name in the new folder. The page says why.
+- Web interface: the command palette finds any file of the folder, not only
+  the first 300 of the list.
+- Web interface: a search that matches nothing says so, and the totals of
+  the folder no longer shrink with the search (`all` of `/api/files`).
+- Web interface: **Look for new files** reads the folder again at once
+  (`refresh=1`) and says what it found; it used to answer from a list a few
+  seconds old.
+- Web interface: Convert (Ctrl+Enter) on an open particle effect draws its
+  frames instead of doing nothing, and `F` fits a texture to the view.
+- Web interface: in a narrow window the outcome of a conversion is shown as
+  a message when the details are not on screen.
+- Web interface: drawing every effect no longer gives up on the first
+  answer of the server that does not arrive.
+- Desktop application on macOS: downloads did nothing. They are saved in
+  the Downloads folder and the page says where.
+- Desktop application: a file name that is not valid Unicode, given as an
+  argument, stopped it at the start.
 - Web interface: the preview of a model or an effect follows a texture that
   is found by its name and changes, appears or goes away.
 - Web interface: downloading a file whose name has letters beyond Latin-1
