@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-20
+
 ### Changed
 
 - The project is now **awd2gltf**, a general tool for Away3D files. It used to
@@ -38,3 +40,6 @@ All notable changes to this project are documented here. The format follows
   with an 80% coverage gate in CI.
 - A generated demo model in `docs/images/demo/` and a release workflow that
   publishes to PyPI through trusted publishing.
+
+[Unreleased]: https://github.com/Nosvemos/awd2gltf/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Nosvemos/awd2gltf/releases/tag/v1.0.0
