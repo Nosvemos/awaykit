@@ -101,3 +101,64 @@ def test_load_reports_unreadable_images(tmp_path):
     bad.write_bytes(b"not an image")
     with pytest.raises(AtfError, match="not a supported image"):
         tex.load(tex.TextureSource(path=bad))
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    import zlib
+    return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+
+def _png_parts(size=(64, 64)) -> tuple[bytes, bytes, bytes]:
+    """A PNG file taken apart: what is before its picture data, that data, and its end."""
+    import io
+    out = io.BytesIO()
+    Image.effect_noise(size, 60).save(out, "PNG")
+    data = out.getvalue()
+    start = data.index(b"IDAT") - 4
+    length = int.from_bytes(data[start:start + 4], "big")
+    return data[:start], data[start + 8:start + 8 + length], data[start + 12 + length:]
+
+
+def test_load_reports_a_png_that_breaks_off_inside_its_picture():
+    """Pillow reads the picture data when the pixels are asked for, and what is
+    wrong there is a SyntaxError, not an OSError."""
+    head, picture, _ = _png_parts()
+    half = len(picture) // 2
+    broken = head + _png_chunk(b"IDAT", picture[:half]) + _png_chunk(b"\x81" * 4, picture[half:])
+    with pytest.raises(AtfError, match="not a supported image"):
+        tex.load(tex.TextureSource(data=broken))
+
+
+def test_load_reports_a_png_with_a_short_header():
+    broken = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", bytes(4)) + _png_chunk(b"IEND", b"")
+    with pytest.raises(AtfError, match="not a supported image"):
+        tex.load(tex.TextureSource(data=broken))
+
+
+def test_load_reports_a_picture_too_large_to_load():
+    """A few bytes can claim a picture of gigabytes: Pillow refuses those."""
+    import struct
+    header = struct.pack(">IIBBBBB", 60000, 60000, 8, 2, 0, 0, 0)
+    huge = (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(b"IDAT", b"")
+            + _png_chunk(b"IEND", b""))
+    with pytest.raises(AtfError, match="too large to load"):
+        tex.load(tex.TextureSource(data=huge))
+
+
+@pytest.mark.parametrize("error", [SyntaxError("broken PNG file"), ValueError("Truncated IHDR"),
+                                   EOFError(), OSError("cannot identify image file")])
+def test_load_turns_what_pillow_raises_into_its_own_error(monkeypatch, tmp_path, error):
+    def refuse(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(tex.Image, "open", refuse)
+    with pytest.raises(AtfError, match=r"skin\.png: not a supported image \(.+\)"):
+        tex.load(tex.TextureSource(path=_image(tmp_path / "skin.png")))
+
+
+def test_load_reports_atf_files_it_cannot_decode():
+    """Whatever is wrong with an ATF file comes out as the package's error."""
+    import imagecodecs
+    deep = imagecodecs.jpegxr_encode(np.full((8, 8, 3), 40000, np.uint16))
+    header = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 0, 0, 0]) + bytes([0, 3, 3, 1])
+    with pytest.raises(AtfError, match="8 bits a channel"):
+        tex.load(tex.TextureSource(data=header + len(deep).to_bytes(4, "big") + deep))
