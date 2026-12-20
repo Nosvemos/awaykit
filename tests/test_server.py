@@ -541,3 +541,27 @@ def test_convert_a_cube_map_writes_its_six_faces(server, workspace):
         f"@out/textures/sky_{name}.png" for name in ("negx", "posx", "negy", "posy",
                                                      "negz", "posz")]
     assert Image.open(workspace / "awd2gltf-out" / "textures" / "sky_posy.png").size == (4, 4)
+
+
+def test_convert_atf_to_other_formats(server, workspace):
+    out = workspace / "awd2gltf-out" / "textures"
+    for fmt, name in (("webp", "panel.webp"), ("jpg", "panel.jpg"), ("tga", "panel.tga")):
+        status, result = convert(server, "textures/panel.atf", format=fmt, quality=80)
+        assert status == 200 and result["files"][0]["path"] == f"@out/textures/{name}"
+        assert Image.open(out / name).size == (4, 4)
+    status, result = convert(server, "textures/panel.atf", format="dds")
+    assert status == 200 and result["files"][0]["name"] == "panel.dds"
+    assert result["summary"]["levels"] == 1 and result["summary"]["encoding"] in ("DXT1", "DXT5")
+    assert (out / "panel.dds").read_bytes()[:4] == b"DDS "
+    assert convert(server, "textures/panel.atf", format="glb")[0] == 400
+    assert convert(server, "textures/panel.atf", format="webp", quality=0)[0] == 400
+    assert call(server, "GET", "/api/state")[1]["texture_formats"] == [
+        "png", "webp", "jpeg", "tga", "dds"]
+
+
+def test_convert_takes_a_texture_format(server, workspace):
+    status, result = convert(server, "models/quad.awd", texture_format="webp", texture_quality=70)
+    assert status == 200
+    assert convert(server, "models/quad.awd", texture_format="gif")[0] == 400
+    assert convert(server, "models/quad.awd", texture_quality="high")[0] == 400
+    assert convert(server, "models/quad.awd", format="obj", texture_format="webp")[0] == 400

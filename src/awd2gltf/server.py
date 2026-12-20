@@ -46,6 +46,8 @@ from .errors import Awd2GltfError, BlenderError, OptionError
 from .jobs import RUNNING, Busy, Job, Jobs
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+#: what an ATF texture can be written as
+TEXTURE_FORMATS = ("png", "webp", "jpeg", "tga", "dds")
 MAX_BODY = 1 << 20
 MAX_FILES = 500_000
 MAX_ARCHIVE_FILES = 64
@@ -142,6 +144,7 @@ class App:
                 "root": None if self.root is None else str(self.root),
                 "output": None if self.output is None else str(self.output),
                 "formats": list(FORMATS), "channels": list(tex.CHANNELS),
+                "texture_formats": list(TEXTURE_FORMATS),
                 "switchable": self.switchable}
 
     # folders ----------------------------------------------------------------
@@ -310,23 +313,29 @@ class App:
         return folder / f"{source.stem}.{fmt}"
 
     def convert(self, source: Path, params: dict) -> dict:
-        """Convert a model (GLB, glTF, OBJ) or an ATF texture (PNG) into the output folder."""
+        """Convert a model (GLB, glTF, OBJ) or an ATF texture (a picture) into the output folder."""
         suffix = source.suffix.lower()
         fmt = params.get("format") or ("png" if suffix == ".atf" else "glb")
         if suffix == ".atf":
-            if fmt != "png":
-                raise OptionError("ATF textures convert to png")
-            from . import atf
+            if fmt == "jpg":
+                fmt = "jpeg"
+            if fmt not in TEXTURE_FORMATS:
+                raise OptionError(f"ATF textures convert to {', '.join(TEXTURE_FORMATS)}")
+            from . import atf, pictures
 
-            target = self.target(source, "png")
+            quality = params.get("quality", 90)
+            pictures.check_quality(quality)
+            target = self.target(source, "dds" if fmt == "dds" else pictures.suffix(fmt)[1:])
             target.parent.mkdir(parents=True, exist_ok=True)
+            if fmt == "dds":      # the file's own blocks and mip levels; a cube map stays one file
+                return self._result([target], atf.atf_to_dds(source, target), [])
             with open(source, "rb") as f:
                 head = atf.read_header(f.read(16))
             if head.cube:        # six pictures, one for each face
-                faces = atf.atf_to_face_pngs(source, target.parent)
+                faces = atf.atf_to_face_images(source, target.parent, None, fmt, quality)
                 return self._result(faces, {"width": head.width, "height": head.height,
                                             "faces": len(faces)}, [])
-            width, height = atf.atf_to_png(source, target)
+            width, height = atf.atf_to_image(source, target, None, fmt, quality)
             return self._result([target], {"width": width, "height": height}, [])
         if suffix != ".awd":
             raise OptionError(f"cannot convert {source.suffix or 'this'} files")
@@ -561,6 +570,8 @@ def _options(params: dict, texture_dirs: list[Path],
         double_sided=bool(params.get("double_sided", False)),
         unlit=bool(params.get("unlit", False)),
         max_texture_size=number("max_texture_size", 0, int),
+        texture_format=str(params.get("texture_format") or "png"),
+        texture_quality=number("texture_quality", 90, int),
     )
 
 

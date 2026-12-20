@@ -30,8 +30,8 @@ Converts AWD models to:
 | Format | Output                                                                            |
 |--------|-----------------------------------------------------------------------------------|
 | `glb`  | one binary glTF file with geometry, textures and animations inside (default)      |
-| `gltf` | `name.gltf` + `name.bin` + PNG textures, all next to each other                   |
-| `obj`  | `name.obj` + `name.mtl` + PNG textures; static geometry only: no animations, lights or cameras |
+| `gltf` | `name.gltf` + `name.bin` + textures (PNG unless `--texture-format` says otherwise), all next to each other |
+| `obj`  | `name.obj` + `name.mtl` + textures; static geometry only: no animations, lights or cameras |
 
 Lights, cameras, the sky box and UV animations of a file go into `glb` and
 `gltf` output; [formats.md](formats.md#blocks) says how each is written. The
@@ -73,6 +73,15 @@ the file names that are recognised.
 | `--double-sided`            | Make every material double-sided.                                 |
 | `--unlit`                   | Write shadeless materials (`KHR_materials_unlit`).                |
 | `--max-texture-size PIXELS` | Shrink textures whose longer side is larger than this.            |
+| `--texture-format FORMAT`   | How textures are stored: `png` (default), `webp` or `jpeg` (or `jpg`). |
+| `--texture-quality 1-100`   | Quality of WebP and JPEG textures (default 90). 100 makes WebP lossless. |
+
+PNG keeps every pixel and is read by every program. **WebP** makes a model
+much smaller (a ship with four 512-pixel textures: 0.89 MB as PNG, 0.37 MB
+as WebP); glTF needs the `EXT_texture_webp` extension for it, which Blender,
+three.js and Babylon.js read and some older viewers do not, and an OBJ
+material cannot use it. **JPEG** is read everywhere but has no transparency,
+so a texture with transparent pixels stays PNG.
 
 A value that cannot be used (`--scale 0`) is a usage error: nothing is
 converted and the exit status is 2.
@@ -86,6 +95,7 @@ awd2gltf convert ship.awd -o ship.obj           # OBJ + MTL
 awd2gltf convert ship.awd -t ../textures --texture specular=none
 awd2gltf convert ship.awd --markers engine_,laser_ --exclude "*_lod1"
 awd2gltf convert ship.awd --scale 0.01 --origin base --max-texture-size 1024
+awd2gltf convert ship.awd --texture-format webp   # a much smaller .glb
 ```
 
 ## `info`
@@ -108,19 +118,35 @@ Describes one file:
 ## `textures`
 
 ```
-awd2gltf textures INPUT [INPUT ...] [-o DIR] [-r] [--mip N] [--cross]
+awd2gltf textures INPUT [INPUT ...] [-o DIR] [-r] [-f FORMAT] [--quality N] [--mip N] [--cross]
 ```
 
-Decodes ATF textures to PNG. Without `-o`, each PNG is written next to its
-ATF file.
+Decodes ATF textures to pictures: PNG unless another format is asked for.
+Without `-o`, each picture is written next to its ATF file.
 
-| Option     | Meaning                                                              |
-|------------|----------------------------------------------------------------------|
-| `--mip N`  | Decode mip level `N` instead of the largest one (0 is the largest, each level after it half the size) |
-| `--cross`  | Write a cube map as one picture of the unfolded cube                 |
+| Option                 | Meaning                                                  |
+|------------------------|----------------------------------------------------------|
+| `-f`, `--format`       | `png` (default), `webp`, `jpeg` (or `jpg`), `tga` or `dds` |
+| `--quality 1-100`      | Quality of WebP and JPEG pictures (default 90). 100 makes WebP lossless. |
+| `--mip N`              | Decode mip level `N` instead of the largest one (0 is the largest, each level after it half the size) |
+| `--cross`              | Write a cube map as one picture of the unfolded cube     |
 
 A cube map becomes six files, `name_negx.png`, `name_posx.png`, `name_negy.png`,
 `name_posy.png`, `name_negz.png` and `name_posz.png`, unless `--cross` is given.
+
+JPEG has no alpha channel: a texture's transparency is dropped.
+
+**DDS** is the format for taking a texture to another engine. The DXT blocks
+of the ATF file go into the DDS file as they are, with every mip level, so
+nothing is decoded and encoded again and no quality is lost; a cube map
+becomes a DDS cube map in one file. A file without DXT blocks (plain RGB and
+RGBA, or only ETC and PVRTC data) is decoded and written as 32-bit pixels,
+with its mip levels. With `--mip N` the file holds that level alone.
+
+```bash
+awd2gltf textures textures/ -o dds/ -f dds        # DXT1/DXT5 with mip levels
+awd2gltf textures hull.atf -f webp --quality 80
+```
 
 ## `render`
 

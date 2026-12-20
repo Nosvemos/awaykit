@@ -12,8 +12,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import textures as tex
+from . import pictures
 from .build import Model
+from .errors import OptionError
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -27,6 +28,9 @@ def write_obj(model: Model, path: str | os.PathLike) -> list[Path]:
 
     Returns every file written, the ``.obj`` first.
     """
+    if model.texture_format == "webp":
+        raise OptionError("an OBJ material cannot name WebP textures: use png or jpeg, "
+                          "or write glTF or GLB")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     mtl_path = path.with_suffix(".mtl")
@@ -92,8 +96,10 @@ def _write_mtl(model: Model, names: list[str], mtl_path: Path) -> list[Path]:
             stem = _safe(model.name, "model")
             if names[mat_index] != stem:
                 stem = f"{stem}_{names[mat_index]}"
-            file = f"{stem}_{role}.png"
-            (mtl_path.parent / file).write_bytes(tex.png_bytes(img))
+            data, kind = pictures.encode(img, model.texture_format, model.texture_quality,
+                                         keep_alpha=True)
+            file = f"{stem}_{role}{pictures.suffix(kind)}"
+            (mtl_path.parent / file).write_bytes(data)
             written[id(img)] = file
         return written[id(img)]
 

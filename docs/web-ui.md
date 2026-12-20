@@ -240,8 +240,9 @@ Paths are relative to the shown folder; converted files are addressed as
 `@out/...`.
 
 `POST /api/convert` takes `{"path": "models/ship.awd", "format": "glb"}`.
-`format` is `glb` (default), `gltf` or `obj` for models and `png` for ATF
-textures. Models also accept:
+`format` is `glb` (default), `gltf` or `obj` for models. For ATF textures
+it is `png` (default), `webp`, `jpeg`, `tga` or `dds`, with `quality`
+(1-100, default 90) for WebP and JPEG. Models also accept:
 
 | Key                 | Type            | Default  | Meaning                                    |
 |---------------------|-----------------|----------|--------------------------------------------|
@@ -255,6 +256,8 @@ textures. Models also accept:
 | `double_sided`      | boolean         | `false`  | Double-sided materials                     |
 | `unlit`             | boolean         | `false`  | `KHR_materials_unlit` materials            |
 | `max_texture_size`  | whole number    | `0`      | Longest texture side in pixels, 0 for no limit |
+| `texture_format`    | text            | `"png"`  | `"png"`, `"webp"` or `"jpeg"`              |
+| `texture_quality`   | whole number    | `90`     | Quality of WebP and JPEG textures, 1-100   |
 | `markers`           | list of names   | none     | Name prefixes of the objects written as empty marker nodes |
 | `exclude`           | list of patterns | none    | Objects to leave out by name, `*` for any text |
 | `texture_overrides` | object          | none     | A file for a channel, as `{"diffuse": "textures/hull.png"}`; `null` leaves the channel empty |

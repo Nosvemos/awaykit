@@ -28,6 +28,8 @@ result = convert("ship.awd", "out/ship.glb", options=ConvertOptions(
     double_sided=False,                 # every material double-sided
     unlit=False,                        # KHR_materials_unlit materials
     max_texture_size=0,                 # longest texture side in pixels (0 = no limit)
+    texture_format="png",               # or "webp" (smaller) or "jpeg"
+    texture_quality=90,                 # of WebP and JPEG, 1-100 (100: lossless WebP)
 ))
 result.files       # every file written, the main output first
 result.warnings    # e.g. textures that were not found
@@ -104,6 +106,12 @@ atf.info(raw)      # {"format": ..., "width": ..., "height": ..., "mipmaps": ...
 faces = atf.decode_faces(raw)          # a cube map: {"negx": RGBA array, "posx": ..., ...}
 atf.cross(faces)                       # the six faces as one unfolded picture
 atf.atf_to_face_pngs("sky.atf", "out/")   # sky_negx.png ... sky_posz.png
+
+atf.atf_to_image("hull.atf", "hull.webp", quality=80)     # the suffix picks the format:
+atf.atf_to_image("hull.atf", "hull.tga")                  # .png, .webp, .jpg or .tga
+atf.atf_to_face_images("sky.atf", "out/", fmt="webp")
+atf.atf_to_dds("hull.atf", "hull.dds")    # the file's own DXT blocks and mip levels
+# {"width": 512, "height": 512, "levels": 10, "encoding": "DXT5"}
 
 textures.find_textures("ship", [Path("models"), Path("textures")])
 # {"diffuse": Path("textures/ship_diffuse_512.atf"), "normal": ...}

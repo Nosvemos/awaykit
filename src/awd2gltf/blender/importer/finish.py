@@ -109,7 +109,10 @@ def sky_images(path):
             return None
         pictures = []
         for index in sky["textures"]:
-            image = gltf["images"][gltf["textures"][index]["source"]]
+            texture = gltf["textures"][index]
+            if "source" not in texture:         # a WebP picture is named by an extension
+                texture = texture["extensions"]["EXT_texture_webp"]
+            image = gltf["images"][texture["source"]]
             if "bufferView" in image:
                 view = gltf["bufferViews"][image["bufferView"]]
                 start = view.get("byteOffset", 0)

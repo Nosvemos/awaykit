@@ -655,3 +655,12 @@ def test_files_without_a_sky_box(finish_step, tmp_path):
     scene = type("Scene", (), {"camera": None, "world": "kept"})()
     finish_step.finish(scene, [], sky=str(tmp_path / "plain.glb"))
     assert scene.world == "kept"
+
+
+def test_sky_box_of_a_file_with_webp_textures(finish_step, tmp_path):
+    from awd2gltf.build import ConvertOptions
+    from awd2gltf.convert import convert
+    source = _sky_scene(tmp_path).parent.parent / "scene.awd"
+    convert(source, tmp_path / "small.glb", options=ConvertOptions(texture_format="webp"))
+    name, pictures = finish_step.sky_images(tmp_path / "small.glb")
+    assert name == "heaven" and all(data[8:12] == b"WEBP" for data in pictures)
