@@ -1,10 +1,10 @@
-import { Check, CircleAlert, Copy, Download, Ellipsis, FolderOutput, Image, LoaderCircle, Plus, RotateCcw, TriangleAlert } from 'lucide-react'
+import { Check, CircleAlert, Download, Ellipsis, FolderOutput, Image, LoaderCircle, Plus, RotateCcw, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
-import { toast } from 'sonner'
 import { api, type ModelInfo, type TextureInfo } from '@/lib/api'
 import { baseName, bytes, count, extension, num } from '@/lib/format'
 import { changedExportOptions, useApp, useSettings, type SideTab } from '@/lib/store'
 import { cn } from '@/lib/utils'
+import { FolderButton } from '@/components/FolderButton'
 import { Fact, NumberField, Section, SwitchRow, Tip } from '@/components/kit'
 import { ExportOptionsForm, FormatPicker } from '@/components/ExportOptions'
 import { RenderBar, RenderTab } from '@/components/RenderPanel'
@@ -85,19 +85,8 @@ function ConvertBar() {
   const error = useApp((s) => s.convertError)
   const convert = useApp((s) => s.convert)
   const format = useSettings((s) => s.format)
-  const [copied, setCopied] = useState(false)
   if (!info || info.type === 'image') return null
   const target = info.type === 'awd' ? format.toUpperCase().replace('GLTF', 'glTF') : 'PNG'
-  const copy = async () => {
-    if (!result) return
-    try {
-      await navigator.clipboard.writeText(result.folder)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1600)
-    } catch {
-      toast.error('The path could not be copied', { description: result.folder })
-    }
-  }
   return (
     <div className="shrink-0 border-t border-seam bg-bar p-2.5">
       {result && (
@@ -128,11 +117,7 @@ function ConvertBar() {
                 <Download /> {result.files.length === 1 ? 'Download' : 'Download .zip'}
               </a>
             </Button>
-            <Tip label={result.folder} side="top">
-              <Button variant="outline" size="xs" className="flex-1" onClick={() => void copy()}>
-                {copied ? <Check className="text-ok" /> : <Copy />} {copied ? 'Copied' : 'Copy folder path'}
-              </Button>
-            </Tip>
+            <FolderButton folder={result.folder} target={result.files[0].path} />
           </div>
         </div>
       )}
@@ -147,7 +132,7 @@ function ConvertBar() {
         {converting ? 'Converting…' : result ? `Convert to ${target} again` : `Convert to ${target}`}
       </Button>
       {server && (
-        <p className="mt-1.5 flex items-center gap-1.5 text-[0.8rem] text-muted-foreground" title={server.output}>
+        <p className="mt-1.5 flex items-center gap-1.5 text-[0.8rem] text-muted-foreground" title={server.output ?? undefined}>
           <FolderOutput className="size-3 shrink-0" />
           <span className="truncate" dir="rtl">
             <bdi>{server.output}</bdi>

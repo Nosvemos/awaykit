@@ -2,6 +2,7 @@ import { FolderOpen } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { usePanelRef } from 'react-resizable-panels'
 import { actions } from '@/lib/actions'
+import { desktop } from '@/lib/desktop'
 import { baseName, count, extension } from '@/lib/format'
 import { useApp, useSettings, type Panels, type ViewDirection } from '@/lib/store'
 import { useThemeClass } from '@/lib/theme'
@@ -167,8 +168,23 @@ function Welcome() {
           <>
             <h1 className="mt-4 font-heading text-xl font-semibold">The server is not answering</h1>
             <p className="mt-1.5 text-white/65">
-              This page talks to the awd2gltf program on your computer. Start it again with <Kbd>awd2gltf ui</Kbd> and reload.
+              {desktop ? (
+                'The part of awd2gltf that reads your files has stopped. Close the application and start it again.'
+              ) : (
+                <>
+                  This page talks to the awd2gltf program on your computer. Start it again with <Kbd>awd2gltf ui</Kbd> and reload.
+                </>
+              )}
             </p>
+          </>
+        ) : server && server.root === null ? (
+          <>
+            <h1 className="mt-4 font-heading text-xl font-semibold">Open a folder to begin</h1>
+            <p className="mt-1.5 text-white/65">
+              Choose the folder that holds your Away3D models (.awd) and their textures{desktop ? ', or drop it on this window' : ''}.
+              Nothing leaves this computer.
+            </p>
+            {folders}
           </>
         ) : empty ? (
           <>

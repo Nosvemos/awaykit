@@ -18,8 +18,9 @@ export interface Listing {
 
 export interface ServerState {
   version: string
-  root: string
-  output: string
+  /** The shown folder, or null when none is open yet (the desktop application starts so). */
+  root: string | null
+  output: string | null
   formats: Format[]
   /** The texture channels a model can carry, in the converter's order. */
   channels: string[]
@@ -227,6 +228,8 @@ export const api = {
   jobs: () => fetch('api/jobs').then(read<{ jobs: Job[] }>),
   cancelJob: (id: string) => post<Job>('api/job/cancel', { id }),
   openInBlender: (body: Omit<ConvertRequest, 'format'>) => post<{ blender: string }>('api/blender/open', body),
+  /** Show a file or folder of the served folders in the system's file manager. */
+  reveal: (path: string) => post<{ path: string }>('api/reveal', { path }),
   installAddon: () => post<{ blender: string; version: string | null; addon: boolean }>('api/blender/addon', {}),
   downloadUrl: (result: ConvertResult) =>
     result.files.length === 1

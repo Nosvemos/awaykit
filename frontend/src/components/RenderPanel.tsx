@@ -1,10 +1,10 @@
 // The Render tab of the properties panel: sprites of the open model, drawn by Blender.
-import { Check, CircleAlert, Copy, Download, FolderOutput, LoaderCircle, Pause, Play, RotateCcw, SearchX, TriangleAlert, X } from 'lucide-react'
+import { Check, CircleAlert, Download, FolderOutput, LoaderCircle, Pause, Play, RotateCcw, SearchX, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { toast } from 'sonner'
 import { api, type BlenderState, type ModelInfo, type RenderResult } from '@/lib/api'
 import { baseName } from '@/lib/format'
 import { changedRenderOptions, useApp, useSettings } from '@/lib/store'
+import { FolderButton } from '@/components/FolderButton'
 import { NumberField, Row, Section, Segmented, SwitchRow, Tip } from '@/components/kit'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -153,19 +153,9 @@ function Program({ blender }: { blender: BlenderState }) {
 /** The sprites of the last render of the open model. */
 function Sprites() {
   const job = useApp((s) => (s.job?.state === 'done' && s.job.path === s.selected ? s.job : null))
-  const [copied, setCopied] = useState(false)
   const result = job?.result
   if (!job || !result) return null
   const extras = [result.sheet && 'a sprite sheet', result.points && 'marker positions', result.blend && 'the Blender scene'].filter(Boolean)
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(result.folder)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1600)
-    } catch {
-      toast.error('The path could not be copied', { description: result.folder })
-    }
-  }
   return (
     <Section title="Sprites" aside={<span className="text-[0.8rem] text-muted-foreground">{result.frames.length}</span>}>
       <FramePlayer key={job.id} result={result} version={job.id} />
@@ -188,11 +178,7 @@ function Sprites() {
             <Download /> Download .zip
           </a>
         </Button>
-        <Tip label={result.folder} side="top">
-          <Button variant="outline" size="xs" className="flex-1" onClick={() => void copy()}>
-            {copied ? <Check className="text-ok" /> : <Copy />} {copied ? 'Copied' : 'Copy folder path'}
-          </Button>
-        </Tip>
+        <FolderButton folder={result.folder} target={result.sheet ?? result.frames[0] ?? result.ref} />
       </div>
     </Section>
   )

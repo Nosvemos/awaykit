@@ -1,4 +1,5 @@
 import { Folder, LoaderCircle } from 'lucide-react'
+import { actions } from '@/lib/actions'
 import { baseName, bytes, count } from '@/lib/format'
 import { useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -18,13 +19,13 @@ export function StatusBar() {
     <footer className="flex h-6 shrink-0 items-center gap-4 border-t border-seam bg-bar px-2.5 text-[0.82rem] text-muted-foreground">
       <button
         disabled={!server?.switchable}
-        title={server?.switchable ? `${server.root}: open another folder` : server?.root}
-        onClick={() => open('folder')}
+        title={server?.switchable ? (server.root ? `${server.root}: open another folder` : 'Open a folder') : (server?.root ?? undefined)}
+        onClick={actions.openFolder}
         className="flex min-w-0 items-center gap-1.5 rounded-sm outline-none enabled:hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
       >
         <Folder className="size-3 shrink-0" />
         <span className="truncate" dir="rtl">
-          <bdi>{server?.root ?? '…'}</bdi>
+          <bdi>{server ? (server.root ?? 'No folder open') : '…'}</bdi>
         </span>
       </button>
       {listing && (

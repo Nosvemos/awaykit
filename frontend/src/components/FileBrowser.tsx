@@ -42,6 +42,7 @@ export function FileBrowser() {
   const setQuery = useApp((s) => s.setQuery)
   const loadFiles = useApp((s) => s.loadFiles)
   const open = useApp((s) => s.open)
+  const folderless = useApp((s) => s.server?.root === null)
   const sort = useSettings((s) => s.sort)
   const setSettings = useSettings((s) => s.set)
   const list = useRef<HTMLDivElement>(null)
@@ -116,11 +117,13 @@ export function FileBrowser() {
       <div ref={list} role="listbox" aria-label={kind === 'model' ? 'Models' : 'Textures'} className="min-h-0 flex-1 overflow-y-auto py-1">
         {listing && files.length === 0 && (
           <p className="px-4 py-6 text-center text-muted-foreground">
-            {query
-              ? `Nothing matches “${query}”.`
-              : kind === 'model'
-                ? 'This folder has no .awd models.'
-                : 'This folder has no .atf, .png or .jpg textures.'}
+            {folderless
+              ? 'No folder is open yet.'
+              : query
+                ? `Nothing matches “${query}”.`
+                : kind === 'model'
+                  ? 'This folder has no .awd models.'
+                  : 'This folder has no .atf, .png or .jpg textures.'}
           </p>
         )}
         {groups.map((group) => (
@@ -166,7 +169,7 @@ export function FileBrowser() {
 
       <div className="border-t border-seam p-1.5">
         <Button variant="secondary" size="sm" className="w-full" disabled={!convertible} onClick={() => open('batch')}>
-          {query ? `Convert the ${count(convertible)} matching ${noun}${convertible === 1 ? '' : 's'}…` : `Convert all ${count(convertible)} ${noun}${convertible === 1 ? '' : 's'}…`}
+          {!convertible && !query ? `Convert all ${noun}s…` : query ? `Convert the ${count(convertible)} matching ${noun}${convertible === 1 ? '' : 's'}…` : `Convert all ${count(convertible)} ${noun}${convertible === 1 ? '' : 's'}…`}
         </Button>
       </div>
     </section>
