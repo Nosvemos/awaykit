@@ -1,20 +1,33 @@
 // Things the menus, the command palette and the keyboard all do.
 import { desktop } from './desktop'
 import { kindOf } from './format'
-import { useApp, useSettings, type Shading } from './store'
+import { folderHeld, useApp, useSettings, type Shading } from './store'
 
 export const SHADINGS: Shading[] = ['textured', 'solid', 'wireframe', 'normals']
 export const REPOSITORY = 'https://github.com/Nosvemos/awd2gltf'
 
 export const actions = {
-  convert: () => void useApp.getState().convert(),
+  /** Convert the open file. An effect is not converted: its frames are drawn, as its Render tab does. */
+  convert: () => {
+    const app = useApp.getState()
+    if (app.info?.type !== 'effect') return void app.convert()
+    app.showRender()
+    void app.renderEffect()
+  },
   batch: () => useApp.getState().open('batch'),
-  refresh: () => void useApp.getState().loadFiles(),
+  refresh: () => void useApp.getState().refreshFiles(),
+  /** Bring what is shown wholly into view: the model, or the texture. */
+  frame: () => {
+    const app = useApp.getState()
+    if (app.viewer) app.viewer.frame()
+    else app.fitView?.()
+  },
   showRender: () => useApp.getState().showRender(),
   openInBlender: () => void useApp.getState().openInBlender(),
   openFolder: () => {
     const app = useApp.getState()
     if (!app.server?.switchable) return
+    if (folderHeld()) return // said before a folder is picked, not after
     if (!desktop) return app.open('folder')
     // The application has the system's own dialog; the page's stays as a fallback.
     desktop

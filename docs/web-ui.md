@@ -25,7 +25,9 @@ the status bar and the button on the start screen open another one: browse
 from your home folder, the drives or a folder opened lately, or paste a path.
 The path of a file opens its folder and shows the file. Converted files then
 go to `awd2gltf-out/` inside the new folder, unless the command named an
-output folder with `-o`.
+output folder with `-o`. While every listed file is being converted, or every
+listed effect drawn, another folder is not opened: stop that, or wait for it
+to end.
 
 **Files** (left). The `.awd` models, the textures (`.atf`, `.png`, `.jpg`)
 and the particle effects (`.awp`, or a `.zip` that holds one) under the
@@ -140,9 +142,9 @@ model gets a folder of its own: `awd2gltf-out/models/ship/ship.gltf`.
 | <kbd>Ctrl</kbd> <kbd>O</kbd>                 | Open a folder                       |
 | <kbd>/</kbd>                                 | Search the file list                |
 | <kbd>↑</kbd> <kbd>↓</kbd>                    | Previous or next file               |
-| <kbd>Ctrl</kbd> <kbd>Enter</kbd>             | Convert the open file               |
+| <kbd>Ctrl</kbd> <kbd>Enter</kbd>             | Convert the open file, or draw the frames of the open effect |
 | <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Enter</kbd> | Convert every listed file, or draw every listed effect |
-| <kbd>F</kbd>                                 | Frame the model                     |
+| <kbd>F</kbd>                                 | Frame the model, or fit the texture to the view |
 | <kbd>1</kbd> <kbd>3</kbd> <kbd>7</kbd>       | Front, right, top view (with <kbd>Shift</kbd>: back, left, bottom) |
 | <kbd>5</kbd>                                 | Perspective or orthographic         |
 | <kbd>Z</kbd>                                 | Next shading mode                   |
@@ -266,7 +268,7 @@ The page talks to a small JSON API, which scripts can use too:
 | `GET /api/state`                   | Version, the two folders, the output formats, the texture channels and whether another folder can be opened |
 | `GET /api/browse?path=`            | The folders inside a folder of this machine (the shown folder when `path` is empty), with its parent and a few starting places |
 | `POST /api/open`                   | Show another folder: `{"path": "/absolute/folder"}`. The path of a file opens its folder and returns the file in `select` |
-| `GET /api/files?kind=&q=&limit=`   | Listed files (`kind`: `model`, `texture`, `effect` or empty for all) and counts |
+| `GET /api/files?kind=&q=&limit=&offset=[&refresh=1]` | Listed files (`kind`: `model`, `texture`, `effect` or empty for all) and counts; see below |
 | `GET /api/info?path=[&effect=]`    | The `awd2gltf info --json` report of a file; `effect` names one effect of an archive |
 | `GET /api/preview?path=[&options]` | A GLB of a model, for previews                         |
 | `GET /api/image?path=`             | A texture as PNG                                       |
@@ -287,6 +289,16 @@ The page talks to a small JSON API, which scripts can use too:
 
 Paths are relative to the shown folder; converted files are addressed as
 `@out/...`.
+
+`GET /api/files` answers with `files`, the files of `kind` whose path holds
+every word of `q`; `total`, how many of those there are; `counts`, the
+files `q` matches by kind (`model`, `texture`, `effect`, and `atf` for the
+textures that can be converted); and `all`, the same counts for the whole
+folder, whatever `q` is. One answer holds at most `limit` files (500 unless
+given, never more than 5000): `offset` leaves out that many from the start,
+so a longer list is read a part at a time until `total` files have come. The
+server keeps its list of the folder for ten seconds; `refresh=1` makes it
+read the folder again first.
 
 `POST /api/convert` takes `{"path": "models/ship.awd", "format": "glb"}`.
 `format` is `glb` (default), `gltf` or `obj` for models. For ATF textures
@@ -400,6 +412,9 @@ npm ci
 npm run dev        # the page with hot reload; /api goes to port 8765
 npm run lint
 npm run build      # type-checks, then writes src/awd2gltf/web/
+npm run check-bundle   # after a build: is the committed page the built one?
 ```
 
-Commit the rebuilt `src/awd2gltf/web/` together with the source change.
+Commit the rebuilt `src/awd2gltf/web/` together with the source change. CI
+builds the page again and fails when the committed one is not what the
+sources make.

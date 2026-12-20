@@ -1,5 +1,8 @@
 // The desktop application shows this page in a window of its own. There the
 // page can ask the application for the few things a browser cannot do.
+import { toast } from 'sonner'
+import { baseName, dirName } from './format'
+
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 
 const invoke = (window as { __TAURI__?: { core?: { invoke?: Invoke } } }).__TAURI__?.core?.invoke
@@ -30,6 +33,20 @@ export function listenToDesktop(open: (path: string) => void) {
   // The application says when a path is waiting; one may also have come while the page loaded.
   window.addEventListener('awd2gltf:open', take)
   take()
+  // Where the application saves a download itself, it says how that went: a window
+  // has no bar of downloads to show it.
+  window.addEventListener('awd2gltf:download', (event) => {
+    const { path, saved } = (event as CustomEvent<{ path?: string | null; saved?: boolean }>).detail ?? {}
+    if (!saved) {
+      toast.error(path ? `${baseName(path)} was not saved` : 'The file was not saved', {
+        description: 'The download did not finish. Try it again.',
+      })
+    } else if (path) {
+      toast.success(`${baseName(path)} was saved`, { description: `It is in ${dirName(path) || 'the Downloads folder'}.` })
+    } else {
+      toast.success('The file was saved', { description: 'It is in the Downloads folder.' })
+    }
+  })
   // A link to another site belongs in the system's browser, not in this window.
   document.addEventListener('click', (event) => {
     const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null

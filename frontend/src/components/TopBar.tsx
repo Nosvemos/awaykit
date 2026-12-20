@@ -1,7 +1,7 @@
 import { Moon, PanelBottom, PanelLeft, PanelRight, Search, Settings, Sun } from 'lucide-react'
 import { actions, REPOSITORY, SHADINGS } from '@/lib/actions'
 import { api } from '@/lib/api'
-import { useApp, useSettings, type Shading, type ViewDirection } from '@/lib/store'
+import { canConvert, useApp, useSettings, type Shading, type ViewDirection } from '@/lib/store'
 import { useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { Tip } from '@/components/kit'
@@ -57,7 +57,10 @@ function Menus() {
   const open = useApp((s) => s.open)
   const viewer = useApp((s) => s.viewer)
   const result = useApp((s) => s.result)
-  const canConvert = useApp((s) => s.info !== null && s.info.type !== 'image' && !s.converting)
+  // An effect is not converted: its frames are drawn, by one render at a time.
+  const isEffect = useApp((s) => s.info?.type === 'effect')
+  const convertible = useApp(canConvert)
+  const fitView = useApp((s) => s.fitView)
   const hasFiles = useApp((s) => (s.listing?.files.length ?? 0) > 0)
   const effects = useApp((s) => s.kind === 'effect')
   const switchable = useApp((s) => s.server?.switchable ?? false)
@@ -88,8 +91,8 @@ function Menus() {
             </MenubarSubContent>
           </MenubarSub>
           <MenubarSeparator />
-          <MenubarItem disabled={!canConvert} onSelect={actions.convert}>
-            Convert <MenubarShortcut>Ctrl Enter</MenubarShortcut>
+          <MenubarItem disabled={!convertible} onSelect={actions.convert}>
+            {isEffect ? 'Draw the frames' : 'Convert'} <MenubarShortcut>Ctrl Enter</MenubarShortcut>
           </MenubarItem>
           <MenubarItem disabled={!hasFiles} onSelect={actions.batch}>
             {effects ? 'Draw every listed effect…' : 'Convert every listed file…'} <MenubarShortcut>Ctrl Shift Enter</MenubarShortcut>
@@ -178,8 +181,8 @@ function Menus() {
               ))}
             </MenubarSubContent>
           </MenubarSub>
-          <MenubarItem disabled={!viewer} onSelect={() => viewer?.frame()}>
-            Frame the model <MenubarShortcut>F</MenubarShortcut>
+          <MenubarItem disabled={!viewer && !fitView} onSelect={actions.frame}>
+            {fitView && !viewer ? 'Fit the texture to the view' : 'Frame the model'} <MenubarShortcut>F</MenubarShortcut>
           </MenubarItem>
           <MenubarCheckboxItem checked={view.ortho} onCheckedChange={() => actions.toggleView('ortho')}>
             Orthographic <MenubarShortcut>5</MenubarShortcut>

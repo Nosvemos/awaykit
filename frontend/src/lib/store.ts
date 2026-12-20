@@ -17,7 +17,7 @@ import {
   type TextureFormat,
 } from './api'
 import { listenToDesktop } from './desktop'
-import { baseName, bytes, extension, kindOf, stem } from './format'
+import { baseName, bytes, contents, count, extension, kindOf, stem } from './format'
 
 // --- settings: everything the page remembers between visits ----------------
 
@@ -351,6 +351,8 @@ export interface BatchState {
 }
 
 export type SideTab = 'export' | 'object' | 'render' | 'file'
+/** What a narrow window shows one at a time: the list, the view or the details. */
+export type Pane = 'files' | 'view' | 'details'
 
 interface AppStore {
   server: ServerState | null
@@ -382,6 +384,8 @@ interface AppStore {
   speed: number
   loop: boolean
   viewer: ViewerApi | null
+  /** Fits what a view other than the 3D one shows, a texture, to its room. */
+  fitView: (() => void) | null
 
   converting: boolean
   result: ConvertResult | null
@@ -402,12 +406,19 @@ interface AppStore {
   /** What is being asked of Blender right now. */
   asking: 'open' | 'addon' | 'find' | null
 
+  /** Whether the window is narrow and shows one pane at a time. */
+  compact: boolean
+  /** The pane a narrow window was put on by hand, and the file that was open then. */
+  pane: { pane: Pane; selected: string | null }
+
   dialog: 'settings' | 'shortcuts' | 'palette' | 'batch' | 'about' | 'folder' | 'texture' | null
   /** The channel the texture picker is choosing a file for. */
   picking: string | null
 
   boot: () => Promise<void>
   loadFiles: () => Promise<void>
+  /** Read the folder again, past the few seconds the server keeps its list for, and say what is in it. */
+  refreshFiles: () => Promise<void>
   setKind: (kind: Kind) => void
   setQuery: (query: string) => void
   select: (path: string | null) => void
@@ -421,7 +432,10 @@ interface AppStore {
   /** Choose a file for a channel, null for none, or undefined to go back to the found one. */
   setTexture: (channel: string, file: string | null | undefined) => void
   pickTexture: (channel: string) => void
-  /** Show another folder. `quiet` leaves out the message when it cannot be opened. */
+  /**
+   * Show another folder. False when it was not opened, which a running batch also
+   * causes. `quiet` leaves out the message that says why.
+   */
   openFolder: (path: string, quiet?: boolean) => Promise<boolean>
   convert: () => Promise<void>
   runBatch: () => Promise<void>
@@ -440,6 +454,12 @@ interface AppStore {
 let infoRequest: AbortController | null = null
 let batchStopped = false
 let watched: string | null = null
+
+/** How many files one answer of the server's list holds at most. */
+const LIST_PART = 5000
+/** How many answers in a row a running job may fail to give before it is taken for lost. */
+const MISSES = 8
+const narrow = window.matchMedia('(max-width: 760px)')
 
 const sceneReset = {
   model: 'idle' as const,
@@ -516,6 +536,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   speed: 1,
   loop: true,
   viewer: null,
+  fitView: null,
   converting: false,
   result: null,
   convertError: null,
@@ -524,6 +545,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   blender: null,
   job: null,
   asking: null,
+  compact: narrow.matches,
+  pane: { pane: 'files', selected: null },
   dialog: null,
   picking: null,
 
@@ -567,6 +590,29 @@ export const useApp = create<AppStore>()((set, get) => ({
       if (get().kind === kind && get().query === query) set({ listing, offline: false })
     } catch {
       set({ offline: true })
+    }
+  },
+
+  refreshFiles: async () => {
+    const { kind, query, server } = get()
+    if (server?.root === null) {
+      toast.info('No folder is open yet', { description: 'Open a folder to list its files.' })
+      return
+    }
+    const before = get().listing?.all
+    try {
+      const listing = await api.files(kind, query, { refresh: true })
+      if (get().kind === kind && get().query === query) set({ listing, offline: false })
+      const total = (counts: typeof listing.all) => counts.model + counts.texture + counts.effect
+      const more = before ? total(listing.all) - total(before) : 0
+      toast.success('The folder was read again', {
+        description: `${contents(listing.all)} listed${
+          more > 0 ? `, ${count(more)} more than before` : more < 0 ? `, ${count(-more)} fewer than before` : ''
+        }.`,
+      })
+    } catch (error) {
+      set({ offline: true })
+      toast.error('The folder could not be read again', { description: (error as Error).message })
     }
   },
 
@@ -638,6 +684,7 @@ export const useApp = create<AppStore>()((set, get) => ({
   pickTexture: (channel) => set({ picking: channel, dialog: 'texture' }),
 
   openFolder: async (path, quiet = false) => {
+    if (folderHeld(quiet)) return false
     try {
       const { select, ...server } = await api.open(path)
       infoRequest?.abort()
@@ -682,8 +729,8 @@ export const useApp = create<AppStore>()((set, get) => ({
       const result = await api.convert(request)
       if (get().selected !== selected) return
       set({ result })
-      // The properties panel shows the result; a toast stands in when it is closed.
-      if (useSettings.getState().panels.side) return
+      // The properties panel shows the result; a toast stands in when it is not on screen.
+      if (resultShown()) return
       const size = result.files.reduce((sum, f) => sum + f.size, 0)
       toast.success(`Saved ${result.files[0].name}`, {
         description:
@@ -696,7 +743,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       if (get().selected !== selected) return
       const message = (error as Error).message
       set({ convertError: message, result: null })
-      if (!useSettings.getState().panels.side) toast.error(`${baseName(selected)} was not converted`, { description: message })
+      if (!resultShown()) toast.error(`${baseName(selected)} was not converted`, { description: message })
     } finally {
       set({ converting: false })
     }
@@ -713,12 +760,18 @@ export const useApp = create<AppStore>()((set, get) => ({
       kind, format, total: 0, done: 0, converted: 0, failed: [], running: true, current: '',
     }
     set({ batch: blank })
-    let files: string[]
+    const files: string[] = []
     try {
-      const listing = await api.files(kind, query, 5000)
-      files = listing.files
-        .filter((f) => (kind === 'texture' ? extension(f.path) === 'atf' : true))
-        .map((f) => f.path)
+      // The server answers with a part of a long list: ask until every file is here.
+      for (let listed = 0, total = 1; listed < total && !batchStopped; ) {
+        const listing = await api.files(kind, query, { limit: LIST_PART, offset: listed })
+        for (const file of listing.files) {
+          if (kind !== 'texture' || extension(file.path) === 'atf') files.push(file.path)
+        }
+        if (!listing.files.length) break
+        listed += listing.files.length
+        total = listing.total
+      }
     } catch (error) {
       set({ batch: { ...blank, running: false, failed: [{ path: '', error: (error as Error).message }] } })
       return
@@ -766,7 +819,8 @@ export const useApp = create<AppStore>()((set, get) => ({
   showRender: () => {
     const settings = useSettings.getState()
     if (!settings.panels.side) settings.togglePanel('side')
-    set({ tab: 'render' })
+    // A narrow window goes to its details pane, where the tab is.
+    set({ tab: 'render', pane: { pane: 'details', selected: get().selected } })
   },
 
   render: async () => {
@@ -804,8 +858,9 @@ export const useApp = create<AppStore>()((set, get) => ({
   },
 
   renderEffect: async () => {
-    const { selected, info, job, effectName } = get()
+    const { selected, info, job, effectName, batch } = get()
     if (!selected || info?.type !== 'effect' || job?.state === 'running') return
+    if (batch?.running && batch.kind === 'effect') return // every listed effect is being drawn: one render runs at a time
     const { effect } = useSettings.getState()
     set({ renderError: null })
     try {
@@ -881,6 +936,51 @@ function pictureRequest(picture: PictureSettings): { format: PictureFormat; qual
   return lossy ? { format: picture.format, quality: picture.quality } : { format: picture.format }
 }
 
+/**
+ * Whether a running batch keeps the open folder open, which it says unless `quiet`.
+ * A batch names its files from that folder: in another one the rest of them would
+ * not be found, or files of the same name converted in their place.
+ */
+export function folderHeld(quiet = false): boolean {
+  const { batch, open } = useApp.getState()
+  if (!batch?.running) return false
+  if (!quiet) {
+    toast.error('Another folder cannot be opened yet', {
+      description: `Every listed ${batch.kind === 'texture' ? 'ATF texture' : batch.kind} is still being ${
+        batch.kind === 'effect' ? 'drawn' : 'converted'
+      }. Stop that, or wait for it to end, then open the folder.`,
+      action: { label: 'Show it', onClick: () => open('batch') },
+    })
+  }
+  return true
+}
+
+/**
+ * Whether Convert has something to do: an effect is not converted, its frames are
+ * drawn, by one render at a time.
+ */
+export function canConvert(app: Pick<AppStore, 'info' | 'converting' | 'job' | 'batch'>): boolean {
+  if (app.info?.type === 'effect') return app.job?.state !== 'running' && !(app.batch?.running && app.batch.kind === 'effect')
+  return app.info !== null && app.info.type !== 'image' && !app.converting
+}
+
+/** The pane a narrow window shows: opening a file moves to the view; after that the choice is the user's. */
+export function shownPane(app: Pick<AppStore, 'pane' | 'selected'>): Pane {
+  return app.pane.selected === app.selected ? app.pane.pane : app.selected ? 'view' : 'files'
+}
+
+/** Whether the properties panel is on screen: it can be closed, and a narrow window shows one pane at a time. */
+function sideShown(): boolean {
+  const app = useApp.getState()
+  return app.compact ? shownPane(app) === 'details' : useSettings.getState().panels.side
+}
+
+/** Whether the outcome of a conversion is on screen: it is under every tab but Render. */
+function resultShown(): boolean {
+  const app = useApp.getState()
+  return sideShown() && shownTab(app.selected, app.tab) !== 'render'
+}
+
 /** The tab of the properties panel that is on screen: an effect has no Export or Object tab. */
 export function shownTab(selected: string | null, tab: SideTab): SideTab {
   if (!selected) return tab
@@ -906,7 +1006,6 @@ function modelRequest(path: string, format?: Format): Omit<ConvertRequest, 'form
   return request
 }
 
-/** Ask for a render job until it ends, and say how it went. */
 /** How the frames of an effect are asked for. */
 function effectRequest(effect: EffectSettings) {
   return {
@@ -935,15 +1034,24 @@ async function drawEffects(path: string, options: EffectSettings, drawn: Map<str
     if (batchStopped) return false
     if (member) useApp.setState((s) => ({ batch: s.batch && { ...s.batch, current: `${path}: ${stem(member)}` } }))
     let job = await api.renderEffect({ path, ...(member ? { effect: member } : {}), ...effectRequest(options) })
+    const id = job.id
     let asked = false
+    let missed = 0
     useApp.setState({ job })
     while (job.state === 'running') {
       await new Promise((resolve) => setTimeout(resolve, 300))
-      if (batchStopped && !asked) {
-        asked = true
-        await api.cancelJob(job.id).catch(() => {})
+      // A request to stop that did not arrive is made again.
+      if (batchStopped && !asked) asked = await api.cancelJob(id).then(() => true, () => false)
+      try {
+        job = await api.job(id)
+        missed = 0
+      } catch (error) {
+        // One answer that did not come is not the end of the job, which goes on at the server.
+        if (++missed < MISSES) continue
+        // A server that was restarted has forgotten the job.
+        useApp.setState((s) => (s.job?.id === id ? { job: null } : {}))
+        throw new Error(`the server stopped answering while it was drawn: ${(error as Error).message}`, { cause: error })
       }
-      job = await api.job(job.id)
       useApp.setState({ job })
     }
     if (job.state === 'failed') throw new Error(member ? `${stem(member)}: ${job.error ?? 'not drawn'}` : (job.error ?? 'not drawn'))
@@ -960,6 +1068,7 @@ async function drawEffects(path: string, options: EffectSettings, drawn: Map<str
   return true
 }
 
+/** Ask for a render job until it ends, and say how it went. */
 async function watch(id: string) {
   if (watched === id) return
   watched = id
@@ -972,7 +1081,7 @@ async function watch(id: string) {
       missed = 0
     } catch {
       // A server that was restarted has forgotten the job.
-      if (++missed < 8) continue
+      if (++missed < MISSES) continue
       useApp.setState((s) => (s.job?.id === id ? { job: null } : {}))
       break
     }
@@ -980,7 +1089,7 @@ async function watch(id: string) {
     useApp.setState({ job })
     if (job.state === 'running') continue
     const app = useApp.getState()
-    const seen = useSettings.getState().panels.side && shownTab(app.selected, app.tab) === 'render' && app.selected === job.path
+    const seen = sideShown() && shownTab(app.selected, app.tab) === 'render' && app.selected === job.path
     if (!seen) {
       const name = baseName(job.path)
       const look = { label: 'Show', onClick: () => (app.select(job.path), app.showRender()) }
@@ -991,6 +1100,8 @@ async function watch(id: string) {
   }
   if (watched === id) watched = null
 }
+
+narrow.addEventListener('change', () => useApp.setState({ compact: narrow.matches }))
 
 /** Put a folder at the top of the ones opened lately. */
 function remember(root: string) {
