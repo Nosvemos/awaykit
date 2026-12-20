@@ -327,11 +327,27 @@ def test_dds_reports_what_is_wrong_with_the_first_level():
 def test_dds_of_pixels_does_not_drop_a_level_either():
     good = _header(0, 3, 3, 2) + _block(_picture(8, 8)) + _block(_picture(4, 4))
     assert dds.to_dds(good)[1] == {"width": 8, "height": 8, "levels": 2, "encoding": "BGRA"}
-    for broken in (b"II\xbc\x01 junk", _picture(8, 8), _picture(4, 4)[:-40]):
+    small = _picture(4, 4)
+    # cut off inside its own header, wherever this version of the library puts that
+    cut = small[:decoder._jxr_tags(small)[0xBCC0][0] + 12]
+    for broken in (b"II\xbc\x01 junk", _picture(8, 8), cut):
         raw = _header(0, 3, 3, 2) + _block(_picture(8, 8)) + _block(broken)
         with pytest.raises(AtfError, match=r"^mip level 1: .*JPEG-XR"):
             dds.to_dds(raw)
         assert dds.to_dds(raw, mip=0)[1]["levels"] == 1
+
+
+def test_a_picture_the_library_cannot_read_is_an_atf_error(monkeypatch):
+    """Whatever the JPEG-XR library raises comes out as the error of the file."""
+    def refuse(data, *args, **kwargs):
+        raise RuntimeError("WMP_errFail")
+
+    monkeypatch.setattr(decoder.imagecodecs, "jpegxr_decode", refuse)
+    raw = _header(0, 3, 3, 1) + _block(_picture(8, 8))
+    with pytest.raises(AtfError, match=r"^corrupt JPEG-XR block: WMP_errFail$"):
+        atf.decode(raw)
+    with pytest.raises(AtfError, match=r"^mip level 0: corrupt JPEG-XR block"):
+        dds.to_dds(raw)
 
 
 def test_dds_of_plain_blocks_reports_a_level_that_is_too_short():
@@ -374,14 +390,22 @@ def test_a_level_without_data_still_ends_the_chain():
 def test_dds_of_a_file_that_was_cut_off():
     """What is left of the last level is not a level: the file is not written without it."""
     raw = _packed_chain()
-    assert dds.to_dds(raw[:-10])[0] == dds.to_dds(raw)[0]      # only padding is gone
+    # Where the blocks of each level are: how long a packed picture is differs
+    # from one version of the JPEG-XR library to the next.
+    head = atf.read_header(raw)
+    levels = decoder._levels(raw, head)
+    assert dds.to_dds(raw[:-10])[0] == dds.to_dds(raw)[0]      # only empty blocks are gone
+    choices, colours = levels[2][0], levels[2][1]
+    part = raw[:colours[0] + colours[1] // 2]                   # half of the last level's colours
+    assert choices[1] and colours[1] > 1
     with pytest.raises(AtfError, match=r"^mip level 2: the mip level is incomplete"):
-        dds.to_dds(raw[:-100])
-    assert dds.to_dds(raw[:-100], mip=1)[1]["levels"] == 1
+        dds.to_dds(part)
+    assert dds.to_dds(part, mip=1)[1]["levels"] == 1
+    none = raw[:levels[1][0][0] - head.prefix]                  # nothing of two levels is left
     with pytest.raises(AtfError, match=r"^the file ends before mip level 1$"):
-        dds.to_dds(raw[:-500])                                  # nothing of two levels is left
-    assert dds.to_dds(raw[:-500], mip=0)[1]["levels"] == 1
-    assert atf.decode(raw[:-500]).shape == (16, 16, 4)
+        dds.to_dds(none)
+    assert dds.to_dds(none, mip=0)[1]["levels"] == 1
+    assert atf.decode(none).shape == (16, 16, 4)
 
 
 def test_dds_of_a_cube_map_that_was_cut_off():
