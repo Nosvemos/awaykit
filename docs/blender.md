@@ -22,9 +22,11 @@ awd2gltf addon install
 installs the add-on into Blender and turns it on. Blender must not be needed
 for anything else while this runs; start it again afterwards. It then has
 
-- **File › Import › Away3D (.awd)**, which opens one file or several at once;
-- drag and drop: an `.awd` file dropped on the 3D view or the outliner is
-  imported.
+- **File › Import › Away3D (.awd)**, which shows the file browser every time
+  and opens one file or several at once;
+- drag and drop: `.awd` files dropped on the 3D view or the outliner are
+  imported at once, without the file browser. So is a file a script names:
+  `bpy.ops.import_scene.awd(filepath="ship.awd")`.
 
 A model arrives as Blender would get a glTF file: meshes with their
 materials, textures packed into the scene, a skeleton as an armature, every
@@ -113,3 +115,7 @@ open_models(["ship.awd"], ConvertOptions(scale=0.01))   # starts Blender, return
 extension.build("awd2gltf_importer.zip")                # the add-on as a file
 extension.install()                                     # into the Blender that is found
 ```
+
+`open_models` takes the paths as text or as `Path` objects. When a model
+cannot be converted or Blender cannot be started it raises, and the temporary
+folder it made is removed.
