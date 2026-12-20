@@ -179,6 +179,49 @@ def test_files_endpoint(server):
     assert call(server, "GET", "/api/files?limit=many")[0] == 400
 
 
+def test_files_are_read_a_part_at_a_time(workspace):
+    app = App(workspace)
+    every = [f["path"] for f in app.files()["files"]]
+    assert len(every) == 4
+    parts = [app.files(limit=3, offset=at) for at in (0, 3, 6)]
+    assert [f["path"] for part in parts for f in part["files"]] == every
+    assert [len(part["files"]) for part in parts] == [3, 1, 0]
+    assert all(part["total"] == 4 for part in parts)
+    assert [f["path"] for f in app.files("model", limit=1, offset=1)["files"]] == ["models/quad.awd"]
+
+
+def test_files_endpoint_takes_an_offset(server):
+    every = call(server, "GET", "/api/files")[1]["files"]
+    status, data = call(server, "GET", "/api/files?limit=2&offset=2")
+    assert status == 200 and data["files"] == every[2:] and data["total"] == 4
+    assert call(server, "GET", "/api/files?offset=-5")[1]["files"] == every
+    assert call(server, "GET", "/api/files?offset=99")[1]["files"] == []
+    assert call(server, "GET", "/api/files?offset=far")[0] == 400
+
+
+def test_files_count_the_whole_folder_whatever_the_search(server):
+    whole = {"model": 2, "texture": 2, "effect": 0, "atf": 1}
+    data = call(server, "GET", "/api/files?kind=model&q=quad")[1]
+    assert data["counts"] == {"model": 1, "texture": 1, "effect": 0, "atf": 0}
+    assert data["all"] == whole
+    data = call(server, "GET", "/api/files?q=nothing+matches")[1]
+    assert data["total"] == 0 and sum(data["counts"].values()) == 0
+    assert data["all"] == whole
+    data = call(server, "GET", "/api/files")[1]
+    assert data["all"] == data["counts"] == whole
+
+
+def test_files_are_read_again_when_asked(server, workspace):
+    assert call(server, "GET", "/api/files?kind=model")[1]["total"] == 2
+    (workspace / "models" / "late.awd").write_bytes(quad_file())
+    # The listing is kept for a few seconds: a plain request still answers from it.
+    assert call(server, "GET", "/api/files?kind=model")[1]["total"] == 2
+    data = call(server, "GET", "/api/files?kind=model&refresh=1")[1]
+    assert data["total"] == 3 and data["all"]["model"] == 3
+    assert "models/late.awd" in [f["path"] for f in data["files"]]
+    assert call(server, "GET", "/api/files?kind=model")[1]["total"] == 3
+
+
 def test_info_names_the_textures_it_found(server):
     status, info = call(server, "GET", "/api/info?path=models/quad.awd")
     assert status == 200
