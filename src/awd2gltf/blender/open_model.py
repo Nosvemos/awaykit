@@ -67,7 +67,7 @@ def main():
             before = set(bpy.data.objects)
             bpy.ops.import_scene.gltf(filepath=path)
             finish(bpy.context.scene, [ob for ob in bpy.data.objects if ob not in before],
-                   take_camera=True)
+                   take_camera=True, sky=path)
     finally:
         if job.get("work"):
             remove_work_folder(job["work"])

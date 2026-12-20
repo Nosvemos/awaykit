@@ -29,7 +29,7 @@ for anything else while this runs; start it again afterwards. It then has
 A model arrives as Blender would get a glTF file: meshes with their
 materials, textures packed into the scene, a skeleton as an armature, every
 animation clip as an action (UV animations too), lights, cameras and markers
-as empties. Two things are set up after the import, because a glTF file
+as empties. Three things are set up after the import, because a glTF file
 cannot say them:
 
 - **Light strengths.** Away3D's strengths have no unit, and Blender would
@@ -41,9 +41,11 @@ cannot say them:
   needs another.
 - **The camera.** The camera the file marks as active becomes the scene's
   camera if the scene has none (`awd2gltf open` always uses it).
-
-A sky box is not set up: its six images are in the file's data, to be used
-as a world texture by hand.
+- **The sky box.** Blender's world takes one picture of the whole sky, not
+  the six faces of a cube, so the faces are laid out as such a picture (up to
+  4096 pixels across, packed into the `.blend` file) and a new world shows
+  it. The world the scene had stays in the file. Untick **Sky box as the
+  world** in the import dialog to leave the scene's world alone.
 
 The import dialog has the options that matter most:
 
@@ -54,6 +56,7 @@ The import dialog has the options that matter most:
 | Texture folder       | Another folder to search for textures                      |
 | Animations           | Import the animation clips                                 |
 | Recompute normals    | Replace the file's normals with smooth ones                |
+| Sky box as the world | Make the file's sky box the world of the scene             |
 | Markers              | Name prefixes of the objects that become empties           |
 | Leave out            | Name patterns of the objects that are not imported         |
 
