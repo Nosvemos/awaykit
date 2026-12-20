@@ -1,0 +1,135 @@
+"""JSON-friendly descriptions of AWD models, ATF textures and AWP effects.
+
+Used by ``awd2gltf info`` and the web UI.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from . import atf, awd
+from . import textures as tex
+from .errors import AtfError, Awd2GltfError
+
+BLOCK_NAMES = {11: "primitive", 101: "skeleton", 102: "skeleton pose", 103: "skeleton animation",
+               113: "animation set", 122: "animator"}
+
+
+def version_label(version: tuple[int, int]) -> str:
+    """``2.1``, or ``c.1`` for variants that store a letter as the major version."""
+    major, minor = version
+    return f"{chr(major) if 97 <= major <= 122 else major}.{minor}"
+
+
+def kind_of(path: str | os.PathLike) -> str:
+    """``awd``, ``atf``, ``image``, ``effect`` or ``unknown``, from name and content."""
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix == ".awd":
+        return "awd"
+    if suffix == ".atf":
+        return "atf"
+    if suffix in (".png", ".jpg", ".jpeg"):
+        return "image"
+    if suffix in (".awp", ".zip"):
+        return "effect"
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+    except OSError:
+        return "unknown"
+    if head.startswith(b"AWD"):
+        return "awd"
+    if atf.is_atf(head):
+        return "atf"
+    return "unknown"
+
+
+def describe_awd(path: str | os.PathLike, texture_dirs: list[Path] | None = None) -> dict:
+    path = Path(path)
+    scene = awd.read(path)
+    by_id = {n.id: n for n in scene.nodes}
+
+    def depth(node) -> int:
+        level, seen = 0, set()
+        while node.parent_id in by_id and node.id not in seen:
+            seen.add(node.id)
+            node = by_id[node.parent_id]
+            level += 1
+        return level
+
+    lo_hi = scene.bounds()
+    found = tex.find_textures(path.stem, [path.parent, *(Path(d) for d in texture_dirs or ())])
+    return {
+        "file": str(path),
+        "type": "awd",
+        "version": version_label(scene.version),
+        "compression": scene.compression,
+        "metadata": scene.metadata,
+        "vertices": scene.vertex_count,
+        "triangles": scene.triangle_count,
+        "bounds": None if lo_hi is None else [list(map(float, lo_hi[0])),
+                                               list(map(float, lo_hi[1]))],
+        "nodes": [{"name": n.name, "depth": depth(n), "mesh": n.is_mesh,
+                   "vertices": sum(len(s.positions) for s in
+                                   scene.geometries[n.geometry_id].subs)
+                   if n.is_mesh and n.geometry_id in scene.geometries else 0,
+                   "materials": [scene.materials[m].name for m in n.material_ids
+                                 if m in scene.materials]}
+                  for n in scene.nodes],
+        "materials": [{"name": m.name, "type": "color" if m.kind == 1 else "texture",
+                       "linked_textures": {ch: scene.textures[t].url or scene.textures[t].name
+                                           for ch, t in m.textures.items()
+                                           if t in scene.textures}}
+                      for m in scene.materials.values()],
+        "animations": [{"name": c.name, "frames": len(c.frames),
+                        "duration_ms": sum(c.durations), "looping": c.looping}
+                       for c in scene.clips],
+        "textures": {ch: str(p) for ch, p in found.items()},
+        "skipped_blocks": {BLOCK_NAMES.get(k, f"type {k}"): v for k, v in scene.skipped.items()},
+    }
+
+
+def describe_atf(path: str | os.PathLike) -> dict:
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise AtfError(f"cannot read {path}: {exc.strerror or exc}") from exc
+    meta = atf.info(raw)
+    return {"file": str(path), "type": "atf", **meta}
+
+
+def describe_effect(path: str | os.PathLike, effect: str | None = None) -> dict:
+    from . import particles
+
+    path = Path(path)
+    out: dict = {"file": str(path), "type": "effect"}
+    if path.suffix.lower() == ".zip":
+        out["effects"] = particles.list_effects(path)
+    source = particles.open_effect(path, effect)
+    out.update({
+        "name": source.effect.name,
+        "duration": source.effect.duration,
+        "layers": [{"name": layer.name, "particles": layer.num, "texture": layer.texture_url,
+                    "blend": layer.blend_mode, "found": source.find_texture(layer.texture_url)
+                    is not None}
+                   for layer in source.effect.layers],
+    })
+    return out
+
+
+def describe(path: str | os.PathLike, texture_dirs: list[Path] | None = None) -> dict:
+    kind = kind_of(path)
+    if kind == "awd":
+        return describe_awd(path, texture_dirs)
+    if kind == "atf":
+        return describe_atf(path)
+    if kind == "effect":
+        return describe_effect(path)
+    if kind == "image":
+        from PIL import Image
+        with Image.open(path) as image:
+            return {"file": str(path), "type": "image", "format": image.format,
+                    "width": image.width, "height": image.height, "mode": image.mode}
+    raise Awd2GltfError(f"{path}: not an AWD model, ATF texture or AWP effect")

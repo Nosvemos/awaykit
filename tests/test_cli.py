@@ -1,215 +1,147 @@
-"""Tests for the unified CLI argument parser and override mapping."""
+"""The command line, called in-process through ``main``."""
+import json
+import subprocess
+import sys
+
 import pytest
 
-from do3d import render as render_mod
-from do3d.cli import build_parser
+from awd2gltf import __version__
+from awd2gltf.cli import main
+from tests.builders import atf_raw_file, dxt1_block, effect_json, quad_file
 
 
-def test_subcommand_dispatch():
-    ap = build_parser()
-    a = ap.parse_args(["info", "sibelon"])
-    assert a.command == "info" and a.mesh == "sibelon" and a.func.__name__ == "cmd_info"
-    a = ap.parse_args(["convert", "x", "--fx", "--gltf", "--no-blender"])
-    assert a.fx and a.gltf and a.no_blender
-    a = ap.parse_args(["convert", "x", "--effect-preset", "frost"])
-    assert a.effect_preset == "frost"
-    a = ap.parse_args(["convert", "x", "--overlay", "addon", "--output-name", "renamed"])
-    assert a.overlay == "addon" and a.output_name == "renamed"
-    a = ap.parse_args(["list"])
-    assert a.what == "all"
-    a = ap.parse_args(["fx", "explosion0", "--frames", "12", "--export-name", "boom"])
-    assert a.name == "explosion0" and a.frames == 12 and a.output_name == "boom"
-    a = ap.parse_args(["render", "m", "--overlay", "addon", "--output-name", "shot"])
-    assert a.overlay == "addon" and a.output_name == "shot"
-    a = ap.parse_args(["render", "m", "--effect-preset", "legend"])
-    assert a.effect_preset == "legend"
-    a = ap.parse_args(["ui", "--port", "9001", "--no-browser"])
-    assert a.command == "ui" and a.port == 9001 and a.no_browser
+@pytest.fixture
+def workdir(tmp_path):
+    (tmp_path / "quad.awd").write_bytes(quad_file(animated=True))
+    (tmp_path / "flat.awd").write_bytes(quad_file("flat"))
+    return tmp_path
 
 
-def test_command_required():
-    with pytest.raises(SystemExit):
-        build_parser().parse_args([])
+def test_version(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+    assert exit_info.value.code == 0
+    assert __version__ in capsys.readouterr().out
 
 
-def test_render_overrides_mapping():
-    ap = build_parser()
-    a = ap.parse_args(["render", "m", "--frames", "8", "--persp",
-                       "--no-crop", "--mode", "item", "--hdri", "city.exr",
-                       "--profile", "darkorbit", "--camera-model", "orbit",
-                       "--light-model", "blender", "--sun-pan", "35"])
-    ov = render_mod.overrides_from_args(a)
-    assert ov["frames"] == 8
-    assert ov["cam_ortho"] is False
-    assert ov["stable_crop"] is False
-    assert ov["mode"] == "item"
-    assert ov["world_hdri"] == "city.exr"
-    assert ov["use_hdri"] is True
-    assert ov["profile"] == "darkorbit"
-    assert ov["camera_model"] == "orbit"
-    assert ov["light_model"] == "blender"
-    assert ov["sun_pan"] == 35
+def test_module_entry_point():
+    out = subprocess.run([sys.executable, "-m", "awd2gltf", "--help"], capture_output=True,
+                         text=True, check=True, env={"PYTHONPATH": "src", **_env()}).stdout
+    for command in ("convert", "render", "particles", "textures", "info", "ui", "doctor"):
+        assert command in out
 
 
-def test_render_overrides_only_set_flags():
-    ap = build_parser()
-    a = ap.parse_args(["render", "m"])
-    ov = render_mod.overrides_from_args(a)
-    assert a.effect_preset == "auto"
-    assert ov == {}  # nothing overridden -> all defaults apply
-
-
-def test_new_log_lines_follows_sliding_server_window():
-    from do3d.cli import _new_log_lines
-    assert _new_log_lines([], ["a", "b"]) == ["a", "b"]
-    assert _new_log_lines(["a", "b"], ["a", "b", "c"]) == ["c"]
-    # the server trimmed "a" and appended a repeated "b": it must still print
-    assert _new_log_lines(["a", "b", "c"], ["b", "c", "b"]) == ["b"]
-    assert _new_log_lines(["a", "b"], ["x", "y"]) == ["x", "y"]
-
-
-def test_queue_client_normalizes_and_validates_server_url():
-    from do3d.queue_client import QueueClient, QueueClientError
-    assert QueueClient("127.0.0.1:8766/").server == "http://127.0.0.1:8766"
-    assert QueueClient("localhost:9000").server == "http://localhost:9000"
-    assert QueueClient("https://host:1/").server == "https://host:1"
-    with pytest.raises(QueueClientError, match="invalid queue server URL"):
-        QueueClient("ftp://host:1")
-
-
-def test_queue_client_rejects_non_object_json(monkeypatch):
-    import io
-    from do3d import queue_client
-    from do3d.queue_client import QueueClient, QueueClientError
-
-    class FakeResponse(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    monkeypatch.setattr(queue_client, "urlopen",
-                        lambda request, timeout: FakeResponse(b"[1, 2]"))
-    with pytest.raises(QueueClientError, match="unexpected response"):
-        QueueClient().jobs()
-
-
-def test_main_reports_process_failure_without_traceback(monkeypatch, capsys):
-    from do3d import cli, pipeline
-
-    def failing(_args):
-        raise pipeline.ProcessFailedError(1, ["C:/Blender Foundation/blender.exe", "-b"])
-    monkeypatch.setattr(cli, "cmd_info", failing)
-    with pytest.raises(SystemExit) as info:
-        cli.main(["info", "x"])
-    assert info.value.code == 1
-    assert "blender.exe exited with status 1" in capsys.readouterr().err
-
-
-def test_stems_handles_glob_characters_in_directory(tmp_path):
-    from do3d.outputs import stems
-    directory = tmp_path / "assets[2024]"
-    directory.mkdir()
-    (directory / "ship.awd").write_bytes(b"")
-    assert stems(str(directory), "*.awd") == ["ship"]
-
-
-PREFAB_STUB = b"//Generated by Prefab3D 2.143\n"
-
-
-def test_main_render_missing_mesh_is_one_line_error(tmp_path, monkeypatch, capsys):
+def _env():
     import os
-    from do3d import cli, config
-    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
-    with pytest.raises(SystemExit) as info:
-        cli.main(["render", "nosuchmesh"])
-    assert info.value.code == 1
-    err = capsys.readouterr().err
-    assert err == f"error: not found: {os.path.join(str(tmp_path), 'nosuchmesh.awd')}\n"
+    return {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
 
 
-def test_main_reports_user_errors_without_traceback(tmp_path, monkeypatch, capsys):
-    from do3d import cli, config
-    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
-    (tmp_path / "m.awd").write_bytes(b"AWD")
-    with pytest.raises(SystemExit) as info:
-        cli.main(["render", "m", "--frames", "0"])
-    assert info.value.code == 1
-    err = capsys.readouterr().err
-    assert err.startswith("error: render option frames") and "Traceback" not in err
+def test_convert_one_file(workdir, capsys):
+    assert main(["convert", str(workdir / "quad.awd")]) == 0
+    assert (workdir / "quad.glb").is_file()
+    assert "quad.glb" in capsys.readouterr().out
 
 
-def test_main_keeps_programming_errors_visible(monkeypatch):
-    from do3d import cli
-
-    def buggy(_args):
-        raise KeyError("bug")
-    monkeypatch.setattr(cli, "cmd_info", buggy)
-    with pytest.raises(KeyError):
-        cli.main(["info", "x"])
-
-
-def test_convert_all_reports_failures_and_continues(tmp_path, monkeypatch, capsys):
-    from do3d import cli, config, pipeline
-    from do3d.errors import UserError
-    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
-    for name in ("a", "b", "c"):
-        (tmp_path / f"{name}.awd").write_bytes(b"AWD")
-    (tmp_path / "stub.awd").write_bytes(PREFAB_STUB)
-    done = []
-
-    def fake_convert(name, **_kwargs):
-        if name == "b":
-            raise UserError("b: corrupt AWD zlib body")
-        done.append(name)
-        return f"{name}.glb"
-    monkeypatch.setattr(pipeline, "convert", fake_convert)
-    with pytest.raises(SystemExit) as info:
-        cli.main(["convert", "--all"])
-    assert info.value.code == 1
-    assert done == ["a", "c"]
-    out, err = capsys.readouterr()
-    assert "skipping 1 Prefab3D text stub(s)" in out and "stub" in out
-    assert "convert: 2 succeeded, 1 failed" in out
-    assert "failed: b: b: corrupt AWD zlib body" in err
+def test_convert_folder_to_obj_as_json(workdir, capsys):
+    out = workdir / "out"
+    assert main(["convert", str(workdir), "-o", str(out), "-f", "obj", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {r["format"] for r in payload["results"]} == {"obj"}
+    assert payload["failures"] == []
+    assert sorted(p.name for p in out.glob("*.obj")) == ["flat.obj", "quad.obj"]
 
 
-def test_convert_prefab3d_stub_reports_specific_error_and_no_folder(tmp_path, monkeypatch,
-                                                                    capsys):
-    import os
-    from do3d import cli, config
-    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
-    monkeypatch.setattr(config, "TEXTURES_DIR", str(tmp_path))
-    monkeypatch.setattr(config, "OUT_DIR", str(tmp_path / "out"))
-    (tmp_path / "stub.awd").write_bytes(PREFAB_STUB)
-    with pytest.raises(SystemExit) as info:
-        cli.main(["convert", "stub"])
-    assert info.value.code == 1
-    assert "Prefab3D text export, not a binary AWD" in capsys.readouterr().err
-    assert not os.path.exists(tmp_path / "out" / "stub")
+def test_convert_options_reach_the_model(workdir, capsys):
+    assert main(["convert", str(workdir / "quad.awd"), "--no-animations", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["animations"] == []
 
 
-def test_list_meshes_hides_prefab3d_stubs(tmp_path, monkeypatch, capsys):
-    from do3d import cli, config
-    monkeypatch.setattr(config, "MESHES_DIR", str(tmp_path))
-    (tmp_path / "ship.awd").write_bytes(b"AWD")
-    (tmp_path / "stub.awd").write_bytes(PREFAB_STUB)
-    cli.main(["list", "meshes"])
-    out = capsys.readouterr().out
-    assert "meshes (1):" in out and "  ship" in out and "  stub\n" not in out
-    assert "1 Prefab3D text stub(s) hidden" in out
+def test_convert_shaping_options(workdir, capsys):
+    out = workdir / "shaped.gltf"
+    assert main(["convert", str(workdir / "quad.awd"), "-o", str(out), "--scale", "2",
+                 "--origin", "base", "--recompute-normals", "--double-sided", "--unlit",
+                 "--max-texture-size", "256"]) == 0
+    capsys.readouterr()
+    document = json.loads(out.read_text())
+    assert document["extensionsUsed"] == ["KHR_materials_unlit"]
+    assert document["materials"][0]["doubleSided"] is True
+    position = document["accessors"][document["meshes"][0]["primitives"][0]["attributes"]["POSITION"]]
+    assert position["max"][:2] == [2, 2]
+    # the model stands on the origin: its lower left corner is half a width to the left
+    assert document["nodes"][0]["matrix"][12:14] == [-1, 0]
 
 
-def test_queue_list_output_is_ascii(monkeypatch, capsys):
-    from do3d import cli
-    jobs = {"counts": {"running": 1, "queued": 1}, "paused": False, "jobs": [
-        {"id": "1", "asset": "ship", "job_type": "/api/render", "status": "running",
-         "output_name": "ship", "log": ["rendering frames"]},
-        {"id": "2", "asset": "ore", "job_type": "/api/convert", "status": "queued",
-         "queue_position": 1, "output_name": "ore", "log": ["queued"]}]}
-    monkeypatch.setattr(cli.QueueClient, "jobs", lambda self: jobs)
-    cli.main(["queue", "list"])
-    out = capsys.readouterr().out
-    out.encode("ascii")
-    assert "Render queue - running - 1 running - 1 waiting" in out
+@pytest.mark.parametrize(("argv", "message"), [
+    (["--scale", "0"], "scale must be a number above 0"),
+    (["--max-texture-size", "-4"], "max texture size cannot be negative"),
+])
+def test_options_out_of_range_are_usage_errors(workdir, capsys, argv, message):
+    # said once, before any file is read, however many inputs there are
+    assert main(["convert", str(workdir), *argv]) == 2
+    assert capsys.readouterr().err.strip() == f"error: {message}"
+
+
+def test_convert_keeps_going_after_a_bad_file(workdir, capsys):
+    (workdir / "bad.awd").write_bytes(b"//Generated by Prefab3D")
+    assert main(["convert", str(workdir), "-o", str(workdir / "out")]) == 1
+    captured = capsys.readouterr()
+    assert "Prefab3D" in captured.err
+    assert "2 done, 1 failed" in captured.out
+
+
+@pytest.mark.parametrize("argv", [
+    ["convert", "x.awd", "--texture", "diffuse"],
+    ["convert", "x.awd", "--texture", "sparkle=a.png"],
+    ["info", "does-not-exist.awd"],
+    ["render", "x.awd", "--frames", "0"],
+])
+def test_usage_errors_exit_with_2(argv, capsys):
+    assert main(argv) == 2
+    assert capsys.readouterr().err.startswith("error:")
+
+
+def test_info_text_and_json(workdir, capsys):
+    assert main(["info", str(workdir / "quad.awd")]) == 0
+    text = capsys.readouterr().out
+    assert "4 vertices, 2 triangles" in text and "idle: 3 frames" in text
+    assert main(["info", str(workdir / "quad.awd"), "--json"]) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert info["type"] == "awd" and info["version"] == "2.1"
+    assert info["animations"][0]["frames"] == 3
+
+
+def test_textures_command(tmp_path, capsys):
+    (tmp_path / "red.atf").write_bytes(atf_raw_file(3, 4, 4, dxt1_block(0xF800, 0, [0] * 16)))
+    assert main(["textures", str(tmp_path), "-o", str(tmp_path / "png")]) == 0
+    assert (tmp_path / "png" / "red.png").is_file()
+
+
+def test_particles_command(tmp_path, capsys):
+    (tmp_path / "boom.awp").write_text(effect_json())
+    out = tmp_path / "frames"
+    assert main(["particles", str(tmp_path / "boom.awp"), "-o", str(out), "--frames", "2",
+                 "--resolution", "32", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["frames"] == 2
+    assert (out / "boom_0001.png").is_file()
+
+
+def test_doctor_runs(capsys):
+    assert main(["doctor"]) in (0, 1)
+    assert "awd2gltf" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("none", None), ("NONE", None), ("city.exr", "city.exr"), ("sky.exr", "<file>"),
+])
+def test_render_hdri_option(tmp_path, monkeypatch, value, expected):
+    from awd2gltf.cli import _render_options, build_parser
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sky.exr").write_bytes(b"x")
+    args = build_parser().parse_args(["render", "model.awd", "--hdri", value])
+    hdri = _render_options(args).hdri
+    if expected == "<file>":   # a local file is passed to Blender as an absolute path
+        assert hdri == str((tmp_path / "sky.exr").resolve())
+    else:
+        assert hdri == expected   # otherwise a Blender studio light name

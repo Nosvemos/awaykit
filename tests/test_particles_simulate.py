@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from do3d.fx import awp
-from do3d.fx import render as fxr
+from awd2gltf.errors import OptionError
+from awd2gltf.particles import awp
+from awd2gltf.particles import simulate as fxr
 
 IDENTITY_INST = ((0.0, 0.0, 0.0), (1.0, 1.0), 0.0, 1.0, 0.0)
 
@@ -88,42 +89,40 @@ def test_alpha_blend_over_then_straight_output():
     assert tuple(fxr._to_rgba8(canvas)[0, 0]) == (255, 0, 0, 64)
 
 
-def test_remove_stale_frames_keeps_other_effects(tmp_path):
-    for name in ("fire_1.png", "fire_12.png", "fire_trail_1.png", "fire_x.png", "fire_2.txt"):
-        (tmp_path / name).write_bytes(b"")
-    fxr._remove_stale_frames(str(tmp_path), "fire")
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["fire_2.txt", "fire_trail_1.png",
-                                                          "fire_x.png"]
-
-
 def test_sheet_cell_texture_smaller_than_grid():
     sheet = (4, 4, 16, False)
     assert fxr._sheet_cell(Image.new("RGBA", (2, 2)), sheet, 0.5, 0.5, None) is None
 
 
-def test_render_effect_writes_frames_and_reports_missing_texture(tmp_path):
+def test_render_frames_draws_frames_and_reports_missing_texture():
     layer = _layer({fxr.T_TIME: {"duration": {"id": "OneDConstValueSubParser",
                                               "data": {"value": 1.0}}}},
                    texture_url="nowhere.png")
     effect = awp.Effect(name="fx", layers=[layer], duration=1.0)
-    (tmp_path / "fx_99.png").write_bytes(b"stale")
-    warnings = []
-    paths = fxr.render_effect(effect, str(tmp_path), str(tmp_path / "a"),
-                              str(tmp_path / "b"), frames=3, resolution=32,
-                              warnings=warnings)
-    assert [p.rsplit("_", 1)[1] for p in paths] == ["1.png", "2.png", "3.png"]
-    assert not (tmp_path / "fx_99.png").exists()
-    assert warnings == ["nowhere.png"]
-    with Image.open(paths[0]) as frame:
-        assert frame.mode == "RGBA" and frame.size == (32, 32)
-        assert frame.getbbox() is not None   # white fallback quad was drawn
+    frames, missing = fxr.render_frames(effect, lambda url: None, frames=3, resolution=32)
+    assert len(frames) == 3
+    assert missing == ["nowhere.png"]
+    assert frames[0].mode == "RGBA" and frames[0].size == (32, 32)
+    assert frames[0].getbbox() is not None   # the white fallback quad was drawn
 
 
-def test_render_effect_validates_options(tmp_path):
-    effect = awp.Effect(name="fx")
-    for kwargs in ({"frames": 0}, {"resolution": 8}, {"margin": math.nan}):
-        with pytest.raises(ValueError):
-            fxr.render_effect(effect, str(tmp_path), "", "", **kwargs)
+def test_render_frames_uses_found_texture():
+    layer = _layer({fxr.T_TIME: {"duration": {"id": "OneDConstValueSubParser",
+                                              "data": {"value": 1.0}}}},
+                   texture_url="red.png")
+    effect = awp.Effect(name="fx", layers=[layer], duration=1.0)
+    red = Image.new("RGBA", (8, 8), (255, 0, 0, 255))
+    frames, missing = fxr.render_frames(effect, lambda url: red, frames=1, resolution=32)
+    assert missing == []
+    r, g, b, a = frames[0].getpixel((16, 16))
+    assert r > 0 and g == 0 and b == 0 and a > 0
+
+
+@pytest.mark.parametrize("kwargs", [{"frames": 0}, {"frames": 1001}, {"resolution": 8},
+                                    {"margin": math.nan}, {"margin": 0}])
+def test_render_frames_validates_options(kwargs):
+    with pytest.raises(OptionError):
+        fxr.render_frames(awp.Effect(name="fx"), lambda url: None, **kwargs)
 
 
 def test_spritesheet_grid_and_cell():

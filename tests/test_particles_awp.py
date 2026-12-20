@@ -1,11 +1,11 @@
-"""Edge-case tests for the .awp parser and value samplers (do3d/fx/awp.py)."""
+"""Edge-case tests for the .awp parser and value samplers (awd2gltf/particles/awp.py)."""
 import json
 import math
 import random
 
 import pytest
 
-from do3d.fx import awp
+from awd2gltf.particles import awp
 
 
 def test_load_tolerates_utf8_bom(tmp_path):
@@ -74,7 +74,7 @@ def test_color_transform_nested_and_offsets():
 
 def test_renderer_segmented_color_flags_and_clamp():
     """The renderer samples a segmented colour curve once per particle."""
-    from do3d.fx import render as fxr
+    from awd2gltf.particles import simulate as fxr
     node = {"usesMultiplier": False, "usesOffset": True,
             "startColor": {"data": {"mr": 0.1, "or": 255}},
             "endColor": {"data": {"mr": 0.9, "or": 0}}}

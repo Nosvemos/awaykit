@@ -1,0 +1,238 @@
+"""Build synthetic AWD, ATF and particle-effect files for the tests.
+
+The suite never needs real game or project assets: every file it reads is
+generated here from a few lines of Python.
+"""
+from __future__ import annotations
+
+import json
+import lzma
+import struct
+import zlib
+
+import numpy as np
+
+# --- AWD --------------------------------------------------------------------
+
+
+def string(text: str) -> bytes:
+    data = text.encode("utf-8")
+    return struct.pack("<H", len(data)) + data
+
+
+def properties(props: dict[int, bytes] | None = None) -> bytes:
+    body = b"".join(struct.pack("<HI", key, len(value)) + value
+                    for key, value in (props or {}).items())
+    return struct.pack("<I", len(body)) + body
+
+
+def stream(stype: int, ftype: int, payload: bytes) -> bytes:
+    return struct.pack("<BBI", stype, ftype, len(payload)) + payload
+
+
+def matrix(translation=(0.0, 0.0, 0.0), scale: float = 1.0) -> list[float]:
+    """A 4x3 Away3D matrix (column by column, translation last)."""
+    return [scale, 0, 0, 0, scale, 0, 0, 0, scale, *translation]
+
+
+class AwdBuilder:
+    """Collects blocks and writes an AWD2 file.
+
+    Every ``add_*`` method returns the new block's id, so blocks can refer to
+    each other the way real files do.
+    """
+
+    def __init__(self) -> None:
+        self.blocks: list[bytes] = []
+
+    def block(self, btype: int, data: bytes, flags: int = 0) -> int:
+        block_id = len(self.blocks) + 1
+        self.blocks.append(struct.pack("<IBBBI", block_id, 0, btype, flags, len(data)) + data)
+        return block_id
+
+    def geometry(self, name: str, positions, indices, uvs=None, normals=None,
+                 props: dict[int, bytes] | None = None, wide: bool = False,
+                 extra_subs: int = 0) -> int:
+        fmt, ftype = ("d", 8) if wide else ("f", 7)
+        positions = list(np.asarray(positions, dtype=float).ravel())
+        streams = stream(1, ftype, struct.pack(f"<{len(positions)}{fmt}", *positions))
+        streams += stream(2, 5, struct.pack(f"<{len(indices)}H", *indices))
+        if uvs is not None:
+            uvs = list(np.asarray(uvs, dtype=float).ravel())
+            streams += stream(3, 7, struct.pack(f"<{len(uvs)}f", *uvs))
+        if normals is not None:
+            normals = list(np.asarray(normals, dtype=float).ravel())
+            streams += stream(4, 7, struct.pack(f"<{len(normals)}f", *normals))
+        sub = properties() + streams
+        subs = (struct.pack("<I", len(sub)) + sub) * (1 + extra_subs)
+        data = string(name) + struct.pack("<H", 1 + extra_subs) + properties(props) + subs
+        return self.block(1, data, flags=0x2 if wide else 0)
+
+    def container(self, name: str, parent: int = 0, transform=None) -> int:
+        data = struct.pack("<I", parent) + struct.pack("<12f", *(transform or matrix()))
+        return self.block(22, data + string(name))
+
+    def mesh(self, name: str, geometry: int, materials=(), parent: int = 0,
+             transform=None) -> int:
+        data = struct.pack("<I", parent) + struct.pack("<12f", *(transform or matrix()))
+        data += string(name) + struct.pack("<IH", geometry, len(materials))
+        data += b"".join(struct.pack("<I", m) for m in materials)
+        return self.block(23, data + properties() + properties())
+
+    def material(self, name: str, color: int | None = None, diffuse: int | None = None,
+                 props: dict[int, bytes] | None = None) -> int:
+        props = dict(props or {})
+        if diffuse is not None:
+            props[2] = struct.pack("<I", diffuse)
+        if color is not None:
+            props[1] = struct.pack("<I", color)
+        kind = 2 if diffuse is not None else 1
+        return self.block(81, string(name) + bytes([kind, 0]) + properties(props))
+
+    def texture(self, name: str, url: str | None = None, data: bytes | None = None) -> int:
+        payload = url.encode() if url is not None else data or b""
+        body = string(name) + bytes([0 if url is not None else 1])
+        return self.block(82, body + struct.pack("<I", len(payload)) + payload)
+
+    def clip(self, name: str, geometry: int, frames, durations=None, looping=True,
+             pad: int = 0) -> int:
+        """A vertex animation: ``frames`` is a list of (n, 3) position arrays."""
+        durations = durations or [100] * len(frames)
+        data = string(name) + struct.pack("<IHH", geometry, len(frames), 1)
+        data += struct.pack("<HH", 1, 1)  # one stream type: positions
+        data += properties({1: bytes([1 if looping else 0])})
+        for duration, frame in zip(durations, frames):
+            values = list(np.asarray(frame, dtype=float).ravel())
+            data += struct.pack("<H", duration) + bytes(pad)
+            data += struct.pack("<I", len(values) * 4) + struct.pack(f"<{len(values)}f", *values)
+        return self.block(112, data + properties())
+
+    def metadata(self, encoder: str, generator: str | None = None) -> int:
+        props = {2: encoder.encode()}
+        if generator:
+            props[4] = generator.encode()
+        return self.block(255, properties(props))
+
+    def unknown(self, btype: int = 41) -> int:
+        return self.block(btype, b"\0" * 8)
+
+    def build(self, compression: int = 1, version: tuple[int, int] = (2, 1),
+              flags: int = 0) -> bytes:
+        body = b"".join(self.blocks)
+        if compression == 1:
+            payload = zlib.compress(body)
+        elif compression == 2:
+            payload = lzma.compress(body, format=lzma.FORMAT_ALONE)
+        else:
+            payload = body
+        header = b"AWD" + bytes(version) + struct.pack("<HBI", flags, compression, len(body))
+        return header + payload
+
+
+#: a unit quad in the XY plane (two triangles), with UVs
+QUAD_POSITIONS = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+QUAD_INDICES = [0, 1, 2, 0, 2, 3]
+QUAD_UVS = [(0, 1), (1, 1), (1, 0), (0, 0)]
+
+
+def quad_file(name: str = "quad", animated: bool = False, compression: int = 1) -> bytes:
+    """A small but complete model: one textured quad, optionally animated."""
+    awd = AwdBuilder()
+    awd.metadata("tests", "builders.py")
+    geo = awd.geometry(f"{name}_geom", QUAD_POSITIONS, QUAD_INDICES, QUAD_UVS)
+    mat = awd.material(f"{name}_mat", color=0xFF8000)
+    awd.mesh(name, geo, [mat], transform=matrix((0, 0, 5)))
+    if animated:
+        moved = np.asarray(QUAD_POSITIONS, dtype=float) + (0, 0, 1)
+        awd.clip("idle", geo, [QUAD_POSITIONS, moved, QUAD_POSITIONS])
+    return awd.build(compression=compression)
+
+
+# --- particle effects ---------------------------------------------------------
+
+
+def effect_json(texture: str = "spark.png", count: int = 3, lifetime: float = 0.8,
+                duration: float = 1.0) -> str:
+    """A minimal ``.awp`` particle effect: one layer of ``count`` additive quads."""
+    layer = {
+        "data": {
+            "name": "sparks",
+            "material": {"id": "TextureMaterialSubParser",
+                         "data": {"url": texture, "blendMode": "add"}},
+            "geometry": {"data": {"assembler": {
+                "id": "SingleGeometrySubParser",
+                "data": {"shape": {"id": "PlaneShapeSubParser",
+                                   "data": {"width": 50, "height": 40}},
+                         "num": count}}}},
+            "nodes": [{"id": "ParticleTimeNodeSubParser",
+                       "data": {"duration": {"id": "OneDConstValueSubParser",
+                                             "data": {"value": lifetime}}}}],
+        },
+        "property": {"id": "InstancePropertySubParser",
+                     "data": {"playSpeed": {"id": "OneDConstValueSubParser",
+                                            "data": {"value": 1}}}},
+    }
+    return json.dumps({
+        "particleEvents": [{"name": "end", "occurTime": str(duration)}],
+        "animationDatas": [layer],
+    })
+
+
+# --- ATF --------------------------------------------------------------------
+
+def lzma_raw_block(data: bytes) -> bytes:
+    """Mirror the ATF raw-LZMA framing the decoder expects: props + dict + stream."""
+    lc, lp, pb = 3, 0, 2
+    props = pb * 45 + lp * 9 + lc            # 0x5d
+    dict_size = 1 << 16
+    filt = [{"id": lzma.FILTER_LZMA1, "dict_size": dict_size,
+             "lc": lc, "lp": lp, "pb": pb}]
+    comp = lzma.compress(data, format=lzma.FORMAT_RAW, filters=filt)
+    return bytes([props]) + struct.pack("<I", dict_size) + comp
+
+
+def atf_file(width: int, height: int, endpoints: np.ndarray,
+             index_bytes: bytes, trailing_padding: int = 0) -> bytes:
+    """Build a minimal new-header ATF (format 2 / DXT1) with the two blocks.
+
+    ``trailing_padding`` appends zero bytes after the index stream, as some
+    game textures do.
+    """
+    import imagecodecs
+    log_w = width.bit_length() - 1
+    log_h = height.bit_length() - 1
+    # "ATF" + 9-byte preamble (data[6]=0xFF marks new header) + format/w/h/mips at 12
+    header = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 1, 0, 0]) + \
+        bytes([2, log_w, log_h, 1])
+    blk_idx = lzma_raw_block(index_bytes + bytes(trailing_padding))
+    blk_ep = imagecodecs.jpegxr_encode(endpoints)
+    body = struct.pack(">I", len(blk_idx)) + blk_idx + \
+        struct.pack(">I", len(blk_ep)) + blk_ep
+    return header + body
+
+
+def atf_raw_file(fmt: int, width: int, height: int, payload: bytes,
+                 new_header: bool = True) -> bytes:
+    """ATF with one plain-DXT block (format 3 = DXT1, 5 = DXT5).
+
+    New header: fields at offset 12, UI32 block length. Old header: fields at
+    offset 6, UI24 block length.
+    """
+    fields = bytes([fmt, width.bit_length() - 1, height.bit_length() - 1, 1])
+    if new_header:
+        header = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 0, 0, 0]) + fields
+        return header + struct.pack(">I", len(payload)) + payload
+    header = b"ATF" + bytes([0, 0, 0]) + fields
+    return header + len(payload).to_bytes(3, "big") + payload
+
+
+def dxt1_block(c0: int, c1: int, selectors) -> bytes:
+    """One BC1 block: two RGB565 endpoints + 16 2-bit selectors (row-major)."""
+    bits = sum((s & 3) << (2 * i) for i, s in enumerate(selectors))
+    return struct.pack("<HHI", c0, c1, bits)
+
+
+def dxt5_block(a0: int, a1: int, alpha_sel, c0: int, c1: int, color_sel) -> bytes:
+    """One BC3 block: BC4 alpha (2 endpoints + 16 3-bit selectors) + BC1 colour."""
+    abits = sum((s & 7) << (3 * i) for i, s in enumerate(alpha_sel))
+    return bytes([a0, a1]) + abits.to_bytes(6, "little") + dxt1_block(c0, c1, color_sel)
