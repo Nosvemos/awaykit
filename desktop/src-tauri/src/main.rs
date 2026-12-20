@@ -152,8 +152,17 @@ fn main() {
                 .title("awd2gltf")
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(760.0, 520.0)
+                .center() // the first time; later it returns to where it was left
                 .on_navigation(may_show)
                 .build()?;
+            // On a screen smaller than the window, fill the screen rather than
+            // hang over its edges.
+            if let (Ok(Some(monitor)), Ok(size)) = (window.current_monitor(), window.outer_size()) {
+                let room = monitor.work_area().size;
+                if size.width > room.width || size.height > room.height {
+                    let _ = window.maximize();
+                }
+            }
             let handle = app.handle().clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
