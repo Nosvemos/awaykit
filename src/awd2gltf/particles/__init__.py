@@ -21,7 +21,7 @@ from ..render import RenderResult, crop_box, write_sheet
 from . import awp
 from .simulate import render_frames
 
-__all__ = ["Effect", "EffectSource", "open_effect", "render", "list_effects"]
+__all__ = ["Effect", "EffectSource", "list_effects", "open_effect", "own_speed", "render"]
 
 Effect = awp.Effect
 
@@ -106,13 +106,25 @@ def render(path: str | os.PathLike, out_dir: str | os.PathLike, *, frames: int =
            resolution: int = 256, margin: float = 1.2, effect: str | None = None,
            texture_dirs: list[Path] | None = None, name: str | None = None,
            crop: bool = False, padding: int = 4, sheet_columns: int | None = None,
+           animated: str | None = None, fps: float | None = None, loop: bool = True,
+           matte: str | None = None,
            cancel: threading.Event | None = None, progress=None) -> RenderResult:
     """Render an effect to ``<name>_0001.png ...`` in ``out_dir``.
 
+    ``animated`` (``gif``, ``apng`` or ``webp``) also writes the frames as
+    one animated picture, ``<name>_anim``. It plays at the speed of the
+    effect unless ``fps`` says otherwise, starts again at its end unless
+    ``loop`` is off, and has the colour ``matte`` (``#rrggbb``) behind it,
+    or nothing.
+
     ``progress(done, frames)`` is called as the frames are drawn.
     """
+    from .. import animated as movie
     from ..render import clean_frames, frame_name
 
+    if animated is not None:
+        movie.check(animated)
+    movie.check("gif", fps, matte)
     source = open_effect(path, effect, texture_dirs)
     name = name or source.effect.name
 
@@ -141,7 +153,21 @@ def render(path: str | os.PathLike, out_dir: str | os.PathLike, *, frames: int =
                 cropped.save(target)
             size = (box[2] - box[0], box[3] - box[1])
     result = RenderResult(frames=paths, size=size,
-                          warnings=[f"texture not found: {url}" for url in missing])
+                          warnings=[f"texture not found: {url}" for url in missing],
+                          fps=fps or own_speed(source.effect.duration, len(paths)))
     if sheet_columns and paths:
         result.sheet = write_sheet(paths, out / f"{name}_sheet.png", sheet_columns)
+    if animated and paths:
+        result.animated = movie.write(
+            paths, out / movie.file_name(name, animated), animated,
+            fps=result.fps, loop=loop, matte=matte)
     return result
+
+
+def own_speed(duration: float, frames: int) -> float:
+    """The frames a second at which ``frames`` frames last as long as the effect does."""
+    from ..animated import FASTEST, SLOWEST
+
+    if duration <= 0:
+        return 12.0
+    return min(max(frames / duration, SLOWEST), FASTEST)

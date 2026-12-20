@@ -59,6 +59,7 @@ function Menus() {
   const result = useApp((s) => s.result)
   const canConvert = useApp((s) => s.info !== null && s.info.type !== 'image' && !s.converting)
   const hasFiles = useApp((s) => (s.listing?.files.length ?? 0) > 0)
+  const effects = useApp((s) => s.kind === 'effect')
   const switchable = useApp((s) => s.server?.switchable ?? false)
   const isModel = useApp((s) => s.info?.type === 'awd')
   const canOpen = useApp((s) => s.info?.type === 'awd' && Boolean(s.blender?.found && s.blender.local))
@@ -91,7 +92,7 @@ function Menus() {
             Convert <MenubarShortcut>Ctrl Enter</MenubarShortcut>
           </MenubarItem>
           <MenubarItem disabled={!hasFiles} onSelect={actions.batch}>
-            Convert every listed file… <MenubarShortcut>Ctrl Shift Enter</MenubarShortcut>
+            {effects ? 'Draw every listed effect…' : 'Convert every listed file…'} <MenubarShortcut>Ctrl Shift Enter</MenubarShortcut>
           </MenubarItem>
           <MenubarItem disabled={!result} asChild>
             <a href={result ? api.downloadUrl(result) : undefined} download>

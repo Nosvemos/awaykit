@@ -32,3 +32,6 @@ export const BACKDROPS: Record<Backdrop, string> = {
   light: 'bg-[#e9edf2]',
   checker: 'checker',
 }
+
+/** The animated pictures a render can also write. */
+export const ANIMATED_NAMES = { gif: 'GIF', apng: 'APNG', webp: 'WebP' } as const

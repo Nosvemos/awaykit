@@ -27,6 +27,7 @@ input, or `-o DIR`) holds:
 | `ship_0001.png ...` | always                  | the frames, RGBA with a transparent background   |
 | `ship_sheet.png`   | `--sheet-columns N`     | all frames in a grid, N per row                  |
 | `ship_sheet.json`  | `--sheet-columns N`     | the sheet's layout: frame size and each frame's cell |
+| `ship_anim.gif`    | `--animated gif`        | the frames as one animated picture (`.png` for `apng`, `.webp` for `webp`) |
 | `ship_points.json` | the model has markers   | pixel positions of marker nodes, per frame       |
 | `ship.blend`       | `--blend`               | the Blender scene, for tweaking by hand          |
 
@@ -119,11 +120,38 @@ applied on top of it.
 | `--padding`         | 4          | Pixels kept around the crop box                      |
 | `--origin`          | `top-left` | Origin of marker coordinates                         |
 | `--sheet-columns`   | —          | Also write a sprite sheet                            |
+| `--animated`        | —          | Also write an animated picture: `gif`, `apng` or `webp` |
+| `--fps`             | 12         | Frames a second of the animated picture, 0.1 to 100  |
+| `--loop`/`--no-loop`| on         | Play the animated picture forever, or once           |
+| `--matte`           | —          | A colour behind the animated picture, like `#000000` |
 | `--blend`           | off        | Also save the `.blend` scene                         |
 | `--hide TEXT`       | —          | Hide objects whose name contains `TEXT`. Repeatable. |
 
 All `convert` texture and scene options (`-t`, `--texture`, `--markers`,
 `--exclude`, ...) work here too.
+
+## Animated pictures
+
+`--animated` writes the frames once more as a single file that plays by
+itself, for a preview, a wiki page or a chat message:
+
+```bash
+awd2gltf render ship.awd --frames 36 --animated webp --fps 18
+awd2gltf particles explosion.awp --animated gif --matte "#000000"
+```
+
+| Format | File             | Good for                                                        |
+|--------|------------------|-----------------------------------------------------------------|
+| `gif`  | `ship_anim.gif`  | Plays everywhere. 256 colours, and a pixel is either clear or solid, so soft edges and glows look best with a `--matte` |
+| `apng` | `ship_anim.png`  | Full colour and soft transparency, without loss. The largest file; browsers play it, some picture viewers show only the first frame |
+| `webp` | `ship_anim.webp` | Full colour and soft transparency in the smallest file. Browsers play it |
+
+The PNG frames are written as always; the animated picture is made from them.
+`--fps` sets its speed. GIF counts time in hundredths of a second, so a speed
+that does not fit is rounded frame by frame and the whole run keeps its
+length. A GIF frame is shown for 20 ms at least, so a GIF does not go faster
+than 50 frames a second. Frames that
+are equal to the one before are stored once and shown for longer.
 
 ## Tips
 

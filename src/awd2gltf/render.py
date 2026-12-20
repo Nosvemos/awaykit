@@ -7,6 +7,7 @@ shared box (so the sprites stay aligned) and writes the marker positions::
     out/ship_0001.png ... ship_0036.png   transparent RGBA frames
     out/ship_points.json                  marker pixel positions per frame
     out/ship_sheet.png + ship_sheet.json  optional sprite sheet
+    out/ship_anim.gif (or .png, .webp)    optional animated picture of the frames
     out/ship.blend                        optional Blender scene (frame 1)
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import awd, blender
+from . import animated, awd, blender
 from .build import ConvertOptions, Model, build_model
 from .errors import BlenderError, OptionError
 from .gltf import write_glb
@@ -87,6 +88,10 @@ class RenderOptions:
     padding: int = 4
     origin: str = "top-left"          # for marker pixel coordinates
     sheet_columns: int | None = None  # also write a sprite sheet
+    animated: str | None = None       # also write the frames as one gif, apng or webp
+    fps: float = 12.0                 # how fast that plays, in frames a second
+    loop: bool = True                 # whether it starts again at its end
+    matte: str | None = None          # colour behind its frames; None leaves them clear
     blend: bool = False               # also save the .blend scene
     hide: tuple[str, ...] = ()        # hide objects whose name contains these
 
@@ -120,6 +125,9 @@ class RenderOptions:
         need(self.distance is None or self.distance > 0, "distance must be positive")
         need(self.sheet_columns is None or self.sheet_columns >= 1,
              "sheet columns must be at least 1")
+        if self.animated is not None:
+            animated.check(self.animated)
+        animated.check("gif", self.fps, self.matte)
         for name in ("light_color", "ambient_color", "world_color"):
             need(bool(_HEX.match(getattr(self, name))), f"{name} must be a hex colour like #ffaa00")
         for name in ("degrees", "start_angle", "camera_elevation", "camera_azimuth",
@@ -136,6 +144,8 @@ class RenderResult:
     sheet: Path | None = None
     blend: Path | None = None
     warnings: list[str] = field(default_factory=list)
+    animated: Path | None = None
+    fps: float = 12.0                 # the speed the frames are meant to play at
 
 
 def frame_name(name: str, index: int) -> str:
@@ -221,12 +231,16 @@ def render(source: str | os.PathLike, out_dir: str | os.PathLike,
     frames = [out_dir / f for f in raw["frames"]]
     box = crop_box(frames, raw["points"], options.padding) if options.crop else None
     size = _apply_crop(frames, box, raw["resolution"])
-    result = RenderResult(frames=frames, size=size, warnings=warnings)
+    result = RenderResult(frames=frames, size=size, warnings=warnings, fps=options.fps)
     if raw["points"]:
         result.points = out_dir / f"{name}_points.json"
         _write_json(result.points, points_json(raw, box, size, options.origin))
     if options.sheet_columns and frames:
         result.sheet = write_sheet(frames, out_dir / f"{name}_sheet.png", options.sheet_columns)
+    if options.animated and frames:
+        result.animated = animated.write(
+            frames, out_dir / animated.file_name(name, options.animated), options.animated,
+            fps=options.fps, loop=options.loop, matte=options.matte)
     if options.blend and (out_dir / f"{name}.blend").is_file():
         result.blend = out_dir / f"{name}.blend"
     return result
@@ -336,10 +350,10 @@ def _write_json(path: Path, data) -> None:
 def clean_frames(out_dir: Path, name: str) -> None:
     """Remove the frames and sidecars a previous render of ``name`` left."""
     pattern = _frame_pattern(name)
+    left = {f"{name}_points.json", f"{name}_sheet.png", f"{name}_sheet.json",
+            f".{name}_raw.json", *(animated.file_name(name, fmt) for fmt in animated.FORMATS)}
     for path in out_dir.iterdir():
-        if pattern.match(path.name) or path.name in (
-                f"{name}_points.json", f"{name}_sheet.png", f"{name}_sheet.json",
-                f".{name}_raw.json"):
+        if pattern.match(path.name) or path.name in left:
             path.unlink()
 
 

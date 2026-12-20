@@ -122,6 +122,11 @@ export interface EffectRenderRequest {
   crop: boolean
   padding: number
   sheet_columns?: number
+  animated?: string
+  /** Frames a second of the animated picture; left out, it plays as fast as the effect runs. */
+  fps?: number
+  loop?: boolean
+  matte?: string
 }
 
 export interface ConvertRequest {
@@ -167,6 +172,10 @@ export interface RenderRequestOptions {
   crop: boolean
   blend: boolean
   sheet_columns?: number
+  animated?: string
+  fps?: number
+  loop?: boolean
+  matte?: string
   animation?: string
 }
 
@@ -193,6 +202,10 @@ export interface RenderResult {
   size: [number, number]
   points: string | null
   sheet: string | null
+  /** The frames as one GIF, APNG or WebP that plays. */
+  animated: string | null
+  /** The frames a second the frames are meant to play at. */
+  fps: number
   blend: string | null
 }
 

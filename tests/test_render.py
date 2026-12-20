@@ -34,6 +34,7 @@ def test_presets_validate_and_accept_overrides():
     {"shading": "toon"}, {"engine": "povray"}, {"frames": 0}, {"resolution": 8},
     {"fov": 0}, {"margin": 0}, {"padding": -1}, {"light_color": "red"},
     {"sheet_columns": 0}, {"degrees": math.inf}, {"origin": "centre"},
+    {"animated": "mp4"}, {"fps": 0}, {"fps": 1000}, {"matte": "black"},
 ])
 def test_invalid_options_are_rejected(overrides):
     with pytest.raises(OptionError):
@@ -85,6 +86,7 @@ def test_write_sheet(tmp_path):
 
 def test_clean_frames_only_removes_that_render(tmp_path):
     names = ["ship_0001.png", "ship_0002.png", "ship_sheet.png", "ship_points.json",
+             "ship_anim.gif", "ship_anim.png", "ship_anim.webp",
              "shipyard_0001.png", "ship_notes.txt"]
     for name in names:
         (tmp_path / name).write_bytes(b"")
@@ -120,10 +122,13 @@ def test_render_turntable_with_blender(tmp_path):
     source = tmp_path / "quad.awd"
     source.write_bytes(quad_file(animated=True))
     options = RenderOptions.preset("studio", frames=3, resolution=64, samples=1,
-                                   animation="idle", sheet_columns=3)
+                                   animation="idle", sheet_columns=3, animated="apng", fps=6)
     result = render(source, tmp_path / "out", options)
     assert [p.name for p in result.frames] == [frame_name("quad", i) for i in (1, 2, 3)]
     assert result.sheet is not None and result.sheet.is_file()
+    assert result.animated == tmp_path / "out" / "quad_anim.png"
+    with Image.open(result.animated) as moving:
+        assert moving.n_frames == 3 and moving.size == result.size
     boxes = []
     for frame in result.frames:
         with Image.open(frame) as image:

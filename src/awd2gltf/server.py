@@ -68,6 +68,8 @@ PLACES = ("Desktop", "Documents", "Downloads")
 OUT_PREFIX = "@out/"
 ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
                ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png"}
+FILE_TYPES = {".glb": "model/gltf-binary", ".png": "image/png", ".gif": "image/gif",
+              ".webp": "image/webp", ".json": "application/json"}
 
 
 class RequestError(Exception):
@@ -406,10 +408,14 @@ class App:
         padding = _whole(params, "padding", 4, 0, 4096)
         columns = _whole(params, "sheet_columns", 0, 0, 1000)
         crop = bool(params.get("crop", False))
+        moving = _animated(params)
         member = self._effect(source, params.get("effect", ""))
         dirs = self.search_dirs(source)
         name = particles.open_effect(source, member, dirs).effect.name    # fail now, not later
-        folder = self.target(source, "glb").parent / f"{name}_frames"
+        folder = self.target(source, "glb").parent
+        if source.suffix.lower() == ".zip" and len(particles.list_effects(source)) > 1:
+            folder /= source.stem      # the effects of a pack stay clear of others of the same name
+        folder /= f"{name}_frames"
 
         def work(job: Job) -> dict:
             def progress(done: int, total: int) -> None:
@@ -420,13 +426,14 @@ class App:
             result = particles.render(source, folder, frames=frames, resolution=resolution,
                                       margin=margin, effect=member, texture_dirs=dirs, name=name,
                                       crop=crop, padding=padding, sheet_columns=columns or None,
-                                      cancel=job.cancel, progress=progress)
+                                      cancel=job.cancel, progress=progress, **moving)
             job.warnings += result.warnings
             job.done = job.total = len(result.frames)
             return {"folder": str(folder), "ref": self.ref(folder), "name": name,
                     "frames": [self.ref(f) for f in result.frames], "size": list(result.size),
                     "points": None, "sheet": self.ref(result.sheet) if result.sheet else None,
-                    "blend": None}
+                    "animated": self.ref(result.animated) if result.animated else None,
+                    "fps": result.fps, "blend": None}
 
         try:
             # The same kind as a Blender render: one set of frames is made at a time.
@@ -593,6 +600,7 @@ class App:
             return {"folder": str(folder), "ref": self.ref(folder), "name": source.stem,
                     "frames": [self.ref(f) for f in result.frames], "size": list(result.size),
                     "points": ref(result.points), "sheet": ref(result.sheet),
+                    "animated": ref(result.animated), "fps": result.fps,
                     "blend": ref(result.blend)}
 
         try:
@@ -681,6 +689,22 @@ def _whole(params: dict, key: str, default: int, low: int, high: int) -> int:
     if int(value) != value or not low <= value <= high:
         raise OptionError(f"{key} must be a whole number from {low} to {high}")
     return int(value)
+
+
+def _animated(params: dict) -> dict:
+    """What a request says of the animated picture of an effect's frames."""
+    from . import animated
+
+    fmt, fps, matte = params.get("animated"), params.get("fps"), params.get("matte")
+    loop = params.get("loop", True)
+    if fmt is not None and not isinstance(fmt, str):
+        raise OptionError("animated must be gif, apng or webp")
+    if not isinstance(loop, bool):
+        raise OptionError("loop must be true or false")
+    if fmt is not None:
+        animated.check(fmt)
+    animated.check("gif", fps, matte)
+    return {"animated": fmt, "fps": fps, "loop": loop, "matte": matte}
 
 
 def _options(params: dict, texture_dirs: list[Path],
@@ -864,9 +888,9 @@ class Handler(BaseHTTPRequestHandler):
                    download: bool = False) -> None:
         if not path.is_file():
             raise RequestError(404, "not found")
-        ctype = content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        if path.suffix.lower() == ".glb":
-            ctype = "model/gltf-binary"
+        # The types of what a render leaves are fixed: the system's table can be wrong.
+        ctype = content_type or FILE_TYPES.get(path.suffix.lower()) or \
+            mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         self._send(200, path.read_bytes(), ctype, path.name if download else None)
 
     def _fail(self, exc: BaseException) -> None:

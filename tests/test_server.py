@@ -583,7 +583,8 @@ def _effects(workspace):
     Image.new("RGBA", (8, 8), (255, 200, 40, 255)).save(spark, "PNG")
     (workspace / "fx").mkdir()
     (workspace / "fx" / "lonely.awp").write_text(effect_json("gone.png"))
-    archive("boom.zip", {"boom.awp": effect_json("spark.png"), "spark.png": spark.getvalue()})
+    archive("boom.zip", {"boom.awp": effect_json("spark.png", velocity=(90, 0, 0)),
+                         "spark.png": spark.getvalue()})
     archive("pack.zip", {"a.awp": effect_json(), "more/b.awp": effect_json()})
     archive("photos.zip", {"readme.txt": "no effect in here"})
     (workspace / "fx" / "torn.zip").write_bytes(b"PK not an archive")
@@ -659,11 +660,25 @@ def test_effect_frames_are_drawn_as_a_job(server, workspace):
     assert result["sheet"] == "@out/fx/boom_frames/boom_sheet.png" and (out / "boom_sheet.png").is_file()
     assert result["size"] == list(Image.open(out / "boom_0001.png").size)
     assert result["size"][0] <= 48 and result["points"] is None and result["blend"] is None
+    assert result["animated"] is None and result["fps"] == 4.0     # one second, four frames
+    # The frames as one animated picture too, which the page can then show.
+    job = _finished(server, call(server, "POST", "/api/effect/render", {
+        "path": "fx/boom.zip", "frames": 3, "resolution": 32, "animated": "webp", "fps": 15,
+        "loop": False, "matte": "#000000"})[1])
+    assert job["result"]["animated"] == "@out/fx/boom_frames/boom_anim.webp"
+    assert job["result"]["fps"] == 15
+    with Image.open(out / "boom_anim.webp") as moving:
+        assert moving.n_frames == 3 and moving.info["loop"] == 1
+    response, _ = call(server, "GET", "/api/file?path=@out/fx/boom_frames/boom_anim.webp",
+                       raw=True)
+    assert response.status == 200 and response.getheader("Content-Type") == "image/webp"
     # One effect of an archive that holds several, with a texture that is missing.
     job = _finished(server, call(server, "POST", "/api/effect/render", {
         "path": "fx/pack.zip", "effect": "more/b.awp", "frames": 1, "resolution": 32})[1])
     assert job["result"]["name"] == "b" and job["result"]["sheet"] is None
-    assert (workspace / "awd2gltf-out" / "fx" / "b_frames" / "b_0001.png").is_file()
+    # The effects of a pack get a folder of the pack's, clear of others named the same.
+    assert job["result"]["ref"] == "@out/fx/pack/b_frames"
+    assert (workspace / "awd2gltf-out" / "fx" / "pack" / "b_frames" / "b_0001.png").is_file()
     job = _finished(server, call(server, "POST", "/api/effect/render", {
         "path": "fx/lonely.awp", "frames": 1, "resolution": 32})[1])
     assert job["warnings"] == ["texture not found: gone.png"]
@@ -674,6 +689,9 @@ def test_effect_render_refuses(server, workspace):
     for body in ({"path": "models/quad.awd"}, {"path": "fx/boom.zip", "frames": 0},
                  {"path": "fx/boom.zip", "resolution": 8}, {"path": "fx/boom.zip", "frames": 2.5},
                  {"path": "fx/boom.zip", "effect": 3}, {"path": "fx/boom.zip", "effect": "nope"},
-                 {"path": "fx/boom.zip", "padding": -1}, {"path": "fx/boom.zip", "margin": "wide"}):
+                 {"path": "fx/boom.zip", "padding": -1}, {"path": "fx/boom.zip", "margin": "wide"},
+                 {"path": "fx/boom.zip", "animated": "mp4"}, {"path": "fx/boom.zip", "animated": 1},
+                 {"path": "fx/boom.zip", "fps": 0}, {"path": "fx/boom.zip", "fps": "quick"},
+                 {"path": "fx/boom.zip", "loop": "yes"}, {"path": "fx/boom.zip", "matte": "red"}):
         assert call(server, "POST", "/api/effect/render", body)[0] == 400, body
     assert call(server, "POST", "/api/effect/render", {"path": "fx/none.awp"})[0] == 404

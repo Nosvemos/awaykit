@@ -59,6 +59,7 @@ export function CommandPalette() {
   const canConvert = useApp((s) => s.info !== null && s.info.type !== 'image')
   const switchable = useApp((s) => s.server?.switchable ?? false)
   const isModel = useApp((s) => s.info?.type === 'awd')
+  const effects = useApp((s) => s.kind === 'effect')
   const canOpen = useApp((s) => s.info?.type === 'awd' && Boolean(s.blender?.found && s.blender.local))
   const sort = useSettings((s) => s.sort)
   const setView = useSettings((s) => s.setView)
@@ -72,7 +73,7 @@ export function CommandPalette() {
   const commands: { label: string; icon: ReactNode; keys?: string; show?: boolean; run: () => void }[] = [
     { label: 'Open a folder…', icon: <FolderOpen />, keys: 'Ctrl O', show: switchable, run: actions.openFolder },
     { label: 'Convert the open file', icon: <Sparkles />, keys: 'Ctrl Enter', show: canConvert, run: actions.convert },
-    { label: 'Convert every listed file…', icon: <Layers />, keys: 'Ctrl Shift Enter', run: actions.batch },
+    { label: effects ? 'Draw every listed effect…' : 'Convert every listed file…', icon: <Layers />, keys: 'Ctrl Shift Enter', run: actions.batch },
     { label: 'Render sprites with Blender', icon: <Clapperboard />, show: isModel, run: actions.showRender },
     { label: 'Open the model in Blender', icon: <ExternalLink />, show: canOpen, run: actions.openInBlender },
     { label: 'Frame the model', icon: <Focus />, keys: 'F', show: Boolean(viewer), run: () => viewer?.frame() },
