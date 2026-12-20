@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `render --animated` and `particles --animated`: the frames also as one
+  animated picture, a GIF, an APNG or an animated WebP, with `--fps`,
+  `--no-loop` and `--matte` for a colour behind it. An effect plays at its
+  own speed unless `--fps` says otherwise. In Python: the `animated` options
+  of `RenderOptions` and `particles.render`, and `awd2gltf.animated.write`
+  for any list of pictures.
+- Web interface: an **Animated picture** choice for rendered models and
+  effects, with its speed, loop and background, and a download of the file.
+- Web interface: **Draw all effects…** draws the frames of every listed
+  effect, or of the ones that match the search, as the batch conversion does
+  for models and textures.
 - `textures --format`: ATF textures as WebP, JPEG, TGA or DDS as well as PNG,
   with `--quality` for WebP and JPEG. A DDS file gets the DXT blocks of the
   ATF file as they are, with every mip level, and a cube map stays one file;

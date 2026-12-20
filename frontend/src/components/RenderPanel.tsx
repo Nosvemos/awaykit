@@ -1,9 +1,9 @@
 // The Render tab of the properties panel: sprites of the open model, drawn by Blender.
-import { Check, CircleAlert, Download, FolderOutput, LoaderCircle, Pause, Play, RotateCcw, SearchX, TriangleAlert, X } from 'lucide-react'
+import { Check, CircleAlert, Download, Film, FolderOutput, LoaderCircle, Pause, Play, RotateCcw, SearchX, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, type BlenderState, type ModelInfo, type RenderResult } from '@/lib/api'
 import { baseName } from '@/lib/format'
-import { changedRenderOptions, useApp, useSettings } from '@/lib/store'
+import { changedRenderOptions, useApp, useSettings, type AnimatedFormat, type AnimatedSettings, type Matte } from '@/lib/store'
 import { FolderButton } from '@/components/FolderButton'
 import { NumberField, Row, Section, Segmented, SwitchRow, Tip } from '@/components/kit'
 import { Button } from '@/components/ui/button'
@@ -17,9 +17,21 @@ const PRESETS: Record<string, { label: string; title: string }> = {
 }
 const ENGINES: Record<string, string> = { eevee: 'Eevee, fast', cycles: 'Cycles, path traced', workbench: 'Workbench, plain' }
 const STILL = '-'
+const ANIMATED: Record<Exclude<AnimatedFormat, 'none'>, { label: string; note: string }> = {
+  gif: { label: 'GIF', note: 'Plays everywhere, in 256 colours. A pixel is either clear or solid, so soft edges and glows look best over black or white.' },
+  apng: { label: 'APNG', note: 'A PNG that plays, with every colour and soft edge kept. Browsers play it; some viewers show only its first frame.' },
+  webp: { label: 'WebP', note: 'The smallest of the three, with soft edges kept. Browsers and most new viewers play it.' },
+}
+const MATTES: { value: Matte; label: string; title: string }[] = [
+  { value: 'clear', label: 'Clear', title: 'Nothing behind the frames' },
+  { value: 'black', label: 'Black', title: 'The frames over black' },
+  { value: 'white', label: 'White', title: 'The frames over white' },
+]
 const field = 'w-full bg-field px-2 text-[0.86rem] data-[size=sm]:h-6 dark:bg-field'
 
 const title = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+/** "a", "a and b", "a, b and c". */
+const list = (items: string[]) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`)
 
 /** The frames of a finished render, played in a loop. */
 function FramePlayer({ result, version }: { result: RenderResult; version: string }) {
@@ -44,9 +56,9 @@ function FramePlayer({ result, version }: { result: RenderResult; version: strin
     if (!playing || !ready || frames.length < 2) return
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (still) return
-    const timer = setInterval(() => setAt((frame) => (frame + 1) % frames.length), 1000 / 12)
+    const timer = setInterval(() => setAt((frame) => (frame + 1) % frames.length), 1000 / Math.min(60, result.fps || 12))
     return () => clearInterval(timer)
-  }, [playing, ready, frames.length])
+  }, [playing, ready, frames.length, result.fps])
   const shown = Math.min(at, frames.length - 1)
   return (
     <div className="flex flex-col gap-1.5">
@@ -150,12 +162,75 @@ function Program({ blender }: { blender: BlenderState }) {
   )
 }
 
+/**
+ * The frames as one picture that plays: its format, speed and background.
+ * `ownSpeed` is the speed an effect runs at, for an effect that can keep it.
+ */
+export function AnimatedOptions<T extends AnimatedSettings & { ownSpeed?: boolean }>({
+  options,
+  set,
+  ownSpeed,
+}: {
+  options: T
+  set: (patch: Partial<AnimatedSettings & { ownSpeed: boolean }>) => void
+  ownSpeed?: number
+}) {
+  const kept = ownSpeed !== undefined && options.ownSpeed === true
+  return (
+    <>
+      <Row label="Animated picture" hint="Also write every frame into one picture that plays">
+        <Select value={options.animated} onValueChange={(animated) => set({ animated: animated as AnimatedFormat })}>
+          <SelectTrigger size="sm" aria-label="Animated picture" className={field}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">None</SelectItem>
+            {Object.entries(ANIMATED).map(([value, { label }]) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Row>
+      {options.animated !== 'none' && (
+        <>
+          {ownSpeed !== undefined && (
+            <SwitchRow
+              label="Speed of the effect"
+              hint="Play the picture as fast as the effect runs"
+              checked={kept}
+              onChange={(on) => set({ ownSpeed: on })}
+            />
+          )}
+          {kept ? (
+            <NumberField label="Speed" value={ownSpeed} digits={ownSpeed < 10 ? 1 : 0} unit=" fps" readOnly />
+          ) : (
+            <NumberField label="Speed" value={options.fps} min={0.1} max={100} step={1} digits={1} unit=" fps" onChange={(fps) => set({ fps })} />
+          )}
+          <SwitchRow label="Loop" hint="Start again at the end, without stopping" checked={options.loop} onChange={(loop) => set({ loop })} />
+          <Row label="Background" hint="What is behind the frames in the animated picture">
+            <Segmented label="Background" value={options.matte} onChange={(matte) => set({ matte })} options={MATTES} />
+          </Row>
+          <p className="text-[0.86rem] text-muted-foreground">{ANIMATED[options.animated].note}</p>
+        </>
+      )}
+    </>
+  )
+}
+
 /** The frames of the last render of the open model or effect. */
 export function Sprites() {
   const job = useApp((s) => (s.job?.state === 'done' && s.job.path === s.selected ? s.job : null))
   const result = job?.result
   if (!job || !result) return null
-  const extras = [result.sheet && 'a sprite sheet', result.points && 'marker positions', result.blend && 'the Blender scene'].filter(Boolean)
+  const movie = result.animated ? (result.animated.endsWith('.gif') ? 'GIF' : result.animated.endsWith('.webp') ? 'WebP' : 'APNG') : null
+  const extras = [
+    result.sheet && 'a sprite sheet',
+    movie && `an animated ${movie}`,
+    result.points && 'marker positions',
+    result.blend && 'the Blender scene',
+  ].filter(Boolean)
   return (
     <Section title="Sprites" aside={<span className="text-[0.8rem] text-muted-foreground">{result.frames.length}</span>}>
       <FramePlayer key={job.id} result={result} version={job.id} />
@@ -163,7 +238,7 @@ export function Sprites() {
         <Check className="mt-0.5 size-3.5 shrink-0 text-ok" />
         <span>
           {result.frames.length === 1 ? '1 frame' : `${result.frames.length} frames`} of {result.size[0]} × {result.size[1]} px,
-          rendered in {Math.round(job.seconds)} s{extras.length ? `, with ${extras.join(' and ')}` : ''}.
+          rendered in {Math.round(job.seconds)} s{extras.length ? `, with ${list(extras as string[])}` : ''}.
         </span>
       </p>
       {job.warnings.map((warning) => (
@@ -178,8 +253,15 @@ export function Sprites() {
             <Download /> Download .zip
           </a>
         </Button>
-        <FolderButton folder={result.folder} target={result.sheet ?? result.frames[0] ?? result.ref} />
+        <FolderButton folder={result.folder} target={result.animated ?? result.sheet ?? result.frames[0] ?? result.ref} />
       </div>
+      {result.animated && (
+        <Button asChild variant="outline" size="xs">
+          <a href={`${api.fileUrl(result.animated, job.id)}&download=1`} download>
+            <Film /> Download the {movie}
+          </a>
+        </Button>
+      )}
     </Section>
   )
 }
@@ -296,6 +378,7 @@ export function RenderTab({ info }: { info: ModelInfo | null }) {
         {options.sheet && (
           <NumberField label="Columns" value={options.columns} min={1} max={64} step={1} digits={0} onChange={(columns) => setRender({ columns })} />
         )}
+        <AnimatedOptions options={options} set={setRender} />
         <SwitchRow
           label="Keep the Blender scene"
           hint="Also save the .blend file the frames were rendered from"
@@ -322,6 +405,7 @@ export function RenderBar() {
   const modelFrames = useSettings((s) => s.render.frames)
   const effectFrames = useSettings((s) => s.effect.frames)
   const output = useApp((s) => s.server?.output)
+  const drawing = useApp((s) => Boolean(s.batch?.running && s.batch.kind === 'effect'))
   // A model is rendered by Blender; the frames of an effect are drawn by awd2gltf itself.
   const effect = kind === 'effect'
   if (!effect && (kind !== 'awd' || !found)) return null
@@ -366,7 +450,12 @@ export function RenderBar() {
       {mine && job?.state === 'cancelled' && !error && (
         <p className="mb-2 text-muted-foreground">The render was cancelled. No frames were kept.</p>
       )}
-      <Button className="h-8 w-full font-heading text-[0.95rem] font-semibold" disabled={running} onClick={() => void render()}>
+      <Button
+        className="h-8 w-full font-heading text-[0.95rem] font-semibold"
+        disabled={running || drawing}
+        title={drawing && !running ? 'Every listed effect is being drawn: one render runs at a time' : undefined}
+        onClick={() => void render()}
+      >
         {running ? <LoaderCircle className="animate-spin" /> : null}
         {running ? 'Rendering…' : `Render ${frames === 1 ? '1 frame' : `${frames} frames`}${again ? ' again' : ''}`}
       </Button>

@@ -17,7 +17,7 @@ import {
   type TextureFormat,
 } from './api'
 import { listenToDesktop } from './desktop'
-import { baseName, bytes, extension, kindOf } from './format'
+import { baseName, bytes, extension, kindOf, stem } from './format'
 
 // --- settings: everything the page remembers between visits ----------------
 
@@ -51,8 +51,33 @@ export interface PictureSettings {
   quality: number
 }
 
+/** The frames as one picture that plays, and what is behind them in it. */
+export type AnimatedFormat = 'none' | 'gif' | 'apng' | 'webp'
+export type Matte = 'clear' | 'black' | 'white'
+export interface AnimatedSettings {
+  animated: AnimatedFormat
+  /** Frames a second. */
+  fps: number
+  loop: boolean
+  matte: Matte
+}
+
+const MATTES: Record<Matte, string | null> = { clear: null, black: '#000000', white: '#ffffff' }
+
+/** The part of a render request that asks for the animated picture. */
+function animatedRequest(options: AnimatedSettings, ownSpeed = false) {
+  if (options.animated === 'none') return {}
+  const matte = MATTES[options.matte]
+  return {
+    animated: options.animated,
+    loop: options.loop,
+    ...(ownSpeed ? {} : { fps: options.fps }),
+    ...(matte ? { matte } : {}),
+  }
+}
+
 /** How the frames of a particle effect are drawn. */
-export interface EffectSettings {
+export interface EffectSettings extends AnimatedSettings {
   frames: number
   resolution: number
   margin: number
@@ -60,11 +85,13 @@ export interface EffectSettings {
   padding: number
   sheet: boolean
   columns: number
+  /** Play the animated picture as fast as the effect runs, whatever `fps` says. */
+  ownSpeed: boolean
   backdrop: Backdrop
 }
 
 /** How Blender renders the sprites of a model. */
-export interface RenderSettings {
+export interface RenderSettings extends AnimatedSettings {
   preset: string
   frames: number
   resolution: number
@@ -147,6 +174,11 @@ const defaults = {
     padding: 4,
     sheet: false,
     columns: 6,
+    animated: 'none',
+    ownSpeed: true,
+    fps: 30,
+    loop: true,
+    matte: 'clear',
     backdrop: 'dark',
   } as EffectSettings,
   render: {
@@ -162,6 +194,10 @@ const defaults = {
     crop: true,
     sheet: false,
     columns: 6,
+    animated: 'none',
+    fps: 12,
+    loop: true,
+    matte: 'clear',
     blend: false,
   } as RenderSettings,
   view: {
@@ -668,9 +704,10 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   runBatch: async () => {
     const { kind, query } = get()
-    if (get().batch?.running || kind === 'effect') return
+    // Effects are drawn by render jobs, and the server runs one of those at a time.
+    if (get().batch?.running || (kind === 'effect' && get().job?.state === 'running')) return
     const settings = useSettings.getState()
-    const format = kind === 'model' ? settings.format : settings.picture.format
+    const format = kind === 'model' ? settings.format : kind === 'effect' ? 'png' : settings.picture.format
     batchStopped = false
     const blank: BatchState = {
       kind, format, total: 0, done: 0, converted: 0, failed: [], running: true, current: '',
@@ -680,7 +717,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     try {
       const listing = await api.files(kind, query, 5000)
       files = listing.files
-        .filter((f) => (kind === 'model' ? true : extension(f.path) === 'atf'))
+        .filter((f) => (kind === 'texture' ? extension(f.path) === 'atf' : true))
         .map((f) => f.path)
     } catch (error) {
       set({ batch: { ...blank, running: false, failed: [{ path: '', error: (error as Error).message }] } })
@@ -688,12 +725,14 @@ export const useApp = create<AppStore>()((set, get) => ({
     }
     set({ batch: { ...blank, total: files.length } })
     const options = kind === 'model' ? optionsOf(settings.export, settings.format) : pictureRequest(settings.picture)
+    const drawn = new Map<string, string>()
     for (const path of files) {
       if (batchStopped) break
       set((s) => ({ batch: s.batch && { ...s.batch, current: path } }))
       let failure: { path: string; error: string } | null = null
       try {
-        await api.convert({ path, format, ...options })
+        if (kind !== 'effect') await api.convert({ path, format, ...options })
+        else if (!(await drawEffects(path, settings.effect, drawn))) break // stopped part of the way through
       } catch (error) {
         failure = { path, error: (error as Error).message }
       }
@@ -753,6 +792,7 @@ export const useApp = create<AppStore>()((set, get) => ({
           crop: render.crop,
           blend: render.blend,
           ...(render.sheet ? { sheet_columns: render.columns } : {}),
+          ...animatedRequest(render),
           ...(renderClip ? { animation: renderClip } : {}),
         },
       })
@@ -769,16 +809,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     const { effect } = useSettings.getState()
     set({ renderError: null })
     try {
-      const started = await api.renderEffect({
-        path: selected,
-        ...(effectName ? { effect: effectName } : {}),
-        frames: effect.frames,
-        resolution: effect.resolution,
-        margin: effect.margin,
-        crop: effect.crop,
-        padding: effect.padding,
-        ...(effect.sheet ? { sheet_columns: effect.columns } : {}),
-      })
+      const started = await api.renderEffect({ path: selected, ...(effectName ? { effect: effectName } : {}), ...effectRequest(effect) })
       set({ job: started })
       void watch(started.id)
     } catch (error) {
@@ -876,6 +907,59 @@ function modelRequest(path: string, format?: Format): Omit<ConvertRequest, 'form
 }
 
 /** Ask for a render job until it ends, and say how it went. */
+/** How the frames of an effect are asked for. */
+function effectRequest(effect: EffectSettings) {
+  return {
+    frames: effect.frames,
+    resolution: effect.resolution,
+    margin: effect.margin,
+    crop: effect.crop,
+    padding: effect.padding,
+    ...(effect.sheet ? { sheet_columns: effect.columns } : {}),
+    ...animatedRequest(effect, effect.ownSpeed),
+  }
+}
+
+/**
+ * Draw every effect of one file for a batch, one render job after the other.
+ * `drawn` holds the folders the batch has written, and the file each came from.
+ * False when the batch was stopped before the file was done; throws what went wrong.
+ */
+async function drawEffects(path: string, options: EffectSettings, drawn: Map<string, string>): Promise<boolean> {
+  let members: (string | undefined)[] = [undefined]
+  if (extension(path) === 'zip') {
+    const info = await api.info(path)
+    if (info.type === 'effect' && (info.effects?.length ?? 0) > 1) members = info.effects!
+  }
+  for (const member of members) {
+    if (batchStopped) return false
+    if (member) useApp.setState((s) => ({ batch: s.batch && { ...s.batch, current: `${path}: ${stem(member)}` } }))
+    let job = await api.renderEffect({ path, ...(member ? { effect: member } : {}), ...effectRequest(options) })
+    let asked = false
+    useApp.setState({ job })
+    while (job.state === 'running') {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      if (batchStopped && !asked) {
+        asked = true
+        await api.cancelJob(job.id).catch(() => {})
+      }
+      job = await api.job(job.id)
+      useApp.setState({ job })
+    }
+    if (job.state === 'failed') throw new Error(member ? `${stem(member)}: ${job.error ?? 'not drawn'}` : (job.error ?? 'not drawn'))
+    if (job.state !== 'done') {
+      batchStopped = true // cancelled, here or from the render bar: the batch ends with it
+      return false
+    }
+    // Two files can hold an effect of one name, and the frames of both go to the folder of that name.
+    const folder = job.result?.ref.toLowerCase() ?? ''
+    const before = drawn.get(folder)
+    if (before) throw new Error(`its frames replaced those of ${before}: both effects are named ${job.result?.name}`)
+    drawn.set(folder, path)
+  }
+  return true
+}
+
 async function watch(id: string) {
   if (watched === id) return
   watched = id

@@ -72,8 +72,9 @@ export function FileBrowser() {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [selected, listing])
 
-  const convertible = kind === 'model' ? (listing?.counts.model ?? 0) : (listing?.counts.atf ?? 0)
-  const noun = kind === 'model' ? 'model' : 'ATF texture'
+  const convertible = (kind === 'texture' ? listing?.counts.atf : listing?.counts[kind]) ?? 0
+  const noun = kind === 'model' ? 'model' : kind === 'effect' ? 'effect' : 'ATF texture'
+  const verb = kind === 'effect' ? 'Draw' : 'Convert' // the frames of an effect are drawn, not converted
   const picture = useSettings((s) => s.picture.format)
   const target = kind === 'texture' && picture !== 'png' ? ` to ${PICTURE_FORMATS.find((f) => f.value === picture)?.label}` : ''
   const held = listing?.counts[kind]
@@ -177,13 +178,11 @@ export function FileBrowser() {
         )}
       </div>
 
-      {kind !== 'effect' && (
-        <div className="border-t border-seam p-1.5">
-          <Button variant="secondary" size="sm" className="w-full" disabled={!convertible} onClick={() => open('batch')}>
-            {!convertible && !query ? `Convert all ${noun}s${target}…` : query ? `Convert the ${count(convertible)} matching ${noun}${convertible === 1 ? '' : 's'}${target}…` : `Convert all ${count(convertible)} ${noun}${convertible === 1 ? '' : 's'}${target}…`}
-          </Button>
-        </div>
-      )}
+      <div className="border-t border-seam p-1.5">
+        <Button variant="secondary" size="sm" className="w-full" disabled={!convertible} onClick={() => open('batch')}>
+          {!convertible && !query ? `${verb} all ${noun}s${target}…` : query ? `${verb} the ${count(convertible)} matching ${noun}${convertible === 1 ? '' : 's'}${target}…` : `${verb} all ${count(convertible)} ${noun}${convertible === 1 ? '' : 's'}${target}…`}
+        </Button>
+      </div>
     </section>
   )
 }

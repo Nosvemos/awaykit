@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { REPOSITORY } from '@/lib/actions'
 import { count } from '@/lib/format'
 import { SHORTCUTS } from '@/lib/shortcuts'
-import { FORMATS, PICTURE_FORMATS } from '@/lib/choices'
+import { ANIMATED_NAMES, FORMATS, PICTURE_FORMATS } from '@/lib/choices'
 import { changedExportOptions, useApp, useSettings } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { NumberField, Row, Section, Segmented, SwitchRow } from '@/components/kit'
@@ -328,10 +328,13 @@ export function BatchDialog() {
   const open = useApp((s) => s.dialog === 'batch')
   const setDialog = useApp((s) => s.open)
   const batch = useApp((s) => s.batch)
-  const kind = useApp((s) => s.kind)
+  const shown = useApp((s) => s.kind)
+  const kind = batch?.kind ?? shown // a batch that runs keeps its words when another list is shown
   const query = useApp((s) => s.query)
   const listing = useApp((s) => s.listing)
   const server = useApp((s) => s.server)
+  const rendering = useApp((s) => s.job?.state === 'running')
+  const effect = useSettings((s) => s.effect)
   const runBatch = useApp((s) => s.runBatch)
   const stopBatch = useApp((s) => s.stopBatch)
   const patch = useApp((s) => s.patch)
@@ -339,8 +342,10 @@ export function BatchDialog() {
   const confirmBatch = useSettings((s) => s.confirmBatch)
   const options = useSettings((s) => s.export)
   const changed = changedExportOptions(options)
-  const total = kind === 'model' ? (listing?.counts.model ?? 0) : (listing?.counts.atf ?? 0)
-  const noun = kind === 'model' ? 'model' : 'ATF texture'
+  const total = (kind === 'texture' ? listing?.counts.atf : listing?.counts[kind]) ?? 0
+  const noun = kind === 'model' ? 'model' : kind === 'effect' ? 'effect' : 'ATF texture'
+  const draws = kind === 'effect' // the frames of an effect are drawn by a render job each
+  const also = [effect.sheet && 'a sprite sheet', effect.animated !== 'none' && `an animated ${ANIMATED_NAMES[effect.animated]}`].filter(Boolean)
   const picture = useSettings((s) => s.picture.format)
   const target =
     kind === 'model'
@@ -349,8 +354,8 @@ export function BatchDialog() {
 
   // With the question turned off, opening the dialog starts the work.
   useEffect(() => {
-    if (open && !confirmBatch && !batch) void runBatch()
-  }, [open, confirmBatch, batch, runBatch])
+    if (open && !confirmBatch && !batch && !(draws && rendering)) void runBatch()
+  }, [open, confirmBatch, batch, runBatch, draws, rendering])
 
   const close = () => {
     setDialog(null)
@@ -370,14 +375,22 @@ export function BatchDialog() {
           <>
             <DialogHeader>
               <DialogTitle className="font-heading text-base">
-                Convert {count(total)} {noun}
-                {total === 1 ? '' : 's'} to {target}
+                {draws ? 'Draw' : 'Convert'} {count(total)} {noun}
+                {total === 1 ? '' : 's'}
+                {draws ? '' : ` to ${target}`}
               </DialogTitle>
               <DialogDescription>
-                {query ? `Every ${noun} matching “${query}”` : `Every ${noun} in the folder`} is converted and saved under{' '}
-                <span className="break-all text-foreground">{server?.output}</span>. Files converted before are written again.
+                {query ? `Every ${noun} matching “${query}”` : `Every ${noun} in the folder`} is {draws ? 'drawn as PNG frames' : 'converted'} and saved under{' '}
+                <span className="break-all text-foreground">{server?.output}</span>. {draws ? 'Frames drawn' : 'Files converted'} before are written again.
               </DialogDescription>
             </DialogHeader>
+            {draws && (
+              <p className="text-muted-foreground">
+                Each effect gets {effect.frames === 1 ? '1 frame' : `${count(effect.frames)} frames`} of {effect.resolution} px
+                {also.length ? `, with ${also.join(' and ')}` : ''}, as the frame options say. An archive that holds several effects has every one of them drawn.
+              </p>
+            )}
+            {draws && rendering && <p className="text-mark">A render is running. Wait for it to end, or cancel it, before drawing them all.</p>}
             {kind === 'model' && (
               <p className="text-muted-foreground">
                 {changed
@@ -389,8 +402,8 @@ export function BatchDialog() {
               <Button variant="outline" size="sm" onClick={close}>
                 Cancel
               </Button>
-              <Button size="sm" disabled={!total} onClick={() => void runBatch()}>
-                Convert {count(total)} {noun}
+              <Button size="sm" disabled={!total || (draws && rendering)} onClick={() => void runBatch()}>
+                {draws ? 'Draw' : 'Convert'} {count(total)} {noun}
                 {total === 1 ? '' : 's'}
               </Button>
             </DialogFooter>
@@ -400,7 +413,7 @@ export function BatchDialog() {
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 font-heading text-base">
                 {!batch.running && !stopped && batch.failed.length === 0 && <CircleCheck className="size-4 text-ok" />}
-                {batch.running ? `Converting to ${target}` : stopped ? 'Stopped' : 'Converted'}
+                {batch.running ? (draws ? 'Drawing the effects' : `Converting to ${target}`) : stopped ? 'Stopped' : draws ? 'Drawn' : 'Converted'}
               </DialogTitle>
               <DialogDescription className="truncate">
                 {batch.running ? batch.current || 'Listing the files…' : `Saved under ${server?.output}`}
@@ -413,7 +426,7 @@ export function BatchDialog() {
                   <span className="text-foreground">{count(batch.done)}</span> of {count(batch.total)}
                 </span>
                 <span>
-                  {count(batch.converted)} converted
+                  {count(batch.converted)} {draws ? 'drawn' : 'converted'}
                   {batch.failed.length > 0 && <span className="text-destructive">, {count(batch.failed.length)} failed</span>}
                 </span>
               </div>

@@ -8,10 +8,7 @@ export const REPOSITORY = 'https://github.com/Nosvemos/awd2gltf'
 
 export const actions = {
   convert: () => void useApp.getState().convert(),
-  batch: () => {
-    // Effects are drawn one at a time: there is no batch of them.
-    if (useApp.getState().kind !== 'effect') useApp.getState().open('batch')
-  },
+  batch: () => useApp.getState().open('batch'),
   refresh: () => void useApp.getState().loadFiles(),
   showRender: () => useApp.getState().showRender(),
   openInBlender: () => void useApp.getState().openInBlender(),

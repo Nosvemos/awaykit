@@ -32,7 +32,8 @@ and the particle effects (`.awp`, or a `.zip` that holds one) under the
 folder, on three tabs and grouped by subfolder. Search matches every word
 against the path; <kbd>/</kbd> jumps to the search box and the arrow keys
 open the previous or next file. The button at the bottom converts every listed
-model (or every ATF texture), or only the ones that match the search.
+model (or every ATF texture), or only the ones that match the search. On the
+effects tab it draws the frames of every listed effect instead.
 
 **Viewport** (centre). A model opens in a 3D view: drag to orbit, scroll to
 zoom, right-drag to pan. The bar above it holds
@@ -140,7 +141,7 @@ model gets a folder of its own: `awd2gltf-out/models/ship/ship.gltf`.
 | <kbd>/</kbd>                                 | Search the file list                |
 | <kbd>↑</kbd> <kbd>↓</kbd>                    | Previous or next file               |
 | <kbd>Ctrl</kbd> <kbd>Enter</kbd>             | Convert the open file               |
-| <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Enter</kbd> | Convert every listed file      |
+| <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Enter</kbd> | Convert every listed file, or draw every listed effect |
 | <kbd>F</kbd>                                 | Frame the model                     |
 | <kbd>1</kbd> <kbd>3</kbd> <kbd>7</kbd>       | Front, right, top view (with <kbd>Shift</kbd>: back, left, bottom) |
 | <kbd>5</kbd>                                 | Perspective or orthographic         |
@@ -160,8 +161,9 @@ a button to look again after installing it.
 **Sprites.** Choose a look (**Studio**, **Unlit** or **Away3D**, the presets
 of [`awd2gltf render`](rendering.md)), the renderer and its samples, the number
 of frames and their size, the animation clip the model plays while it turns,
-the camera, and what is written: cropped frames, a sprite sheet, the Blender
-scene. **Render** starts Blender in the background. The bar shows the frame
+the camera, and what is written: cropped frames, a sprite sheet, an animated
+picture (GIF, APNG or WebP, with its speed, whether it loops and the colour
+behind it) and the Blender scene. **Render** starts Blender in the background. The bar shows the frame
 being drawn and can cancel the render; the status bar shows it too, so you can
 go on working on other files. One render runs at a time, and it survives a
 reload of the page.
@@ -196,14 +198,25 @@ The right panel has two tabs:
   size, and the margin around the particles (above 1 leaves room, below 1
   comes closer). **Crop to the effect** trims every frame to what the
   particles cover, with a padding; **Sprite sheet** also writes all frames
-  into one picture. **Render** draws the frames as PNG files with a clear
-  background into `<effect>_frames/` in the output folder. The bar shows the
+  into one picture, and **Animated picture** writes them as one GIF, APNG or
+  WebP file that plays by itself: at the speed of the effect or one you set,
+  looping or once, over a clear, black or white background. **Render** draws
+  the frames as PNG files with a clear background into `<effect>_frames/` in
+  the output folder. The bar shows the
   frame being drawn and can cancel it; the frames then play at the top of the
   tab, with a download of everything as a zip.
 - **File**: how long the effect runs, and its layers with their particle
   count, blend mode and texture. A texture that was not found is named
   (its particles are drawn as soft white dots), and so is anything in the
   effect that the simulation does not know.
+
+**Draw all effects…** at the bottom of the list (or the ones that match the
+search) draws every effect with the options of the Frames tab, one after the
+other, with a count of the ones done and a list of the ones that failed. An
+archive that holds several effects has every one of them drawn, into a folder
+named after the archive. Two files that hold an effect of the same name write
+to the same folder; the second one is reported, since its frames replace the
+first's. It cannot start while a render runs.
 
 An archive with more than one effect shows a list to choose from. Textures
 are looked for as [`awd2gltf particles`](cli.md#particles) does, by file
@@ -340,7 +353,7 @@ It answers at once with a job, which `GET /api/job?id=` reports on until its
     "ref": "@out/models/ship_render", "name": "ship",
     "frames": ["@out/models/ship_render/ship_0001.png", "..."],
     "size": [212, 180], "sheet": "@out/models/ship_render/ship_sheet.png",
-    "points": null, "blend": null
+    "animated": null, "fps": 12, "points": null, "blend": null
   }
 }
 ```
@@ -367,6 +380,11 @@ the one above (its `result` has `points` and `blend` set to `null`):
 
 `frames` goes up to 1000 and `resolution` up to 4096 here; `sheet_columns`
 of 0 writes no sprite sheet, and `effect` names one effect of an archive.
+`animated` (`"gif"`, `"apng"` or `"webp"`) also writes an animated picture,
+with `fps` (the effect's own speed when left out), `loop` and `matte` as the
+command has them; the same four keys go into `render` of `/api/render`. The
+result's `animated` is the picture's reference and `fps` the speed the
+frames play at.
 
 ## Working on the page
 

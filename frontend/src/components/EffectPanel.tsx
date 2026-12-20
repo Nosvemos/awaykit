@@ -5,7 +5,7 @@ import { baseName, bytes, count, extension, num, stem } from '@/lib/format'
 import { changedEffectOptions, useApp, useSettings } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { Fact, NumberField, Section, SwitchRow, Tip } from '@/components/kit'
-import { Sprites } from '@/components/RenderPanel'
+import { AnimatedOptions, Sprites } from '@/components/RenderPanel'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
@@ -87,6 +87,7 @@ export function EffectTab({ info }: { info: EffectInfo | null }) {
         {options.sheet && (
           <NumberField label="Columns" value={options.columns} min={1} max={64} step={1} digits={0} onChange={(columns) => setEffect({ columns })} />
         )}
+        <AnimatedOptions options={options} set={setEffect} ownSpeed={Math.min(100, Math.max(0.1, rate || 12))} />
         <p className="text-[0.86rem] text-muted-foreground">The frames are PNG files with a clear background. No Blender is needed.</p>
       </Section>
     </>

@@ -48,7 +48,7 @@ export function StatusBar() {
         {batch?.running && (
           <button onClick={() => open('batch')} className="flex items-center gap-1.5 text-foreground outline-none hover:text-mark focus-visible:text-mark">
             <LoaderCircle className="size-3 animate-spin text-mark" />
-            Converting {count(batch.done)} of {count(batch.total)}
+            {batch.kind === 'effect' ? 'Drawing' : 'Converting'} {count(batch.done)} of {count(batch.total)}
           </button>
         )}
         {job?.state === 'running' && (
