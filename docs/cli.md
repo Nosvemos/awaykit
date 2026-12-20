@@ -42,6 +42,15 @@ six images of a sky box are inside a `glb` and beside a `gltf`, as
 the format) or a folder (`-o out/`). Without `-o`, results are written next to
 each input.
 
+Nothing that was read is written over, and no two results share a name:
+
+- Textures beside a `gltf` or `obj` are named after the output file
+  (`ship_base_color.png`, or `ship_hull_base_color.png` for a material
+  `hull`). One that would take the name of a source picture gets `_2`.
+- Two inputs of one name that go into one folder (`convert -r a b -o out`
+  with a `ship.awd` in both) become `ship` and `ship_2`, with a warning.
+  `render`, `particles` and `textures` do the same.
+
 **Texture options**
 
 | Option                     | Meaning                                                          |

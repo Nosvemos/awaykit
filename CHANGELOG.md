@@ -116,6 +116,20 @@ All notable changes to this project are documented here. The format follows
 - Blender add-on and `awd2gltf open`: light strengths are translated into
   Blender's units, and the file's active camera becomes the scene's camera.
 
+### Changed
+
+- The pictures written beside a `.gltf` or `.obj` file are named after that
+  file, as its `.bin` and `.mtl` are: `-o red.gltf` writes
+  `red_base_color.png`. They were named after the model inside the AWD file,
+  so two conversions of one model into one folder shared their pictures.
+- Two inputs of one name written into one folder (`convert -r a b -o out`
+  with a `ship.awd` in both) are both kept: the later one is written as
+  `ship_2`, with a warning. The same holds for `render`, `particles` and
+  `textures`. The later one replaced the earlier one without a word.
+- `particles --frames`, `--resolution`, `--margin`, `--padding` and
+  `--sheet-columns`, `textures --mip` and `ui --port` refuse a number out of
+  range as a usage error (exit code 2) instead of failing later.
+
 ### Fixed
 
 - ATF: PVRTC packed with LZMA + JPEG-XR in a texture without alpha came out
@@ -135,9 +149,45 @@ All notable changes to this project are documented here. The format follows
 - `awd2gltf render` on an AWD file stopped with "origin must be one of keep,
   center, base": its `--origin` (the corner the marker coordinates count
   from) was taken for the model origin of `convert`.
+- Converting to `gltf` or `obj` beside the source could write over the
+  model's own textures: a picture that would take the name of a file that
+  was read now gets `_2`.
+- OBJ: faces had the wrong texture coordinates after a mesh without any.
+- AWD files that are damaged or odd convert to a valid file with a warning
+  instead of an invalid one or a crash: a node that is its own ancestor, two
+  objects of one block id, geometry without triangles (it becomes an empty
+  node), positions, colours or light values that are not numbers, a mesh
+  node scaled to nothing, and trees more than a thousand nodes deep.
+- A marker (`--marker`) with children moved them along when it went to the
+  middle of its mesh.
+- A skeleton animation was cut at its first missing pose when its frames
+  could be read in two ways.
+- AWD: packed data that ends early, or that unpacks to more than 1 GiB, is
+  reported as a damaged file. Text AWD files with a field that is no number
+  are reported the same way.
+- Command line: a file that cannot be written (a full disk, a file where the
+  output folder should be) fails that input only, and `--json` still prints
+  its report. `info --json` prints a failure as JSON too. `particles
+  --effect` on a single `.awp` file and `open` without a model are errors.
+- Web interface: the preview of a model or an effect follows a texture that
+  is found by its name and changes, appears or goes away.
+- Web interface: downloading a file whose name has letters beyond Latin-1
+  (`gemi_şablon.png`) failed.
+- `ui --host ::1` could not start, and `ui --host 0.0.0.0` refused every
+  request that named the machine's address.
+- Output files are written through a temporary file of their own, so two
+  conversions into one folder at once cannot mix their files.
 
 ### Security
 
+- Web interface: a page of another site, open in the same browser, could
+  have the local server look up a folder or a network path of its choosing.
+  Requests to the API that come from another site are now refused, whatever
+  their method.
+- Web interface: a web page or an SVG drawing among the served files was
+  shown at the address of the interface itself, where its script could use
+  the API. Such files are now only downloaded, and no served file runs
+  scripts.
 - The desktop application builds on Tauri 2.13, whose Linux libraries use
   glib 0.22. glib 0.18 had an unsound string iterator
   ([GHSA-wrw7-89jp-8q8g](https://github.com/advisories/GHSA-wrw7-89jp-8q8g)).
