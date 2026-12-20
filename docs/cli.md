@@ -1,0 +1,164 @@
+# Command line reference
+
+```
+awd2gltf [--version] COMMAND [options] ...
+```
+
+`python -m awd2gltf` works the same way when the `awd2gltf` script is not on
+`PATH`.
+
+Conventions shared by all commands:
+
+- An input can be a file or a folder. Folders are searched for files of the
+  right kind; add `-r/--recursive` to include subfolders.
+- `--json` prints one JSON report to stdout instead of the human-readable
+  progress lines. `-q/--quiet` prints errors only.
+- A failing input does not stop the run. The exit status is `0` when every
+  input succeeded, `1` when at least one failed and `2` for usage errors
+  (unknown options, invalid values).
+
+---
+
+## `convert`
+
+```
+awd2gltf convert INPUT [INPUT ...] [-o PATH] [-f {glb,gltf,obj}] [-r]
+```
+
+Converts AWD models to:
+
+| Format | Output                                                                            |
+|--------|-----------------------------------------------------------------------------------|
+| `glb`  | one binary glTF file with geometry, textures and animations inside (default)      |
+| `gltf` | `name.gltf` + `name.bin` + PNG textures, all next to each other                   |
+| `obj`  | `name.obj` + `name.mtl` + PNG textures; static geometry only, no animations       |
+
+`-o` is either a file (`-o ship.glb`, one input only; the extension also picks
+the format) or a folder (`-o out/`). Without `-o`, results are written next to
+each input.
+
+**Texture options**
+
+| Option                     | Meaning                                                          |
+|----------------------------|------------------------------------------------------------------|
+| `-t DIR`, `--textures-dir` | Extra folder to search for textures. Repeatable. The model's own folder is always searched first. |
+| `--texture CHANNEL=FILE`   | Use `FILE` for one channel, e.g. `--texture diffuse=red.png`. `CHANNEL=none` drops the channel. |
+| `--no-texture-search`      | Use only textures the AWD file links itself.                     |
+
+Channels: `diffuse`, `normal`, `specular`, `emissive` (alias `glow`),
+`ambient` (alias `ao`), `alpha`, `metallic`, `roughness`. See the README for
+the file names that are recognised.
+
+**Scene options**
+
+| Option               | Meaning                                                                  |
+|----------------------|--------------------------------------------------------------------------|
+| `--markers PREFIX`   | Nodes whose name starts with `PREFIX` become empty nodes (attachment points) instead of meshes. Comma separated or repeatable. |
+| `--exclude PATTERN`  | Leave out nodes whose name matches a glob (`shadow*`) or contains the text, with their children. |
+| `--clip NAME`        | Export only this animation clip. Repeatable.                             |
+| `--no-animations`    | Export static geometry only.                                             |
+
+**Model options**
+
+| Option                      | Meaning                                                           |
+|-----------------------------|-------------------------------------------------------------------|
+| `--scale FACTOR`            | Scale the model, e.g. `0.01` for centimetres to metres. AWD has no unit; glTF means metres. |
+| `--origin keep\|center\|base` | Keep the file's origin (default), or move the model so the origin is at the centre of its bounding box or at the middle of its base. |
+| `--recompute-normals`       | Replace the file's normals with smooth ones computed from the triangles. |
+| `--double-sided`            | Make every material double-sided.                                 |
+| `--unlit`                   | Write shadeless materials (`KHR_materials_unlit`).                |
+| `--max-texture-size PIXELS` | Shrink textures whose longer side is larger than this.            |
+
+A value that cannot be used (`--scale 0`) is a usage error: nothing is
+converted and the exit status is 2.
+
+Examples:
+
+```bash
+awd2gltf convert ship.awd                       # ship.glb next to the input
+awd2gltf convert models/ -r -o out/ -f gltf     # a whole tree
+awd2gltf convert ship.awd -o ship.obj           # OBJ + MTL
+awd2gltf convert ship.awd -t ../textures --texture specular=none
+awd2gltf convert ship.awd --markers engine_,laser_ --exclude "*_lod1"
+awd2gltf convert ship.awd --scale 0.01 --origin base --max-texture-size 1024
+```
+
+## `info`
+
+```
+awd2gltf info INPUT [--json] [-t DIR]
+```
+
+Describes one file:
+
+- **AWD**: version, compression, counts, bounds, the node tree, materials and
+  the textures that would be used, animation clips, skipped block types and
+  metadata (exporter name and version).
+- **ATF**: format, size, mip levels, whether it is a cube map.
+- **AWP / ZIP**: the effect's layers, textures, particle counts and duration.
+
+## `textures`
+
+```
+awd2gltf textures INPUT [INPUT ...] [-o DIR] [-r]
+```
+
+Decodes ATF textures to PNG (mip level 0). Without `-o`, each PNG is written
+next to its ATF file.
+
+## `render`
+
+```
+awd2gltf render INPUT [INPUT ...] [-o DIR] [-p {studio,unlit,away3d}] [options]
+```
+
+Renders turntable sprite frames with Blender. Inputs can be AWD models or any
+`.glb`/`.gltf` file. Takes every `convert` texture and scene option, plus many
+camera, light and output options; see [rendering.md](rendering.md).
+
+## `particles`
+
+```
+awd2gltf particles INPUT [INPUT ...] [-o DIR] [--frames N] [--resolution PX]
+                   [--margin M] [--crop] [--padding PX] [--sheet-columns N]
+                   [--effect NAME] [-t DIR]
+```
+
+Simulates Away3D particle effects and draws them to PNG frames. Inputs are
+`.awp` files or `.zip` archives that hold an effect and its textures. When an
+archive holds several effects, `--effect` picks one (the default is the
+first).
+
+| Option             | Default | Meaning                                         |
+|--------------------|---------|-------------------------------------------------|
+| `--frames`         | 30      | Frames across the effect's duration             |
+| `--resolution`     | 256     | Frame width and height in pixels                |
+| `--margin`         | 1.2     | Framing around the effect (>1 zooms out)        |
+| `--crop`           | off     | Crop all frames to the same tight box           |
+| `--padding`        | 4       | Pixels kept around the cropped box              |
+| `--sheet-columns`  | —       | Also write a sprite sheet with this many columns |
+
+Effect textures are found by file name inside the archive, next to the effect
+and in `-t` folders. A missing texture is drawn as a soft white dot and
+reported as a warning.
+
+## `ui`
+
+```
+awd2gltf ui [DIR] [-o DIR] [-t DIR] [--host HOST] [--port PORT] [--no-browser]
+```
+
+Serves a web page for the files in `DIR` (default: the current folder) on
+`http://localhost:8765` and opens it in a browser: browse, inspect models and
+textures, set the export options, convert. See [web-ui.md](web-ui.md).
+
+## `doctor`
+
+Prints the versions of Python, numpy, Pillow and imagecodecs, and where
+Blender was found (or why not). Use it first when something does not work.
+
+## Environment variables
+
+| Variable  | Meaning                                                  |
+|-----------|----------------------------------------------------------|
+| `BLENDER` | Path to the Blender executable, used when `--blender` is not given |
