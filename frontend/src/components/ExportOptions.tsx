@@ -1,0 +1,101 @@
+import type { Origin } from '@/lib/api'
+import { FORMATS } from '@/lib/choices'
+import { useSettings } from '@/lib/store'
+import { NumberField, Row, Section, Segmented, SwitchRow } from '@/components/kit'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+
+const ORIGINS: { value: Origin; label: string; title: string }[] = [
+  { value: 'keep', label: 'Keep', title: 'Leave the model where the file puts it' },
+  { value: 'center', label: 'Centre', title: 'Move the middle of the model to the origin' },
+  { value: 'base', label: 'Base', title: 'Stand the model on the origin, centred' },
+]
+
+const TEXTURE_SIZES = [0, 4096, 2048, 1024, 512, 256]
+
+export function FormatPicker() {
+  const format = useSettings((s) => s.format)
+  const set = useSettings((s) => s.set)
+  return (
+    <>
+      <Segmented label="Format" value={format} onChange={(value) => set({ format: value })} options={FORMATS} />
+      <p className="text-[0.86rem] text-muted-foreground">{FORMATS.find((f) => f.value === format)?.note}</p>
+    </>
+  )
+}
+
+/** The conversion options, shared by the Export tab and the settings. */
+export function ExportOptionsForm({ hiddenCount }: { hiddenCount?: number }) {
+  const options = useSettings((s) => s.export)
+  const format = useSettings((s) => s.format)
+  const setExport = useSettings((s) => s.setExport)
+  const obj = format === 'obj'
+  return (
+    <>
+      <Section title="Transform">
+        <NumberField
+          label="Scale"
+          value={options.scale}
+          min={0.001}
+          max={1000}
+          step={options.scale >= 10 ? 1 : options.scale >= 1 ? 0.1 : 0.01}
+          digits={3}
+          unit="×"
+          onChange={(scale) => setExport({ scale })}
+        />
+        <Row label="Origin" hint="Where the model sits in the exported file">
+          <Segmented label="Origin" value={options.origin} onChange={(origin) => setExport({ origin })} options={ORIGINS} />
+        </Row>
+      </Section>
+      <Section title="Geometry">
+        <SwitchRow
+          label="Recompute normals"
+          hint="Replace the stored normals with smooth ones worked out from the triangles"
+          checked={options.recomputeNormals}
+          onChange={(recomputeNormals) => setExport({ recomputeNormals })}
+        />
+        <SwitchRow
+          label={hiddenCount ? `Leave out hidden objects (${hiddenCount})` : 'Leave out hidden objects'}
+          hint="Objects hidden in the outliner are not written to the file"
+          checked={options.skipHidden}
+          onChange={(skipHidden) => setExport({ skipHidden })}
+        />
+      </Section>
+      <Section title="Materials">
+        <SwitchRow
+          label="Find textures by file name"
+          hint="When a material names no texture file, look for one whose name matches the model"
+          checked={options.findTextures}
+          onChange={(findTextures) => setExport({ findTextures })}
+        />
+        <SwitchRow
+          label="Double-sided"
+          hint="Draw both faces of every triangle"
+          checked={options.doubleSided}
+          onChange={(doubleSided) => setExport({ doubleSided })}
+          disabled={obj}
+        />
+        <SwitchRow
+          label="Unlit"
+          hint="Show textures at full brightness, ignoring lights (KHR_materials_unlit)"
+          checked={options.unlit}
+          onChange={(unlit) => setExport({ unlit })}
+          disabled={obj}
+        />
+        <Row label="Texture size" hint="Shrink larger textures so their longer side fits">
+          <Select value={String(options.maxTextureSize)} onValueChange={(v) => setExport({ maxTextureSize: Number(v) })}>
+            <SelectTrigger size="sm" aria-label="Largest texture size" className="w-full bg-field px-2 text-[0.86rem] data-[size=sm]:h-6 dark:bg-field">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {TEXTURE_SIZES.map((size) => (
+                <SelectItem key={size} value={String(size)}>
+                  {size ? `Up to ${size} px` : 'Original'}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Row>
+      </Section>
+    </>
+  )
+}

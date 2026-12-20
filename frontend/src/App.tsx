@@ -1,0 +1,297 @@
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { usePanelRef } from 'react-resizable-panels'
+import { actions } from '@/lib/actions'
+import { baseName, count, extension } from '@/lib/format'
+import { useApp, useSettings, type Panels, type ViewDirection } from '@/lib/store'
+import { useThemeClass } from '@/lib/theme'
+import { CommandPalette } from '@/components/CommandPalette'
+import { AboutDialog, BatchDialog, SettingsDialog, ShortcutsDialog } from '@/components/Dialogs'
+import { FileBrowser } from '@/components/FileBrowser'
+import { Segmented } from '@/components/kit'
+import { Outliner } from '@/components/Outliner'
+import { Properties } from '@/components/Properties'
+import { StatusBar } from '@/components/StatusBar'
+import { Timeline } from '@/components/Timeline'
+import { Logo, TopBar } from '@/components/TopBar'
+import { Kbd } from '@/components/ui/kbd'
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { Toaster } from '@/components/ui/sonner'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { TextureView } from '@/components/viewport/TextureView'
+import { Viewport } from '@/components/viewport/Viewport'
+
+const VIEW_KEYS: Record<string, [ViewDirection, ViewDirection]> = {
+  Digit1: ['front', 'back'],
+  Numpad1: ['front', 'back'],
+  Digit3: ['right', 'left'],
+  Numpad3: ['right', 'left'],
+  Digit7: ['top', 'bottom'],
+  Numpad7: ['top', 'bottom'],
+}
+
+function onKey(event: KeyboardEvent) {
+  const app = useApp.getState()
+  const control = event.ctrlKey || event.metaKey
+  const key = event.key.toLowerCase()
+  if (control && key === 'k') {
+    event.preventDefault()
+    app.open(app.dialog === 'palette' ? null : 'palette')
+    return
+  }
+  if (app.dialog) return
+  if (control && key === ',') {
+    event.preventDefault()
+    app.open('settings')
+    return
+  }
+  if (control && event.key === 'Enter') {
+    event.preventDefault()
+    if (event.shiftKey) actions.batch()
+    else actions.convert()
+    return
+  }
+  const target = event.target as HTMLElement
+  const typing = target.closest('input, textarea, select, [contenteditable="true"], [role="menu"], [role="listbox"][data-radix-select-viewport]')
+  if (typing || control) return
+  const run = (action: () => void) => {
+    event.preventDefault()
+    action()
+  }
+  if (event.code in VIEW_KEYS) return run(() => app.viewer?.look(VIEW_KEYS[event.code][event.shiftKey ? 1 : 0]))
+  if (event.altKey) {
+    if (key === 'h') run(actions.showAll)
+    return
+  }
+  // Space and the arrows belong to a focused button, slider or tree row.
+  const onControl = target.closest('button, [role="slider"], [role="spinbutton"], [role="tab"], [role="treeitem"], a')
+  switch (event.key) {
+    case '/':
+      return run(actions.focusSearch)
+    case '?':
+      return run(() => app.open('shortcuts'))
+    case 'ArrowDown':
+      return onControl && !target.closest('[role="option"]') ? undefined : run(() => app.step(1))
+    case 'ArrowUp':
+      return onControl && !target.closest('[role="option"]') ? undefined : run(() => app.step(-1))
+    case ' ':
+      return onControl ? undefined : run(actions.togglePlay)
+    case 'Home':
+      return run(actions.rewind)
+    case 'Escape':
+      return app.selectedNode ? run(() => app.patch({ selectedNode: null })) : undefined
+    case '[':
+      return run(() => useSettings.getState().togglePanel('files'))
+    case ']':
+      return run(() => useSettings.getState().togglePanel('side'))
+  }
+  switch (key) {
+    case 'f':
+      return run(() => app.viewer?.frame())
+    case '5':
+      return run(() => actions.toggleView('ortho'))
+    case 'z':
+      return run(actions.nextShading)
+    case 'g':
+      return run(() => actions.toggleView('grid'))
+    case 't':
+      return run(() => actions.toggleView('turntable'))
+    case 'h':
+      return target.closest('[role="treeitem"]') ? undefined : run(actions.hideSelected)
+  }
+}
+
+/** Tie a collapsible panel to its on/off setting, in both directions. */
+function usePanel(panel: keyof Panels) {
+  const open = useSettings((s) => s.panels[panel])
+  const ref = usePanelRef()
+  useEffect(() => {
+    const handle = ref.current
+    if (!handle) return
+    if (open && handle.isCollapsed()) handle.expand()
+    if (!open && !handle.isCollapsed()) handle.collapse()
+  }, [open, ref])
+  const onResize = (_size: unknown, _id: unknown, previous: unknown) => {
+    // Dragging a panel shut, or open again, flips the setting too.
+    if (previous === undefined || !ref.current) return
+    const shown = !ref.current.isCollapsed()
+    if (shown !== useSettings.getState().panels[panel]) useSettings.getState().togglePanel(panel)
+  }
+  return { panelRef: ref, onResize, collapsible: true, collapsedSize: 0 }
+}
+
+function Welcome() {
+  const offline = useApp((s) => s.offline)
+  const listing = useApp((s) => s.listing)
+  const server = useApp((s) => s.server)
+  const empty = listing !== null && listing.counts.model + listing.counts.texture === 0
+  return (
+    <div className="viewport-slate grid size-full place-items-center p-8">
+      <div className="max-w-md animate-rise text-center text-white/85">
+        <Logo className="mx-auto size-10 text-mark" />
+        {offline ? (
+          <>
+            <h1 className="mt-4 font-heading text-xl font-semibold">The server is not answering</h1>
+            <p className="mt-1.5 text-white/65">
+              This page talks to the awd2gltf program on your computer. Start it again with <Kbd>awd2gltf ui</Kbd> and reload.
+            </p>
+          </>
+        ) : empty ? (
+          <>
+            <h1 className="mt-4 font-heading text-xl font-semibold">No models or textures here</h1>
+            <p className="mt-1.5 text-white/65">
+              <span className="break-all">{server?.root}</span> holds no .awd, .atf, .png or .jpg files. Start the program on another
+              folder: <Kbd>awd2gltf ui path/to/assets</Kbd>
+            </p>
+          </>
+        ) : (
+          <>
+            <h1 className="mt-4 font-heading text-xl font-semibold">Choose a file to open</h1>
+            <p className="mt-1.5 text-white/65">
+              {listing
+                ? `${count(listing.counts.model)} models and ${count(listing.counts.texture)} textures are in this folder. Pick one from the list to look at it and convert it.`
+                : 'Reading the folder…'}
+            </p>
+            <p className="mt-5 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-white/55">
+              <span className="flex items-center gap-1.5">
+                <Kbd>Ctrl K</Kbd> search
+              </span>
+              <span className="flex items-center gap-1.5">
+                <Kbd>↑</Kbd>
+                <Kbd>↓</Kbd> browse
+              </span>
+              <span className="flex items-center gap-1.5">
+                <Kbd>?</Kbd> all shortcuts
+              </span>
+            </p>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function Stage() {
+  const selected = useApp((s) => s.selected)
+  const showTimeline = useSettings((s) => s.panels.timeline)
+  if (!selected) return <Welcome />
+  const model = extension(selected) === 'awd'
+  return (
+    <div className="flex size-full flex-col">
+      <div className="min-h-0 flex-1">{model ? <Viewport path={selected} /> : <TextureView key={selected} path={selected} />}</div>
+      {model && showTimeline && <Timeline />}
+    </div>
+  )
+}
+
+function Side() {
+  const selected = useApp((s) => s.selected)
+  if (!selected) {
+    return (
+      <div className="grid size-full place-items-center bg-card p-6 text-center text-muted-foreground">
+        Open a file to see what is inside it and how it will be converted.
+      </div>
+    )
+  }
+  if (extension(selected) !== 'awd') return <Properties />
+  return (
+    <ResizablePanelGroup orientation="vertical">
+      <ResizablePanel id="outliner" defaultSize="34%" minSize={90}>
+        <Outliner />
+      </ResizablePanel>
+      <ResizableHandle className="bg-seam" />
+      <ResizablePanel id="properties" minSize={200}>
+        <Properties />
+      </ResizablePanel>
+    </ResizablePanelGroup>
+  )
+}
+
+const narrow = window.matchMedia('(max-width: 760px)')
+const watchNarrow = (notify: () => void) => {
+  narrow.addEventListener('change', notify)
+  return () => narrow.removeEventListener('change', notify)
+}
+
+type Pane = 'files' | 'view' | 'details'
+
+/** A narrow window shows one pane at a time: the list, the view or the details. */
+function Compact() {
+  const selected = useApp((s) => s.selected)
+  const [chosen, setChosen] = useState<{ pane: Pane; selected: string | null }>({ pane: 'files', selected: null })
+  // Opening a file moves to the view; after that the choice is the user's.
+  const pane = chosen.selected === selected ? chosen.pane : selected ? 'view' : 'files'
+  return (
+    <div className="flex size-full flex-col">
+      <div className="shrink-0 border-b border-seam bg-bar p-1.5">
+        <Segmented
+          label="Pane"
+          value={pane}
+          onChange={(next) => setChosen({ pane: next, selected })}
+          options={[
+            { value: 'files', label: 'Files' },
+            { value: 'view', label: 'View' },
+            { value: 'details', label: 'Details' },
+          ]}
+        />
+      </div>
+      <div className="min-h-0 flex-1">{pane === 'files' ? <FileBrowser /> : pane === 'view' ? <Stage /> : <Side />}</div>
+    </div>
+  )
+}
+
+function Workspace({ isModel }: { isModel: boolean }) {
+  const files = usePanel('files')
+  const side = usePanel('side')
+  return (
+    <ResizablePanelGroup orientation="horizontal">
+      <ResizablePanel id="files" defaultSize={264} minSize={190} maxSize={480} {...files}>
+        <FileBrowser />
+      </ResizablePanel>
+      <ResizableHandle className="bg-seam" />
+      <ResizablePanel id="stage" minSize={280}>
+        <Stage />
+      </ResizablePanel>
+      <ResizableHandle className="bg-seam" />
+      <ResizablePanel id="side" defaultSize={312} minSize={250} maxSize={540} {...side}>
+        <div key={isModel ? 'model' : 'other'} className="size-full">
+          <Side />
+        </div>
+      </ResizablePanel>
+    </ResizablePanelGroup>
+  )
+}
+
+export default function App() {
+  useThemeClass()
+  const compact = useSyncExternalStore(watchNarrow, () => narrow.matches)
+  const selected = useApp((s) => s.selected)
+  const isModel = selected !== null && extension(selected) === 'awd'
+
+  useEffect(() => {
+    void useApp.getState().boot()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  useEffect(() => {
+    document.title = selected ? `${baseName(selected)} – awd2gltf` : 'awd2gltf'
+  }, [selected])
+
+  return (
+    <TooltipProvider delayDuration={350}>
+      <div className="flex h-dvh flex-col bg-background text-foreground">
+        <TopBar />
+        <main className="min-h-0 flex-1">
+          {compact ? <Compact /> : <Workspace isModel={isModel} />}
+        </main>
+        <StatusBar />
+      </div>
+      <CommandPalette />
+      <SettingsDialog />
+      <ShortcutsDialog />
+      <AboutDialog />
+      <BatchDialog />
+      <Toaster position="top-center" offset={44} />
+    </TooltipProvider>
+  )
+}
