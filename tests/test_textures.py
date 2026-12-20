@@ -1,4 +1,6 @@
 """Finding texture files by name and repacking them for glTF."""
+import os
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -51,6 +53,15 @@ def test_first_folder_wins_and_single_file_fallback(tmp_path):
     assert tex.find_textures("crate", [near, far]) == {"diffuse": far / "crate.png"}
     assert tex.find_textures("nothing", [near, far]) == {}
 
+
+
+def test_a_texture_added_later_is_found_even_if_the_folder_time_stays(tmp_path):
+    """Windows can report a folder's old modified time after a file is added."""
+    assert tex.find_textures("crate", [tmp_path]) == {}
+    before = os.stat(tmp_path)
+    _image(tmp_path / "crate.png")
+    os.utime(tmp_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert tex.find_textures("crate", [tmp_path]) == {"diffuse": tmp_path / "crate.png"}
 
 def test_resolve_url(tmp_path):
     (tmp_path / "skins").mkdir()

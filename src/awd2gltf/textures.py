@@ -17,7 +17,6 @@ import io
 import os
 import re
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -68,20 +67,13 @@ def parse_channel(name: str) -> str:
     raise OptionError(f"unknown texture channel '{name}' (choose from {', '.join(CHANNELS)})")
 
 
-@lru_cache(maxsize=64)
-def _listing(directory: str, _mtime: float) -> tuple[str, ...]:
+def _files(directory: Path) -> tuple[str, ...]:
+    # Not cached: a folder's modified time is not a safe cache key, because
+    # Windows can report a stale one and a newly added texture would be missed.
     try:
         return tuple(os.listdir(directory))
     except OSError:
         return ()
-
-
-def _files(directory: Path) -> tuple[str, ...]:
-    try:
-        mtime = directory.stat().st_mtime
-    except OSError:
-        return ()
-    return _listing(str(directory), mtime)
 
 
 def image_size(path: Path) -> tuple[int, int]:
