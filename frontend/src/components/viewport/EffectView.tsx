@@ -32,6 +32,9 @@ export function EffectView({ path }: { path: string }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [error, setError] = useState<{ key: string; text: string } | null>(null)
   const [at, setAt] = useState(0)
+  // The picture of the frames is large: it is given back as soon as it is not shown.
+  const held = useRef<ImageBitmap | null>(null)
+  useEffect(() => () => held.current?.close(), [])
   // The frames on screen are the ones a render writes, only smaller.
   const frames = Math.min(options.frames, MOST_FRAMES)
   const resolution = Math.max(32, Math.min(options.resolution, LARGEST))
@@ -46,7 +49,9 @@ export function EffectView({ path }: { path: string }) {
         .then(async ({ sheet, ...facts }) => {
           const bitmap = await createImageBitmap(sheet)
           if (request.signal.aborted) return bitmap.close()
-          setLoaded((old) => (old?.sheet.close(), { ...facts, sheet: bitmap, key }))
+          held.current?.close()
+          held.current = bitmap
+          setLoaded({ ...facts, sheet: bitmap, key })
           setAt((frame) => Math.min(frame, facts.frames - 1))
           if (!useApp.getState().playing && !still() && facts.frames > 1) patch({ playing: true })
         })
