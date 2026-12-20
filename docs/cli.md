@@ -42,6 +42,16 @@ six images of a sky box are inside a `glb` and beside a `gltf`, as
 the format) or a folder (`-o out/`). Without `-o`, results are written next to
 each input.
 
+Nothing that was read is written over, and no two results share a name:
+
+- Textures beside a `gltf` or `obj` are named after the output file
+  (`ship_base_color.png`, or `ship_hull_base_color.png` for a material
+  `hull`). One that would take the name of a source picture gets `_2`.
+- Two inputs of one name that go into one folder (`convert -r a b -o out`
+  with a `ship.awd` in both) become `ship` and `ship_2`, with a warning.
+  `render`, `particles` and `textures` do the same, and so do the six
+  pictures a cube map is written as.
+
 **Texture options**
 
 | Option                     | Meaning                                                          |
@@ -53,6 +63,11 @@ each input.
 Channels: `diffuse`, `normal`, `specular`, `emissive` (alias `glow`),
 `ambient` (alias `ao`), `alpha`, `metallic`, `roughness`. See the README for
 the file names that are recognised.
+
+A texture an AWD file links by an address is looked for in the model's folder
+and the texture folders, and nowhere else: an address with a drive, a leading
+slash or `..` (`C:\art\hull.png`, `../hull.png`) counts by its file name,
+`hull.png`. Name the folder it is in with `-t`.
 
 **Scene options**
 
@@ -141,7 +156,9 @@ of the ATF file go into the DDS file as they are, with every mip level, so
 nothing is decoded and encoded again and no quality is lost; a cube map
 becomes a DDS cube map in one file. A file without DXT blocks (plain RGB and
 RGBA, or only ETC and PVRTC data) is decoded and written as 32-bit pixels,
-with its mip levels. With `--mip N` the file holds that level alone.
+with its mip levels. With `--mip N` the file holds that level alone. A file
+with a damaged mip level is not written short of it: the error names the
+level, and `--mip N` still takes out one that is whole.
 
 ```bash
 awd2gltf textures textures/ -o dds/ -f dds        # DXT1/DXT5 with mip levels
@@ -162,7 +179,8 @@ camera, light and output options; see [rendering.md](rendering.md).
 
 ```
 awd2gltf particles INPUT [INPUT ...] [-o DIR] [--frames N] [--resolution PX]
-                   [--margin M] [--crop] [--padding PX] [--sheet-columns N]
+                   [--margin M] [--duration SECONDS] [--elevation DEGREES]
+                   [--crop] [--padding PX] [--sheet-columns N]
                    [--animated {gif,apng,webp}] [--fps N] [--no-loop]
                    [--matte COLOUR] [--effect NAME] [-t DIR]
 ```
@@ -170,14 +188,19 @@ awd2gltf particles INPUT [INPUT ...] [-o DIR] [--frames N] [--resolution PX]
 Simulates Away3D particle effects and draws them to PNG frames, and to one
 animated picture when asked. Inputs are
 `.awp` files or `.zip` archives that hold an effect and its textures. When an
-archive holds several effects, `--effect` picks one (the default is the
-first).
+archive holds several effects, `--effect` picks one, by its name (`fire`) or,
+when two folders hold an effect of that name, by its whole name in the archive
+(`b/fire.awp`). Without `--effect` the effect named like the archive is used;
+an archive with several effects and none named like it is refused, with the
+names it holds.
 
 | Option             | Default | Meaning                                         |
 |--------------------|---------|-------------------------------------------------|
 | `--frames`         | 30      | Frames across the effect's duration             |
 | `--resolution`     | 256     | Frame width and height in pixels                |
 | `--margin`         | 1.2     | Framing around the effect (>1 zooms out)        |
+| `--duration`       | all of it | Draw only this many seconds from the effect's start |
+| `--elevation`      | 45      | Degrees the camera stands above the front view, -90 to 90: 0 is the front, 90 looks straight down |
 | `--crop`           | off     | Crop all frames to the same tight box           |
 | `--padding`        | 4       | Pixels kept around the cropped box              |
 | `--sheet-columns`  | —       | Also write a sprite sheet with this many columns |
@@ -193,8 +216,23 @@ the frames. See [rendering.md](rendering.md#animated-pictures) for which
 format suits what.
 
 Effect textures are found by file name inside the archive, next to the effect
-and in `-t` folders. A missing texture is drawn as a soft white dot and
-reported as a warning.
+and in `-t` folders. A texture that is missing, or that cannot be read, is
+drawn as a soft white dot and reported as a warning. The meshes that some
+layers use in place of a plane are looked for in the same places.
+
+The effect is seen from 45 degrees above its front, and its frames cover its
+whole length: up to its `end` event or, in a file without one, as long as its
+layers last. Layers that are drawn differently from what the effect asks for
+are named in warnings: a mesh, sphere, box or cylinder drawn as a flat sprite
+of its size, a layer that is edge-on from the camera, particles smaller than a
+pixel, an effect longer than 20 seconds. [formats.md](formats.md#how-an-effect-is-drawn)
+says how each of these is drawn. `--elevation` moves the camera, and
+`--duration` draws only the first seconds of a long effect.
+
+An option that cannot be used is refused before anything is written. Frames
+are written one at a time, so their number is not limited by memory; a sprite
+sheet or an animated picture is put together in memory and may hold at most
+268 million pixels in all (1,000 frames of 512 x 512).
 
 ## `ui`
 

@@ -1,10 +1,10 @@
 import { FolderOpen } from 'lucide-react'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect } from 'react'
 import { usePanelRef } from 'react-resizable-panels'
 import { actions } from '@/lib/actions'
 import { desktop } from '@/lib/desktop'
-import { baseName, count, kindOf } from '@/lib/format'
-import { useApp, useSettings, type Panels, type ViewDirection } from '@/lib/store'
+import { baseName, contents, count, kindOf } from '@/lib/format'
+import { shownPane, useApp, useSettings, type Panels, type ViewDirection } from '@/lib/store'
 import { useThemeClass } from '@/lib/theme'
 import { CommandPalette } from '@/components/CommandPalette'
 import { AboutDialog, BatchDialog, SettingsDialog, ShortcutsDialog } from '@/components/Dialogs'
@@ -96,7 +96,7 @@ function onKey(event: KeyboardEvent) {
   }
   switch (key) {
     case 'f':
-      return run(() => app.viewer?.frame())
+      return run(actions.frame)
     case '5':
       return run(() => actions.toggleView('ortho'))
     case 'z':
@@ -131,24 +131,16 @@ function usePanel(panel: keyof Panels) {
   return { panelRef: ref, onResize, collapsible: true, collapsedSize: 0 }
 }
 
-/** "12 models, 40 textures and 3 effects are", leaving out what the folder has none of. */
-function contents(counts: { model: number; texture: number; effect: number }): string {
-  const parts = [
-    [counts.model, 'model'],
-    [counts.texture, 'texture'],
-    [counts.effect, 'particle effect'],
-  ]
-    .filter(([total]) => total)
-    .map(([total, noun]) => `${count(total as number)} ${noun}${total === 1 ? '' : 's'}`)
-  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]
-  return `${list} ${parts.length === 1 && list.startsWith('1 ') ? 'is' : 'are'}`
-}
-
 function Welcome() {
   const offline = useApp((s) => s.offline)
   const listing = useApp((s) => s.listing)
   const server = useApp((s) => s.server)
-  const empty = listing !== null && listing.counts.model + listing.counts.texture + listing.counts.effect === 0
+  const query = useApp((s) => s.query)
+  const setQuery = useApp((s) => s.setQuery)
+  // What the folder holds, and what the search leaves of it: only the first says the folder is empty.
+  const held = listing ? listing.all.model + listing.all.texture + listing.all.effect : 0
+  const matched = listing ? listing.counts.model + listing.counts.texture + listing.counts.effect : 0
+  const empty = listing !== null && held === 0
   const recent = useSettings((s) => s.recent).filter((path) => path !== server?.root)
   const openFolder = useApp((s) => s.openFolder)
   const folders = server?.switchable && (
@@ -215,12 +207,25 @@ function Welcome() {
             </p>
             {folders}
           </>
+        ) : listing && query.trim() && matched === 0 ? (
+          <>
+            <h1 className="mt-4 font-heading text-xl font-semibold">Nothing matches the search</h1>
+            <p className="mt-1.5 text-white/65">
+              None of the {count(held)} {held === 1 ? 'file' : 'files'} in this folder has <span className="break-all text-white/85">“{query.trim()}”</span> in its
+              path. Clear the search to see them all.
+            </p>
+            <div className="mt-5 flex flex-col items-center gap-2">
+              <Button size="sm" variant="secondary" onClick={() => setQuery('')}>
+                Clear the search
+              </Button>
+            </div>
+          </>
         ) : (
           <>
             <h1 className="mt-4 font-heading text-xl font-semibold">Choose a file to open</h1>
             <p className="mt-1.5 text-white/65">
               {listing
-                ? `${contents(listing.counts)} in this folder. Pick one from the list to look at it and convert it.`
+                ? `${contents(listing.all)} in this folder. Pick one from the list to look at it and convert it.`
                 : 'Reading the folder…'}
             </p>
             <p className="mt-5 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-white/55">
@@ -288,27 +293,19 @@ function Side() {
   )
 }
 
-const narrow = window.matchMedia('(max-width: 760px)')
-const watchNarrow = (notify: () => void) => {
-  narrow.addEventListener('change', notify)
-  return () => narrow.removeEventListener('change', notify)
-}
-
-type Pane = 'files' | 'view' | 'details'
-
 /** A narrow window shows one pane at a time: the list, the view or the details. */
 function Compact() {
   const selected = useApp((s) => s.selected)
-  const [chosen, setChosen] = useState<{ pane: Pane; selected: string | null }>({ pane: 'files', selected: null })
-  // Opening a file moves to the view; after that the choice is the user's.
-  const pane = chosen.selected === selected ? chosen.pane : selected ? 'view' : 'files'
+  // The store keeps the pane, so that it knows whether the details are on screen.
+  const pane = useApp(shownPane)
+  const patch = useApp((s) => s.patch)
   return (
     <div className="flex size-full flex-col">
       <div className="shrink-0 border-b border-seam bg-bar p-1.5">
         <Segmented
           label="Pane"
           value={pane}
-          onChange={(next) => setChosen({ pane: next, selected })}
+          onChange={(next) => patch({ pane: { pane: next, selected } })}
           options={[
             { value: 'files', label: 'Files' },
             { value: 'view', label: 'View' },
@@ -345,7 +342,7 @@ function Workspace({ isModel }: { isModel: boolean }) {
 
 export default function App() {
   useThemeClass()
-  const compact = useSyncExternalStore(watchNarrow, () => narrow.matches)
+  const compact = useApp((s) => s.compact)
   const selected = useApp((s) => s.selected)
   const isModel = selected !== null && kindOf(selected) === 'model'
 

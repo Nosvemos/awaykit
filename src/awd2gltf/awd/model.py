@@ -357,6 +357,8 @@ class Scene:
     metadata: dict[str, str] = field(default_factory=dict)
     #: block type -> count, for blocks this library reads past without using
     skipped: dict[int, int] = field(default_factory=dict)
+    #: what the reader had to mend to make sense of the file
+    warnings: list[str] = field(default_factory=list)
 
     def node(self, node_id: int) -> Node | None:
         for n in self.nodes:
@@ -369,9 +371,14 @@ class Scene:
         """Everything that has a place in the scene graph."""
         return [*self.nodes, *self.lights, *self.cameras, *self.projectors]
 
-    def world_matrix(self, node: Node | Light | Camera | TextureProjector) -> np.ndarray:
-        """``node``'s transform composed with all of its ancestors."""
-        by_id = {n.id: n for n in self.objects}
+    def world_matrix(self, node: Node | Light | Camera | TextureProjector,
+                     by_id: dict | None = None) -> np.ndarray:
+        """``node``'s transform composed with all of its ancestors.
+
+        ``by_id`` is every object by its id, for a caller that asks for many nodes.
+        """
+        if by_id is None:
+            by_id = {n.id: n for n in self.objects}
         matrix = node.matrix
         seen = {node.id}
         parent = by_id.get(node.parent_id)
@@ -401,11 +408,12 @@ class Scene:
     def bounds(self, skip: tuple[str, ...] = ()) -> tuple[np.ndarray, np.ndarray] | None:
         """World-space axis-aligned bounds of every mesh node (min, max)."""
         lo = hi = None
+        by_id = {n.id: n for n in self.objects}
         for node in self.nodes:
             geo = self.geometries.get(node.geometry_id) if node.is_mesh else None
             if geo is None or (skip and node.name.startswith(skip)):
                 continue
-            world = self.world_matrix(node)
+            world = self.world_matrix(node, by_id)
             for sub in geo.subs:
                 if not len(sub.positions):
                     continue

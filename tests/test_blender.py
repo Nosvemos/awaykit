@@ -6,6 +6,7 @@ one test marked ``slow``.
 import io
 import json
 import math
+import shutil
 import subprocess
 import sys
 import time
@@ -19,7 +20,7 @@ from PIL import Image
 from awd2gltf import blender
 from awd2gltf.blender import extension
 from awd2gltf.cli import main
-from awd2gltf.errors import BlenderError, OptionError
+from awd2gltf.errors import Awd2GltfError, BlenderError, OptionError
 from awd2gltf.jobs import CANCELLED, DONE, FAILED, RUNNING, Busy, Jobs
 from awd2gltf.server import App, RequestError, _render_options
 from tests.builders import quad_file
@@ -245,7 +246,7 @@ def test_open_in_blender_converts_to_a_temporary_glb(server, fake_blender):
     (glb,) = map(Path, job["files"])
     assert glb.name == "quad.glb" and glb.read_bytes()[:4] == b"glTF"
     assert glb.parent == Path(job["work"]) and glb.parent.name.startswith("awd2gltf-")
-    __import__("shutil").rmtree(job["work"])      # Blender would have done this
+    shutil.rmtree(job["work"])      # Blender would have done this
 
 
 def test_open_in_blender_refusals(server, workspace, fake_blender, monkeypatch):
@@ -274,7 +275,46 @@ def test_open_models_passes_glb_files_through(tmp_path, fake_blender):
     names = [Path(f).name for f in job["files"]]
     assert names == ["ship.glb", "quad.glb", "quad-2.glb"]     # same names do not collide
     assert Path(job["files"][0]) == glb.resolve()
-    __import__("shutil").rmtree(job["work"])
+    shutil.rmtree(job["work"])
+
+
+def test_open_models_takes_paths_as_text(tmp_path, fake_blender):
+    glb = tmp_path / "ship.glb"
+    glb.write_bytes(b"glTF")
+    (tmp_path / "quad.awd").write_bytes(quad_file())
+    blender.open_models([str(glb), str(tmp_path / "quad.awd")])
+    job = json.loads(Path(fake_blender.started[0][-1]).read_text(encoding="utf-8"))
+    assert [Path(f).name for f in job["files"]] == ["ship.glb", "quad.glb"]
+    assert Path(job["files"][1]).is_file()
+    shutil.rmtree(job["work"])
+
+
+def test_open_models_leaves_no_folder_behind_when_it_fails(tmp_path, fake_blender, monkeypatch):
+    import tempfile
+
+    made = []
+    real = tempfile.mkdtemp
+
+    def mkdtemp(*args, **kwargs):
+        made.append(Path(real(*args, dir=tmp_path, **kwargs)))
+        return str(made[-1])
+
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+    (tmp_path / "quad.awd").write_bytes(quad_file())
+    (tmp_path / "broken.awd").write_bytes(b"this is no model")
+    # the second model cannot be converted: the first one's GLB goes with the folder
+    with pytest.raises(Awd2GltfError):
+        blender.open_models([tmp_path / "quad.awd", tmp_path / "broken.awd"])
+    assert len(made) == 1 and not made[0].exists()
+    assert fake_blender.started == []
+
+    def refuse(cmd):
+        raise BlenderError("cannot start Blender")
+
+    monkeypatch.setattr(blender, "start_detached", refuse)
+    with pytest.raises(BlenderError, match="cannot start Blender"):
+        blender.open_models([str(tmp_path / "quad.awd")])
+    assert len(made) == 2 and not made[1].exists()
 
 
 def test_start_detached_reports_a_missing_program(tmp_path):
@@ -383,7 +423,7 @@ def test_cli_open_and_doctor(tmp_path, fake_blender, monkeypatch, capsys):
     assert main(["open", str(tmp_path / "quad.awd"), "--scale", "2"]) == 0
     assert "opened 1 model in" in capsys.readouterr().out
     job = json.loads(Path(fake_blender.started[0][-1]).read_text(encoding="utf-8"))
-    __import__("shutil").rmtree(job["work"])
+    shutil.rmtree(job["work"])
 
     monkeypatch.setenv("BLENDER_USER_RESOURCES", str(tmp_path / "user"))
     assert main(["doctor"]) == 0
@@ -396,6 +436,91 @@ def test_cli_ui_passes_the_blender_option(tmp_path, monkeypatch):
     monkeypatch.setattr("awd2gltf.server.serve", lambda **kwargs: seen.update(kwargs))
     assert main(["ui", str(tmp_path), "--blender", "/apps/blender", "--no-browser"]) == 0
     assert seen["blender_exe"] == "/apps/blender" and seen["open_browser"] is False
+
+
+# --- when the add-on shows Blender's file browser --------------------------------
+
+@pytest.fixture
+def importer(monkeypatch):
+    """The add-on, loaded with as much of Blender as its import operator touches."""
+    import importlib.util
+    import types
+
+    def prop(*args, **kwargs):
+        return None
+
+    class Browser:
+        """Blender's ``ImportHelper``: started as it is, it shows the file browser."""
+
+        def invoke(self, context, event):
+            return {"RUNNING_MODAL"}
+
+    kinds = types.SimpleNamespace(**{kind: type(kind, (), {}) for kind in (
+        "Operator", "AddonPreferences", "FileHandler", "OperatorFileListElement")})
+    props = types.SimpleNamespace(BoolProperty=prop, CollectionProperty=prop,
+                                  FloatProperty=prop, StringProperty=prop)
+    monkeypatch.setitem(sys.modules, "bpy", types.SimpleNamespace(types=kinds, props=props))
+    monkeypatch.setitem(sys.modules, "bpy.props", props)
+    monkeypatch.setitem(sys.modules, "bpy_extras", types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "bpy_extras.io_utils",
+                        types.SimpleNamespace(ImportHelper=Browser))
+    monkeypatch.setitem(sys.modules, "mathutils", types.SimpleNamespace(Vector=_Vector))
+    name = "awd2gltf_importer_under_test"
+    folder = Path(extension.__file__).parent / "importer"
+    spec = importlib.util.spec_from_file_location(name, folder / "__init__.py",
+                                                  submodule_search_locations=[str(folder)])
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setitem(sys.modules, name + ".finish", None)     # taken out again afterwards
+    del sys.modules[name + ".finish"]
+    spec.loader.exec_module(module)
+    return module
+
+
+def _import_operator(importer, *, filepath="", directory="", files=(), given=()):
+    """The operator as Blender hands it to ``invoke``; ``given`` are the properties it set."""
+    import types
+
+    operator = importer.IMPORT_SCENE_OT_awd()
+    operator.filepath, operator.directory = str(filepath), str(directory)
+    operator.files = [types.SimpleNamespace(name=name) for name in files]
+    operator.properties = types.SimpleNamespace(is_property_set=lambda name: name in given)
+    operator.ran = []
+    operator.execute = lambda context: operator.ran.append(operator.sources()) or {"FINISHED"}
+    return operator
+
+
+def test_the_import_menu_shows_the_file_browser_every_time(importer, tmp_path):
+    model = tmp_path / "ship.awd"
+    model.write_bytes(quad_file())
+    # File > Import a second time: Blender has filled in the path of the import before,
+    # which does not count as given
+    again = _import_operator(importer, filepath=model)
+    assert again.invoke(None, None) == {"RUNNING_MODAL"} and again.ran == []
+    fresh = _import_operator(importer)
+    assert fresh.invoke(None, None) == {"RUNNING_MODAL"} and fresh.ran == []
+    # a path that was given but names nothing asks as well
+    lost = _import_operator(importer, filepath=tmp_path / "gone.awd", given={"filepath"})
+    assert lost.invoke(None, None) == {"RUNNING_MODAL"} and lost.ran == []
+
+
+def test_dropped_and_named_files_are_imported_without_the_file_browser(importer, tmp_path):
+    for name in ("ship.awd", "base.AWD", "notes.txt"):
+        (tmp_path / name).write_bytes(quad_file())
+    # dropped on the window: Blender gives the folder and the names (and the first path)
+    dropped = _import_operator(importer, filepath=tmp_path / "ship.awd", directory=tmp_path,
+                               files=("ship.awd", "base.AWD", "notes.txt", ""),
+                               given={"filepath", "directory", "files"})
+    assert dropped.invoke(None, None) == {"FINISHED"}
+    assert dropped.ran == [[str(tmp_path / "ship.awd"), str(tmp_path / "base.AWD")]]
+    # named by a script
+    named = _import_operator(importer, filepath=tmp_path / "ship.awd", given={"filepath"})
+    assert named.invoke(None, None) == {"FINISHED"}
+    assert named.ran == [[str(tmp_path / "ship.awd")]]
+    # the file browser's own choice comes to execute the same way
+    chosen = _import_operator(importer, filepath=tmp_path / "ship.awd")
+    assert chosen.sources() == [str(tmp_path / "ship.awd")]
+    assert _import_operator(importer, filepath=tmp_path / "notes.txt").sources() == []
 
 
 # --- the real thing -----------------------------------------------------------
@@ -415,13 +540,22 @@ def test_addon_imports_an_awd_file_in_blender(tmp_path, monkeypatch):
     source.write_bytes(quad_file(animated=True))
     script = tmp_path / "check.py"
     script.write_text(
-        "import bpy, sys\n"
+        "import bpy, os, sys\n"
         "result = bpy.ops.import_scene.awd(filepath=sys.argv[-1])\n"
         "print('RESULT', sorted(result), sorted(o.name for o in bpy.data.objects "
-        "if o.type == 'MESH' and o.name != 'Cube'))\n", encoding="utf-8")
+        "if o.type == 'MESH' and o.name != 'Cube'))\n"
+        # started as a drop or a script starts it: with a file, so without the file browser
+        "named = bpy.ops.import_scene.awd('INVOKE_DEFAULT', filepath=sys.argv[-1])\n"
+        "dropped = bpy.ops.import_scene.awd('INVOKE_DEFAULT', "
+        "directory=os.path.dirname(sys.argv[-1]), "
+        "files=[{'name': os.path.basename(sys.argv[-1])}])\n"
+        "print('INVOKED', sorted(named), sorted(dropped), sum(1 for o in bpy.data.objects "
+        "if o.type == 'MESH' and o.name.startswith('quad')))\n", encoding="utf-8")
     done = subprocess.run([str(exe), "--background", "--python", str(script), "--", str(source)],
-                          capture_output=True, text=True, timeout=300, check=False)
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300,
+                          check=False)
     assert "RESULT ['FINISHED'] ['quad']" in done.stdout, done.stdout[-2000:] + done.stderr[-2000:]
+    assert "INVOKED ['FINISHED'] ['FINISHED'] 3" in done.stdout, done.stdout[-2000:]
 
 
 # --- the step that runs after Blender's own glTF import -----------------------

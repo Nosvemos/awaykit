@@ -9,8 +9,8 @@ export const SHORTCUTS: { group: string; items: { keys: string[]; label: string 
       { keys: ['Ctrl', 'O'], label: 'Open a folder' },
       { keys: ['/'], label: 'Search the file list' },
       { keys: ['↑', '↓'], label: 'Previous or next file' },
-      { keys: ['Ctrl', 'Enter'], label: 'Convert the open file' },
-      { keys: ['Ctrl', 'Shift', 'Enter'], label: 'Convert every listed file' },
+      { keys: ['Ctrl', 'Enter'], label: 'Convert the open file, or draw the open effect' },
+      { keys: ['Ctrl', 'Shift', 'Enter'], label: 'Convert every listed file, or draw every listed effect' },
       { keys: ['Ctrl', ','], label: 'Settings' },
       { keys: ['?'], label: 'Keyboard shortcuts' },
     ],
@@ -18,7 +18,7 @@ export const SHORTCUTS: { group: string; items: { keys: string[]; label: string 
   {
     group: 'Viewport',
     items: [
-      { keys: ['F'], label: 'Frame the model' },
+      { keys: ['F'], label: 'Frame the model, or fit the texture' },
       { keys: ['1', '3', '7'], label: 'Front, right, top view' },
       { keys: ['Shift', '1 3 7'], label: 'Back, left, bottom view' },
       { keys: ['5'], label: 'Perspective or orthographic' },

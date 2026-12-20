@@ -48,6 +48,15 @@ export function TextureView({ path }: { path: string }) {
 
   useEffect(() => fit(), [fit])
 
+  // The F key and the View menu fit the texture through this.
+  useEffect(() => {
+    const fitView = () => fit()
+    useApp.getState().patch({ fitView })
+    return () => {
+      if (useApp.getState().fitView === fitView) useApp.getState().patch({ fitView: null })
+    }
+  }, [fit])
+
   const zoomBy = (factor: number, at?: { x: number; y: number }) =>
     setPose((p) => {
       const scale = Math.min(64, Math.max(0.02, p.scale * factor))

@@ -179,6 +179,49 @@ def test_files_endpoint(server):
     assert call(server, "GET", "/api/files?limit=many")[0] == 400
 
 
+def test_files_are_read_a_part_at_a_time(workspace):
+    app = App(workspace)
+    every = [f["path"] for f in app.files()["files"]]
+    assert len(every) == 4
+    parts = [app.files(limit=3, offset=at) for at in (0, 3, 6)]
+    assert [f["path"] for part in parts for f in part["files"]] == every
+    assert [len(part["files"]) for part in parts] == [3, 1, 0]
+    assert all(part["total"] == 4 for part in parts)
+    assert [f["path"] for f in app.files("model", limit=1, offset=1)["files"]] == ["models/quad.awd"]
+
+
+def test_files_endpoint_takes_an_offset(server):
+    every = call(server, "GET", "/api/files")[1]["files"]
+    status, data = call(server, "GET", "/api/files?limit=2&offset=2")
+    assert status == 200 and data["files"] == every[2:] and data["total"] == 4
+    assert call(server, "GET", "/api/files?offset=-5")[1]["files"] == every
+    assert call(server, "GET", "/api/files?offset=99")[1]["files"] == []
+    assert call(server, "GET", "/api/files?offset=far")[0] == 400
+
+
+def test_files_count_the_whole_folder_whatever_the_search(server):
+    whole = {"model": 2, "texture": 2, "effect": 0, "atf": 1}
+    data = call(server, "GET", "/api/files?kind=model&q=quad")[1]
+    assert data["counts"] == {"model": 1, "texture": 1, "effect": 0, "atf": 0}
+    assert data["all"] == whole
+    data = call(server, "GET", "/api/files?q=nothing+matches")[1]
+    assert data["total"] == 0 and sum(data["counts"].values()) == 0
+    assert data["all"] == whole
+    data = call(server, "GET", "/api/files")[1]
+    assert data["all"] == data["counts"] == whole
+
+
+def test_files_are_read_again_when_asked(server, workspace):
+    assert call(server, "GET", "/api/files?kind=model")[1]["total"] == 2
+    (workspace / "models" / "late.awd").write_bytes(quad_file())
+    # The listing is kept for a few seconds: a plain request still answers from it.
+    assert call(server, "GET", "/api/files?kind=model")[1]["total"] == 2
+    data = call(server, "GET", "/api/files?kind=model&refresh=1")[1]
+    assert data["total"] == 3 and data["all"]["model"] == 3
+    assert "models/late.awd" in [f["path"] for f in data["files"]]
+    assert call(server, "GET", "/api/files?kind=model")[1]["total"] == 3
+
+
 def test_info_names_the_textures_it_found(server):
     status, info = call(server, "GET", "/api/info?path=models/quad.awd")
     assert status == 200
@@ -539,9 +582,17 @@ def test_convert_a_cube_map_writes_its_six_faces(server, workspace):
     assert status == 200
     assert result["summary"] == {"width": 4, "height": 4, "faces": 6}
     assert [item["path"] for item in result["files"]] == [
-        f"@out/textures/sky_{name}.png" for name in ("negx", "posx", "negy", "posy",
-                                                     "negz", "posz")]
-    assert Image.open(workspace / "awd2gltf-out" / "textures" / "sky_posy.png").size == (4, 4)
+        f"@out/textures/sky/sky_{name}.png" for name in ("negx", "posx", "negy", "posy",
+                                                         "negz", "posz")]
+    out = workspace / "awd2gltf-out" / "textures"
+    assert Image.open(out / "sky" / "sky_posy.png").size == (4, 4)
+    # A texture named like one of the faces is another file, not that face.
+    (workspace / "textures" / "sky_posy.atf").write_bytes(
+        atf_blocks_file(3, 8, 8, [[dxt1_block(0x07E0, 0x001F, [0] * 16) * 4, b"", b"", b""]]))
+    status, result = convert(server, "textures/sky_posy.atf")
+    assert status == 200 and result["files"][0]["path"] == "@out/textures/sky_posy.png"
+    assert Image.open(out / "sky_posy.png").size == (8, 8)
+    assert Image.open(out / "sky" / "sky_posy.png").size == (4, 4)
 
 
 def test_convert_atf_to_other_formats(server, workspace):
@@ -642,8 +693,22 @@ def test_effect_preview_is_one_picture_of_its_frames(server, workspace):
     assert json.loads(response.getheader("X-Effect"))["warnings"] == ["texture not found: gone.png"]
     for query in ("path=fx/boom.zip&frames=0", "path=fx/boom.zip&frames=many",
                   "path=fx/boom.zip&resolution=4096", "path=fx/boom.zip&margin=nan",
-                  "path=models/quad.awd"):
+                  "path=fx/boom.zip&duration=0", "path=fx/boom.zip&duration=long",
+                  "path=fx/boom.zip&elevation=120", "path=models/quad.awd"):
         assert call(server, "GET", f"/api/effect?{query}")[0] == 400, query
+
+
+def test_effect_preview_of_a_part_and_from_another_height(server, workspace):
+    """The length and the camera a render takes are the preview's too."""
+    _effects(workspace)
+    base = "/api/effect?path=fx/boom.zip&frames=4&resolution=32"
+    whole, plain = call(server, "GET", base, raw=True)
+    part, short = call(server, "GET", base + "&duration=0.25", raw=True)
+    assert json.loads(part.getheader("X-Effect"))["duration"] == 0.25
+    assert json.loads(whole.getheader("X-Effect"))["duration"] != 0.25 and short != plain
+    above, top = call(server, "GET", base + "&elevation=90", raw=True)
+    assert above.status == 200 and top != plain
+    assert call(server, "GET", base + "&duration=&elevation=45", raw=True)[1] == plain
 
 
 def test_effect_frames_are_drawn_as_a_job(server, workspace):
@@ -682,6 +747,11 @@ def test_effect_frames_are_drawn_as_a_job(server, workspace):
     job = _finished(server, call(server, "POST", "/api/effect/render", {
         "path": "fx/lonely.awp", "frames": 1, "resolution": 32})[1])
     assert job["warnings"] == ["texture not found: gone.png"]
+    # Half a second of it, seen from above: an animated picture as long as that.
+    job = _finished(server, call(server, "POST", "/api/effect/render", {
+        "path": "fx/boom.zip", "frames": 4, "resolution": 32, "duration": 0.5,
+        "elevation": 90})[1])
+    assert job["state"] == "done" and job["result"]["fps"] == 8.0, job
 
 
 def test_effect_render_refuses(server, workspace):
@@ -690,6 +760,8 @@ def test_effect_render_refuses(server, workspace):
                  {"path": "fx/boom.zip", "resolution": 8}, {"path": "fx/boom.zip", "frames": 2.5},
                  {"path": "fx/boom.zip", "effect": 3}, {"path": "fx/boom.zip", "effect": "nope"},
                  {"path": "fx/boom.zip", "padding": -1}, {"path": "fx/boom.zip", "margin": "wide"},
+                 {"path": "fx/boom.zip", "duration": 0}, {"path": "fx/boom.zip", "duration": "all"},
+                 {"path": "fx/boom.zip", "elevation": 91}, {"path": "fx/boom.zip", "elevation": True},
                  {"path": "fx/boom.zip", "animated": "mp4"}, {"path": "fx/boom.zip", "animated": 1},
                  {"path": "fx/boom.zip", "fps": 0}, {"path": "fx/boom.zip", "fps": "quick"},
                  {"path": "fx/boom.zip", "loop": "yes"}, {"path": "fx/boom.zip", "matte": "red"}):

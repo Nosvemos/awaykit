@@ -1,17 +1,22 @@
 name: Desktop
 
 # Builds the desktop application and its installers. Pull requests that touch
-# the application build it to catch what breaks; a published release gets the
-# installers attached.
+# the application, or the program and page it packs (src/, which holds the
+# built page, and the dependencies in pyproject.toml), build it to catch what
+# breaks; a published release gets the installers attached.
 on:
   pull_request:
     paths:
       - "desktop/**"
+      - "src/**"
+      - "pyproject.toml"
       - ".github/workflows/desktop.yml"
   push:
     branches: [main]
     paths:
       - "desktop/**"
+      - "src/**"
+      - "pyproject.toml"
       - ".github/workflows/desktop.yml"
   release:
     types: [published]

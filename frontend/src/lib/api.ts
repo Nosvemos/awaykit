@@ -14,10 +14,22 @@ export interface FileEntry {
   size: number
 }
 
+export interface Counts {
+  model: number
+  texture: number
+  effect: number
+  atf: number
+}
+
 export interface Listing {
+  /** One part of the files the search matches, from `offset` on. */
   files: FileEntry[]
+  /** How many files of the asked kind the search matches. */
   total: number
-  counts: { model: number; texture: number; effect: number; atf: number }
+  /** The files the search matches, by kind. */
+  counts: Counts
+  /** Every listed file of the folder, by kind, whatever the search. */
+  all: Counts
 }
 
 export interface ServerState {
@@ -119,6 +131,9 @@ export interface EffectRenderRequest {
   frames: number
   resolution: number
   margin: number
+  elevation: number
+  /** Seconds from the start of the effect that are drawn; left out, all of it. */
+  duration?: number
   crop: boolean
   padding: number
   sheet_columns?: number
@@ -255,13 +270,16 @@ export const api = {
   browse: (path: string) => fetch(`api/browse?${query({ path })}`).then(read<Folder>),
   /** Show another folder. A file path opens its folder and comes back in `select`. */
   open: (path: string) => post<ServerState & { select: string | null }>('api/open', { path }),
-  /** Files of one kind, or of every kind when `kind` is empty. */
-  files: (kind: Kind | '', q: string, limit = 2000) =>
-    fetch(`api/files?${query({ kind, q, limit })}`).then(read<Listing>),
+  /**
+   * Files of one kind, or of every kind when `kind` is empty. One answer holds at most
+   * 5000 of them: `offset` asks for the ones after that. `refresh` reads the folder again.
+   */
+  files: (kind: Kind | '', q: string, { limit = 2000, offset = 0, refresh = false } = {}) =>
+    fetch(`api/files?${query({ kind, q, limit, ...(offset ? { offset } : {}), ...(refresh ? { refresh: 1 } : {}) })}`).then(read<Listing>),
   info: (path: string, signal?: AbortSignal, effect?: string | null) =>
     fetch(`api/info?${query(effect ? { path, effect } : { path })}`, { signal }).then(read<Info>),
   /** The frames of an effect as one picture, with what the grid holds. */
-  effectFrames: async (path: string, options: { frames: number; resolution: number; margin: number; effect?: string | null }, signal?: AbortSignal) => {
+  effectFrames: async (path: string, options: { frames: number; resolution: number; margin: number; elevation: number; duration?: number; effect?: string | null }, signal?: AbortSignal) => {
     const { effect, ...rest } = options
     const response = await fetch(`api/effect?${query(effect ? { path, effect, ...rest } : { path, ...rest })}`, { signal })
     if (!response.ok) return read<never>(response)

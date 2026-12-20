@@ -16,6 +16,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -132,13 +133,17 @@ def resolve_url(url: str, directories: list[Path]) -> Path | None:
 
     The URL is tried relative to each directory first, then by its bare file
     name, and finally with any image extension (``ship.jpg`` matches
-    ``ship.atf``).
+    ``ship.atf``). Only files inside the directories are found: a file names
+    its textures, it does not get to name any file of the computer, so an
+    address with a drive, a leading slash or ``..`` counts by its file name
+    alone.
     """
     clean = url.replace("\\", "/").split("?")[0]
-    base = clean.rsplit("/", 1)[-1]
+    base = clean.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
     stem = os.path.splitext(base)[0].lower()
+    inside = not clean.startswith("/") and ":" not in clean and ".." not in clean.split("/")
     for directory in directories:
-        for rel in (clean, base):
+        for rel in ((clean, base) if inside else (base,)):
             candidate = directory / rel
             if rel and candidate.is_file():
                 return candidate
@@ -148,6 +153,13 @@ def resolve_url(url: str, directories: list[Path]) -> Path | None:
             if b.lower() == stem and ext.lower() in IMAGE_EXTENSIONS:
                 return directory / name
     return None
+
+
+# What Pillow raises for a file it cannot read. Most of it is OSError, but a
+# damaged file can also get as far as a SyntaxError ("broken PNG file"), a
+# ValueError ("Truncated IHDR chunk") and the errors of reading past its end.
+_IMAGE_ERRORS = (OSError, SyntaxError, ValueError, TypeError, EOFError, IndexError,
+                 OverflowError, MemoryError, struct.error)
 
 
 def load(source: TextureSource) -> Image.Image:
@@ -167,8 +179,10 @@ def load(source: TextureSource) -> Image.Image:
     try:
         with Image.open(io.BytesIO(raw)) as img:
             return img.convert("RGBA")
-    except OSError as exc:
-        raise AtfError(f"{source}: not a supported image ({exc})") from exc
+    except Image.DecompressionBombError as exc:
+        raise AtfError(f"{source}: the image is too large to load ({exc})") from exc
+    except _IMAGE_ERRORS as exc:
+        raise AtfError(f"{source}: not a supported image ({str(exc) or type(exc).__name__})") from exc
 
 
 def _resized(image: Image.Image, size: tuple[int, int]) -> Image.Image:

@@ -152,16 +152,34 @@ class IMPORT_SCENE_OT_awd(bpy.types.Operator, ImportHelper):
         column.prop(self, "exclude")
 
     def invoke(self, context, event):
-        # A file dropped on the window comes with its path: no file browser then.
-        if self.sources():
+        # A file dropped on the window, or named by a script, is imported at
+        # once; File > Import has to show the file browser every time. Whether
+        # the path is filled in does not tell the two apart: Blender keeps the
+        # path of the last import and fills it in again. What it fills in that
+        # way does not count as set, and that is what Blender's own importers
+        # go by.
+        if self.dropped() or self.named():
             return self.execute(context)
         return super().invoke(context, event)
 
-    def sources(self):
+    def dropped(self):
+        """The AWD files that came with their folder: dropped ones, or the browser's choice."""
+        if not self.directory:
+            return []
         picked = [os.path.join(self.directory, item.name) for item in self.files if item.name]
-        if not picked and self.filepath and os.path.isfile(self.filepath):
-            picked = [self.filepath]
         return [path for path in picked if path.lower().endswith(".awd")]
+
+    def named(self):
+        """Whether this was started with the path of a file that is there."""
+        return bool(self.properties.is_property_set("filepath") and self.filepath
+                    and os.path.isfile(self.filepath))
+
+    def sources(self):
+        picked = self.dropped()
+        if not picked and self.filepath and os.path.isfile(self.filepath) \
+                and self.filepath.lower().endswith(".awd"):
+            picked = [self.filepath]
+        return picked
 
     def arguments(self):
         args = ["--scale", repr(self.scale)]

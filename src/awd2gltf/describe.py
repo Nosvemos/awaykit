@@ -165,7 +165,11 @@ def describe(path: str | os.PathLike, texture_dirs: list[Path] | None = None) ->
         return describe_effect(path, texture_dirs=texture_dirs)
     if kind == "image":
         from PIL import Image
-        with Image.open(path) as image:
-            return {"file": str(path), "type": "image", "format": image.format,
-                    "width": image.width, "height": image.height, "mode": image.mode}
+        try:
+            with Image.open(path) as image:
+                return {"file": str(path), "type": "image", "format": image.format,
+                        "width": image.width, "height": image.height, "mode": image.mode}
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+            # a file with a picture's name that holds something else, or one too big to open
+            raise Awd2GltfError(f"{path}: not a picture that can be read ({exc})") from exc
     raise Awd2GltfError(f"{path}: not an AWD model, ATF texture or AWP effect")

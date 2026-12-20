@@ -26,6 +26,7 @@ from . import __version__
 from . import textures as tex
 from .build import ConvertOptions
 from .errors import Awd2GltfError, OptionError
+from .files import distinct_stems
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
 
@@ -49,6 +50,43 @@ class _Console:
 
     def error(self, text: str) -> None:
         print(f"error: {text}", file=sys.stderr, flush=True)
+
+
+def _whole(low: int, high: int | None = None) -> Callable[[str], int]:
+    """An argument type: a whole number from ``low`` up, to ``high`` when given."""
+    wanted = f"a whole number from {low} to {high}" if high is not None else \
+        f"a whole number, {low} or more"
+
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"'{text}' is not {wanted}") from None
+        if value < low or (high is not None and value > high):
+            raise argparse.ArgumentTypeError(f"{value} is not {wanted}")
+        return value
+    return parse
+
+
+def _number(low: float, high: float) -> Callable[[str], float]:
+    """An argument type: a number from ``low`` to ``high``, never NaN or infinity."""
+    def parse(text: str) -> float:
+        try:
+            value = float(text)
+        except ValueError:
+            value = float("nan")
+        if not low <= value <= high:        # false for NaN too
+            raise argparse.ArgumentTypeError(
+                f"'{text}' is not a number from {low:g} to {high:g}")
+        return value
+    return parse
+
+
+def _renamed(console: _Console, path: Path, stem: str) -> None:
+    """Say that an input is written under another name, and why."""
+    if stem != path.stem:
+        console.warn(f"{path}: another input is written as '{path.stem}' too, "
+                     f"so this one becomes '{stem}'")
 
 
 def _split(values: Iterable[str] | None) -> tuple[str, ...]:
@@ -110,9 +148,14 @@ def _run_batch(console: _Console, items: list[Path], action: Callable[[Path], di
     for item in items:
         try:
             result = action(item)
-        except Awd2GltfError as exc:
-            failures.append({"source": str(item), "error": str(exc)})
-            console.error(str(exc))
+        except (Awd2GltfError, OSError) as exc:
+            # a full disk or a folder that cannot be written fails this file
+            # like a bad one does: the others still run and the report is whole
+            text = str(exc) if isinstance(exc, Awd2GltfError) else \
+                f"{item}: {exc.strerror or exc}" + (
+                    f" ({exc.filename})" if exc.filename else "")
+            failures.append({"source": str(item), "error": text})
+            console.error(text)
             continue
         if result is not None:
             results.append(result)
@@ -132,7 +175,7 @@ def _seconds(start: float) -> str:
 # --- commands ---------------------------------------------------------------
 
 def cmd_convert(args: argparse.Namespace) -> int:
-    from .convert import convert, expand_inputs
+    from .convert import convert, expand_inputs, output_path
 
     console = _Console(args.quiet, args.json)
     options = _convert_options(args)
@@ -141,9 +184,17 @@ def cmd_convert(args: argparse.Namespace) -> int:
     if len(inputs) > 1 and output and Path(output).suffix.lower() in (".glb", ".gltf", ".obj"):
         raise OptionError("several inputs need -o to be a folder, not a file")
 
+    def target(path: Path, stem: str) -> Path:
+        return output_path(path.with_name(stem + path.suffix), output, args.format)[0]
+
+    # two inputs of one name, from two folders, are both kept in one output folder
+    stems = distinct_stems(inputs, target)
+
     def one(path: Path) -> dict:
         start = time.perf_counter()
-        result = convert(path, output, args.format, options)
+        _renamed(console, path, stems[path])
+        result = convert(path, target(path, stems[path]) if stems[path] != path.stem else output,
+                         args.format, options)
         summary = result.summary()
         for warning in result.warnings:
             console.warn(f"{path.name}: {warning}")
@@ -260,11 +311,17 @@ def cmd_render(args: argparse.Namespace) -> int:
     convert_options = _convert_options(args)
     inputs = expand_inputs(args.inputs, args.recursive)
 
+    def folder(path: Path, stem: str) -> Path:
+        if not args.output:
+            return path.parent / f"{stem}_render"
+        return Path(args.output) / stem if len(inputs) > 1 else Path(args.output)
+
+    stems = distinct_stems(inputs, folder)
+
     def one(path: Path) -> dict:
         start = time.perf_counter()
-        out_dir = Path(args.output) if args.output else path.parent / f"{path.stem}_render"
-        if len(inputs) > 1 and args.output:
-            out_dir = out_dir / path.stem
+        _renamed(console, path, stems[path])
+        out_dir = folder(path, stems[path])
         console.say(f"{path} ({options.shading}, {options.frames} frames)")
         result = render(path, out_dir, options, convert_options, blender_exe=args.blender,
                         progress=_progress(console))
@@ -293,16 +350,26 @@ def cmd_particles(args: argparse.Namespace) -> int:
     inputs = _expand(args.inputs, (".awp", ".zip"), args.recursive)
     if args.effect and len(inputs) > 1:
         raise OptionError("--effect picks one effect from a single archive")
+    if args.effect and inputs and inputs[0].suffix.lower() != ".zip":
+        raise OptionError(f"--effect picks an effect from a .zip archive; "
+                          f"{inputs[0].name} is one effect by itself")
+
+    def folder(path: Path, stem: str) -> Path:
+        if not args.output:
+            return path.parent / f"{stem}_frames"
+        return Path(args.output) / stem if len(inputs) > 1 else Path(args.output)
+
+    # spark.awp and spark.zip in one folder would both draw into spark_frames
+    stems = distinct_stems(inputs, folder)
 
     def one(path: Path) -> dict:
         start = time.perf_counter()
-        out_dir = Path(args.output) if args.output else path.parent / f"{path.stem}_frames"
-        if len(inputs) > 1 and args.output:
-            out_dir = out_dir / path.stem
+        _renamed(console, path, stems[path])
+        out_dir = folder(path, stems[path])
         result = particles.render(
             path, out_dir, frames=args.frames, resolution=args.resolution, margin=args.margin,
             effect=args.effect, texture_dirs=[Path(d) for d in args.textures_dir or ()],
-            crop=args.crop, padding=args.padding, sheet_columns=args.sheet_columns,
+            duration=args.duration, elevation=args.elevation, crop=args.crop, padding=args.padding, sheet_columns=args.sheet_columns,
             animated=args.animated, fps=args.fps, loop=args.loop, matte=args.matte)
         for warning in result.warnings:
             console.warn(f"{path.name}: {warning}")
@@ -347,9 +414,32 @@ def cmd_textures(args: argparse.Namespace) -> int:
     suffix = ".dds" if dds else pictures.suffix(args.format)
     pictures.check_quality(args.quality)
 
+    def place(path: Path, stem: str) -> Path:
+        return (Path(args.output) if args.output else path.parent) / f"{stem}{suffix}"
+
+    cubes: dict[Path, bool] = {}
+
+    def is_cube(path: Path) -> bool:
+        if path not in cubes:
+            try:
+                with open(path, "rb") as f:
+                    cubes[path] = atf.is_atf(head := f.read(16)) and atf.read_header(head).cube
+            except (OSError, Awd2GltfError):
+                cubes[path] = False     # the conversion itself says what is wrong with it
+        return cubes[path]
+
+    def faces_of(path: Path, stem: str) -> list[Path]:
+        """The six pictures a cube map is written as, which need names of their own too."""
+        if dds or args.cross or not is_cube(path):
+            return []
+        return [place(path, f"{stem}_{face}") for face in atf.FACES]
+
+    stems = distinct_stems(inputs, place, faces_of)
+
     def one(path: Path) -> dict:
-        folder = Path(args.output) if args.output else path.parent
-        target = folder / f"{path.stem}{suffix}"
+        _renamed(console, path, stems[path])
+        target = place(path, stems[path])
+        folder = target.parent
         if not path.is_file():
             raise OptionError(f"no such file: {path}")
         folder.mkdir(parents=True, exist_ok=True)
@@ -359,11 +449,10 @@ def cmd_textures(args: argparse.Namespace) -> int:
             console.say(f"{path} -> {target}  ({what['width']}x{what['height']}, "
                         f"{what['encoding']}, {levels})")
             return {"source": str(path), "output": str(target), **what}
-        with open(path, "rb") as f:
-            cube = atf.is_atf(head := f.read(16)) and atf.read_header(head).cube
-        if cube and not args.cross:
-            faces = atf.atf_to_face_images(path, folder, args.mip, args.format, args.quality)
-            console.say(f"{path} -> {folder / (path.stem + '_*' + suffix)}  (cube map, "
+        if is_cube(path) and not args.cross:
+            faces = atf.atf_to_face_images(path, folder, args.mip, args.format, args.quality,
+                                           stems[path])
+            console.say(f"{path} -> {folder / (stems[path] + '_*' + suffix)}  (cube map, "
                         f"{len(faces)} faces)")
             return {"source": str(path), "output": str(faces[0]),
                     "faces": [str(face) for face in faces]}
@@ -380,7 +469,12 @@ def cmd_info(args: argparse.Namespace) -> int:
     path = Path(args.input)
     if not path.is_file():
         raise OptionError(f"no such file: {path}")
-    info = describe(path, [Path(d) for d in args.textures_dir or ()])
+    try:
+        info = describe(path, [Path(d) for d in args.textures_dir or ()])
+    except Awd2GltfError as exc:
+        if args.json:       # a program reading the report gets one either way
+            print(json.dumps({"file": str(path), "error": str(exc)}, indent=2))
+        raise
     if args.json:
         print(json.dumps(info, indent=2))
         return EXIT_OK
@@ -479,6 +573,8 @@ def cmd_open(args: argparse.Namespace) -> int:
 
     console = _Console(args.quiet)
     inputs = expand_inputs(args.inputs, args.recursive)
+    if not inputs:
+        raise OptionError("no input files")
     exe = open_models(inputs, _convert_options(args), blender=args.blender)
     console.say(f"opened {len(inputs)} model{'s' if len(inputs) != 1 else ''} in {exe}")
     return EXIT_OK
@@ -640,12 +736,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", metavar="DIR",
                    help="output folder (default: <name>_frames next to the input)")
     p.add_argument("--effect", metavar="NAME", help="effect to use from an archive with several")
-    p.add_argument("--frames", type=int, default=30, help="number of frames (default: 30)")
-    p.add_argument("--resolution", type=int, default=256, help="frame size in pixels")
-    p.add_argument("--margin", type=float, default=1.2, help="framing margin (default: 1.2)")
+    p.add_argument("--frames", type=_whole(1, 1000), default=30, metavar="N",
+                   help="number of frames, 1 to 1000 (default: 30)")
+    p.add_argument("--resolution", type=_whole(16, 4096), default=256, metavar="PIXELS",
+                   help="frame size in pixels, 16 to 4096 (default: 256)")
+    p.add_argument("--margin", type=_number(0.05, 10), default=1.2, metavar="FACTOR",
+                   help="framing margin, 0.05 to 10 (default: 1.2)")
+    p.add_argument("--duration", type=_number(0.001, 3600), metavar="SECONDS",
+                   help="draw only the first SECONDS of the effect (default: all of it)")
+    p.add_argument("--elevation", type=_number(-90, 90), default=45.0, metavar="DEGREES",
+                   help="how high the camera stands above the front view, -90 to 90 "
+                        "(default: 45; 90 looks straight down)")
     p.add_argument("--crop", action="store_true", help="crop all frames to the same tight box")
-    p.add_argument("--padding", type=int, default=4, help="pixels kept around a crop")
-    p.add_argument("--sheet-columns", type=int, metavar="N",
+    p.add_argument("--padding", type=_whole(0, 4096), default=4, metavar="PIXELS",
+                   help="pixels kept around a crop (default: 4)")
+    p.add_argument("--sheet-columns", type=_whole(1, 1000), metavar="N",
                    help="also write a sprite sheet with N columns")
     p.add_argument("--animated", choices=tuple(ANIMATED),
                    help="also write the frames as one animated picture")
@@ -669,7 +774,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("inputs", nargs="+", metavar="INPUT", help="ATF files or folders")
     t.add_argument("-o", "--output", metavar="DIR", help="output folder (default: next to input)")
     t.add_argument("-r", "--recursive", action="store_true", help="search folders recursively")
-    t.add_argument("--mip", type=int, metavar="N",
+    t.add_argument("--mip", type=_whole(0, 32), metavar="N",
                    help="decode mip level N instead of the largest one (0 is the largest)")
     t.add_argument("--cross", action="store_true",
                    help="write a cube map as one unfolded picture instead of six faces")
@@ -703,7 +808,8 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("-t", "--textures-dir", action="append", metavar="DIR",
                    help="extra folder to search for textures (repeatable)")
     u.add_argument("--host", default="127.0.0.1", help="address to listen on")
-    u.add_argument("--port", type=int, default=8765, help="port to listen on")
+    u.add_argument("--port", type=_whole(0, 65535), default=8765, metavar="PORT",
+                   help="port to listen on (default: 8765; 0 picks a free one)")
     u.add_argument("--no-browser", action="store_true", help="do not open a browser")
     u.add_argument("--blender", metavar="EXE", help="Blender executable (default: auto-detect)")
     u.add_argument("--embedded", action="store_true",

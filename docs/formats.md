@@ -288,7 +288,8 @@ Two layouts exist. Newer files have `0xFF` at offset 6:
 | 15     | mip count                           |                           |
 
 The image data follows as length-prefixed blocks: u32 BE lengths in the new
-layout, u24 BE in the old one.
+layout, u24 BE in the old one. Width and height are powers of two, stored as
+their exponents, 12 (4096 pixels) at most.
 
 ### Formats
 
@@ -333,13 +334,28 @@ DXT, ETC1 and PVRTC are read. How the encoder splits an ETC2 block into its
 streams is not published: neither the format description nor the open part
 of Adobe's tools has it.
 
-A plain DXT1 block whose first colour is not the larger one has three colours
-and a transparent one. A packed block never has: its colours come from a
-lossy picture, which cannot keep an order, and the encoder refuses pictures
-that would need the transparent colour. So a packed DXT1 block always has
-four colours. When such a file is written as DDS (`textures --format dds`),
-where the order does have that meaning, the two colours of a block are
-swapped as needed and its choices turned to match; the pixels stay the same.
+A DXT1 block has four colours when its first colour, read as one 16-bit
+number, is the larger one: the two it stores and two between them, a third
+of the way from either. Otherwise it has three, the third half way between
+the two, and a fourth choice that is transparent black. Packed blocks follow
+the same rule: the colours in the JPEG-XR picture are in the order the
+encoder gave them. In real files about one packed block in twenty-five has
+the smaller colour first, and one in four when blocks of a single colour are
+counted. The encoder does not use the fourth choice in such a block (it
+appears nowhere in the 12,500 files this was checked against), and formats 2
+and 12 have no alpha, so `awd2gltf` reads it as opaque black there; in a
+plain file (format 3) it is transparent. A DDS file (`textures --format
+dds`) gets the blocks exactly as the file has them, so a graphics card shows
+the pixels the PNG has, but for that fourth choice, which it shows
+transparent. The colour half of a DXT5 block always has four colours,
+whatever their order.
+
+**Limits.** A side is at most 4096 pixels (log2 of 12), and a file whose
+header gives more is refused. So is a JPEG-XR picture that is not the size
+its level needs, or has more than 8 bits a channel: the size is read from
+the picture's own header before anything is decoded, since a few hundred
+bytes can claim a picture of gigabytes. The size of the LZMA dictionary is
+in the file as well; no more of it is set up than the level can fill.
 
 The decoder was checked against the sample files of the Starling and Away3D
 projects, which carry the same picture once for every codec: all levels of
@@ -362,7 +378,8 @@ often shipped in a `.zip` together with its textures.
       "geometry": {"id": "SingleGeometrySubParser",
                    "data": {"num": 40, "shape": {"id": "PlaneShapeSubParser",
                                                  "data": {"width": 16, "height": 16}}}},
-      "property": {...},         // per-particle start values: position, time offset, ...
+      "property": {...},         // where the layer sits: position, rotation, scale,
+                                 // and its own play speed and time offset
       "nodes": [                 // animation nodes
         {"id": "ParticleTimeNodeSubParser", "data": {...}},
         {"id": "ParticleVelocityNodeSubParser", "data": {...}}
@@ -381,10 +398,65 @@ Every animation node of Away3D's particle editor is known: time, velocity,
 acceleration, position, scale, segmented scale, colour, initial colour,
 segmented colour, rotational velocity, rotate-to-heading, rotate-to-position,
 orbit, oscillator, Bézier curve, sprite sheet, UV animation, billboard and
-follow. Particles are camera-facing billboards, which is what the billboard
-node asks for; rotate-to-position turns a particle in the picture towards its
-point; and the follow node ties particles to an object that moves while the
-application runs, so it changes nothing in an effect played on its own. The
-effect is simulated in 3D and drawn from the front with the layer's blend mode
-(`add` for additive, anything else alpha-blended). `awd2gltf info` names any
-other node a file uses.
+follow. The follow node ties particles to an object that moves while the
+application runs, so it changes nothing in an effect played on its own.
+`awd2gltf info` names any other node a file uses.
+
+A file that is not an effect, or that holds a value of the wrong kind, is
+refused with a message that names the layer.
+
+### How an effect is drawn
+
+The effect is simulated in 3D: x to the right, y up, z away from the viewer.
+Each layer is placed as its `property` says: scaled, turned about x, then y,
+then z, and moved. That goes for where its particles are and how they move, not
+only for where the layer starts.
+
+A particle without a billboard node is a flat quad in its layer. Turning or
+scaling the layer turns and scales the quad with it, and a quad seen from its
+side gets narrower, down to nothing when it is seen edge-on. A particle with a
+billboard node always faces the camera: of its layer only the scale and the
+position reach it, and rotate-to-heading turns it in the picture towards where
+it is going. A billboard with an axis only turns about that axis.
+
+The camera looks at the effect from 45 degrees above the front view unless
+another elevation is asked for (0 is the front, 90 straight down). Effects are
+made to be seen at a slant: many layers lie flat on the ground and others stand
+upright, and from 45 degrees both show. A layer that is edge-on from where the
+camera stands is not drawn, and a warning says so.
+
+A particle is usually a plane. The other shapes of the editor are a mesh from
+a file (`ExternalShapeSubParser`), a sphere, a box and a cylinder. They are not
+drawn as meshes: each particle is one flat sprite with the layer's texture, as
+large as the shape. For a mesh that is the box around its points, read from the
+AWD or OBJ file of that name in the archive, next to the effect or in a texture
+folder; a flat mesh keeps the plane it lies in. A ring therefore shows as the
+rectangle around it. A warning names every layer drawn this way, and a mesh
+that is not found is drawn as a 10 x 10 sprite.
+
+The picture is fitted to everything the effect reaches in any of the frames,
+the corners of turned sprites included. A sprite thinner than a pixel is drawn
+one pixel thick and as much fainter as it is thinner, so one scaled down to
+nothing leaves no mark; a layer whose particles are that small gets a warning,
+because a larger picture shows them. A sprite larger than the picture is cut
+off at its edges. A texture that is missing or cannot be read is a warning,
+and a soft white dot is drawn in its place. Layers are drawn with their blend
+mode: `add` for additive, anything else alpha-blended.
+
+### How long an effect is
+
+The `end` event of `particleEvents` says when the effect is over. Many files
+have none. Their length is then the longest of their layers: the latest time
+a particle of the layer is born, plus the longest a particle lives, plus the
+longest pause for a layer that loops with one (`usesLooping` and `usesDelay`).
+That is one whole burst, or one round of a loop. It is counted in the
+effect's time, so a layer's `timeOffset` is taken off and the rest is divided
+by its `playSpeed`. A layer whose particles never end (no `usesDuration`)
+gives no length, and an effect that gets none from any layer lasts one second.
+
+A length worked out this way can be long, for a loop with a slow round. An
+effect longer than 20 seconds gets a warning that says how long it is, and the
+frames can be spread over its first seconds only (`duration`).
+
+At most 20,000 particles of a layer and 100,000 of an effect are drawn, with a
+warning; effects made with the editor stay far below that.

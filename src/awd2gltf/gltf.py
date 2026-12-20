@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import struct
@@ -11,6 +12,7 @@ import numpy as np
 
 from . import __version__, pictures
 from .build import Model, OutCamera, OutLight, decompose
+from .files import FileNames, input_files, write_atomic
 
 # glTF constants
 ARRAY_BUFFER = 34962
@@ -77,6 +79,8 @@ class _Document:
                  bounds: bool = False) -> int:
         if array.dtype == np.float32:
             component = FLOAT
+            if not np.isfinite(array).all():    # glTF holds no NaN and no infinity
+                array = np.nan_to_num(array, nan=0.0, posinf=0.0, neginf=0.0)
         elif array.dtype == np.uint16:
             component = UNSIGNED_SHORT
         else:
@@ -96,9 +100,29 @@ class _Document:
         return b"".join(self.chunks)
 
 
-def _image_name(model: Model, mat_index: int, role: str) -> str:
+def _unit(value: float, default: float) -> float:
+    """A factor glTF wants between 0 and 1: clipped, or ``default`` when it is no number."""
+    value = float(value)
+    return round(min(max(value, 0.0), 1.0), 6) if math.isfinite(value) else default
+
+
+def _scrub(value, found: list[float]):
+    """``value`` with every NaN and infinity in it made 0: JSON has neither."""
+    if isinstance(value, float):
+        if math.isfinite(value):
+            return value
+        found.append(value)
+        return 0.0
+    if isinstance(value, dict):
+        return {key: _scrub(item, found) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub(item, found) for item in value]
+    return value
+
+
+def _image_name(model: Model, stem: str, mat_index: int, role: str) -> str:
     material = model.materials[mat_index].name
-    prefix = model.name if material == model.name else f"{model.name}_{material}"
+    prefix = stem if material == model.name else f"{stem}_{material}"
     base = _SAFE.sub("_", f"{prefix}_{role}").strip("_")
     return base or f"image_{mat_index}_{role}"
 
@@ -112,6 +136,11 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
     j["samplers"] = [{"magFilter": LINEAR, "minFilter": LINEAR_MIPMAP_LINEAR,
                       "wrapS": REPEAT, "wrapT": REPEAT}]
     image_index: dict[int, int] = {}
+    names = None if external_images is None else \
+        FileNames(external_images.parent, input_files(model))
+    # pictures beside a .gltf carry its name, as its .bin does, so two models
+    # written to one folder keep their pictures apart
+    stem = model.name if external_images is None else external_images.stem
 
     def add_texture(image, name: str, sampler: int = 0) -> int:
         key = id(image)
@@ -122,9 +151,10 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
                 j["images"].append({"name": name, "mimeType": pictures.MODEL_FORMATS[kind],
                                     "bufferView": doc.view(data)})
             else:
-                file = f"{name}{pictures.suffix(kind)}"
+                # never the name of a picture the model was read from, nor one twice
+                file = names.claim(name, pictures.suffix(kind))
                 image_path = external_images.parent / file
-                image_path.write_bytes(data)
+                write_atomic(image_path, data)
                 doc.files.append(image_path)
                 j["images"].append({"name": name, "uri": file})
             source = len(j["images"]) - 1
@@ -146,7 +176,7 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
             image = material.images.get(role)
             if image is None:
                 return None
-            info: dict = {"index": add_texture(image, _image_name(model, mat_index, role))}
+            info: dict = {"index": add_texture(image, _image_name(model, stem, mat_index, role))}
             if material.uv_animated:
                 # the transform an animation moves; at rest it changes nothing
                 info["extensions"] = {"KHR_texture_transform": {
@@ -155,9 +185,9 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
             return info
 
         for i, mat in enumerate(model.materials):
-            pbr: dict = {"baseColorFactor": [round(float(c), 6) for c in mat.base_color],
-                         "metallicFactor": mat.metallic,
-                         "roughnessFactor": round(float(mat.roughness), 6)}
+            pbr: dict = {"baseColorFactor": [_unit(c, 1.0) for c in mat.base_color],
+                         "metallicFactor": _unit(mat.metallic, 0.0),
+                         "roughnessFactor": _unit(mat.roughness, 1.0)}
             out: dict = {"name": mat.name, "pbrMetallicRoughness": pbr}
             if (t := texture(i, "base_color")) is not None:
                 pbr["baseColorTexture"] = t
@@ -170,9 +200,9 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
             if (t := texture(i, "emissive")) is not None:
                 out["emissiveTexture"] = t
             if any(mat.emissive):
-                out["emissiveFactor"] = list(mat.emissive)
+                out["emissiveFactor"] = [_unit(c, 0.0) for c in mat.emissive]
             if mat.specular is not None:
-                ext: dict = {"specularFactor": round(float(mat.specular), 6)}
+                ext: dict = {"specularFactor": _unit(mat.specular, 1.0)}
                 if (t := texture(i, "specular")) is not None:
                     ext["specularTexture"] = t
                 out["extensions"] = {"KHR_materials_specular": ext}
@@ -183,7 +213,7 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
             if mat.alpha_mode != "OPAQUE":
                 out["alphaMode"] = mat.alpha_mode
                 if mat.alpha_mode == "MASK":
-                    out["alphaCutoff"] = round(float(mat.alpha_cutoff), 6)
+                    out["alphaCutoff"] = _unit(mat.alpha_cutoff, 0.5)
             if mat.double_sided:
                 out["doubleSided"] = True
             extras: dict = {}
@@ -200,7 +230,7 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
     if model.skybox is not None:
         j["samplers"].append({"magFilter": LINEAR, "minFilter": LINEAR,
                               "wrapS": CLAMP_TO_EDGE, "wrapT": CLAMP_TO_EDGE})
-        prefix = _SAFE.sub("_", f"{model.name}_sky").strip("_") or "sky"
+        prefix = _SAFE.sub("_", f"{stem}_sky").strip("_") or "sky"
         j["scenes"][0]["extras"] = {SKYBOX_KEY: {
             "name": model.skybox.name,
             "textures": [add_texture(face, f"{prefix}_{side}", sampler=1)
@@ -341,6 +371,13 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
     for key in ("bufferViews", "accessors"):
         if not j[key]:
             del j[key]
+    odd: list[float] = []
+    doc.json = _scrub(j, odd)
+    if odd:
+        note = (f"{len(odd)} value{'s' if len(odd) > 1 else ''} in the file "
+                f"{'are' if len(odd) > 1 else 'is'} not a number: written as 0")
+        if note not in model.warnings:
+            model.warnings.append(note)
     return doc
 
 
@@ -421,14 +458,15 @@ def write_glb(model: Model, path: str | os.PathLike, tag_materials: bool = False
         doc.json["buffers"] = [{"byteLength": len(binary)}]
     else:
         del doc.json["buffers"]
-    text = json.dumps(doc.json, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    text = json.dumps(doc.json, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode("utf-8")
     text += b" " * ((-len(text)) % 4)
     chunks = struct.pack("<II", len(text), _JSON_CHUNK) + text
     if binary:
         chunks += struct.pack("<II", len(binary), _BIN_CHUNK) + binary
     header = struct.pack("<III", _GLB_MAGIC, 2, 12 + len(chunks))
     path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(path, header + chunks)
+    write_atomic(path, header + chunks)
     return [path]
 
 
@@ -444,20 +482,14 @@ def write_gltf(model: Model, path: str | os.PathLike) -> list[Path]:
     files = [path]
     if binary:
         bin_path = path.with_suffix(".bin")
-        _atomic_write(bin_path, binary)
+        write_atomic(bin_path, binary)
         files.append(bin_path)
         doc.json["buffers"] = [{"byteLength": len(binary), "uri": bin_path.name}]
     else:
         del doc.json["buffers"]
-    text = json.dumps(doc.json, indent=2, ensure_ascii=False)
-    _atomic_write(path, text.encode("utf-8"))
+    text = json.dumps(doc.json, indent=2, ensure_ascii=False, allow_nan=False)
+    write_atomic(path, text)
     return files + doc.files
-
-
-def _atomic_write(path: Path, data: bytes) -> None:
-    temp = path.with_name(f".{path.name}.tmp")
-    temp.write_bytes(data)
-    os.replace(temp, path)
 
 
 def read_glb_json(path: str | os.PathLike) -> dict:

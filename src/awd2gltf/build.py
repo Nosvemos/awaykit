@@ -268,20 +268,22 @@ class Model:
     cameras: list[OutCamera] = field(default_factory=list)
     skybox: OutSkyBox | None = None
     warnings: list[str] = field(default_factory=list)
+    #: files read for this model that no material names (the faces of a sky box)
+    inputs: list[str] = field(default_factory=list)
     #: how the writers store the textures (see :class:`ConvertOptions`)
     texture_format: str = "png"
     texture_quality: int = 90
 
     def world_matrices(self) -> dict[int, np.ndarray]:
         out: dict[int, np.ndarray] = {}
-
-        def walk(index: int, parent: np.ndarray) -> None:
+        # a loop, not recursion: a file can nest deeper than Python recurses
+        todo = [(root, np.eye(4)) for root in reversed(self.roots)]
+        while todo:
+            index, parent = todo.pop()
+            if index in out:
+                continue
             out[index] = parent @ self.nodes[index].matrix
-            for child in self.nodes[index].children:
-                walk(child, out[index])
-
-        for root in self.roots:
-            walk(root, np.eye(4))
+            todo += [(child, out[index]) for child in reversed(self.nodes[index].children)]
         return out
 
     def bounds(self) -> tuple[np.ndarray, np.ndarray] | None:
@@ -520,6 +522,7 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
     awd_path = Path(awd_path)
     model = Model(name=name or awd_path.stem, source=str(awd_path),
                   texture_format=options.texture_format, texture_quality=options.texture_quality)
+    model.warnings += scene.warnings
     dirs = [awd_path.parent, *(Path(d) for d in options.texture_dirs)]
     for path in options.texture_overrides.values():
         if path is not None and not Path(path).is_file():
@@ -554,6 +557,8 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
     mesh_cache: dict[tuple[int, tuple[int, ...], bool], int] = {}
     index_of: dict[int, int] = {}
     skinned: list[tuple[AwdNode, AwdSkeleton]] = []
+    moved: dict[int, np.ndarray] = {}      # marker node -> how far it moved to its centre
+    hollow: set[int] = set()
     for node in scene.nodes:
         if node.id in excluded:
             continue
@@ -565,8 +570,16 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
             pts = np.concatenate([s.positions for s in geo.subs if len(s.positions)] or
                                  [np.zeros((1, 3))])
             centre = np.eye(4)
-            centre[:3, 3] = _flip_points(pts.mean(axis=0, keepdims=True))[0]
+            centre[:3, 3] = np.nan_to_num(_flip_points(pts.mean(axis=0, keepdims=True))[0],
+                                          posinf=0.0, neginf=0.0)
             out.matrix = matrix @ centre
+            moved[len(model.nodes)] = centre[:3, 3]
+        elif geo is not None and not any(_drawable(sub) for sub in geo.subs):
+            # glTF has no mesh without triangles: the node stays, as an empty one
+            if geo.id not in hollow and geo.subs:
+                hollow.add(geo.id)
+                model.warnings.append(f"'{geo.name or node.name}' has no triangles: "
+                                      "written as an empty node")
         elif geo is not None and geo.subs:
             skeleton = scene.skeletons.get(node.skeleton_id)
             key = (geo.id, tuple(node.material_ids), skeleton is not None)
@@ -592,6 +605,12 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
             model.roots.append(index_of[node.id])
         else:
             model.nodes[parent].children.append(index_of[node.id])
+            if parent in moved:
+                # the marker went to the middle of its mesh; what hangs on it stays put
+                child = model.nodes[index_of[node.id]]
+                back = np.eye(4)
+                back[:3, 3] = -moved[parent]
+                child.matrix = back @ child.matrix
     _add_skins(model, skinned, index_of, [c for c in scene.skeleton_clips if wanted(c)])
     _name_lights(model, scene, materials)
     for clip in scene.uv_clips:
@@ -722,6 +741,7 @@ def _face_image(model: Model, face: AwdTexture, dirs: list[Path]) -> Image.Image
             model.warnings.append(f"sky box image '{face.url}' not found")
             return None
         source = tex.TextureSource(path=path)
+        model.inputs.append(str(path))
     try:
         return tex.load(source)
     except AtfError as exc:
@@ -892,16 +912,38 @@ def _apply_options(model: Model, options: ConvertOptions) -> None:
                 material.images[role] = shrunk[id(image)]
 
 
+def _drawable(sub) -> bool:
+    """Whether a sub-mesh has anything to draw: vertices, and a triangle."""
+    return len(sub.positions) > 0 and len(sub.indices) >= 3
+
+
+def _finite(values: np.ndarray, what: str, name: str, warnings: list[str]) -> np.ndarray:
+    """``values`` with every NaN and infinity made 0, and a warning when there was one.
+
+    Neither glTF nor OBJ can hold them, and one in a position spoils the
+    bounds of the whole model.
+    """
+    if np.isfinite(values).all():
+        return values
+    message = f"'{name}' has {what} that are not numbers: written as 0"
+    if message not in warnings:
+        warnings.append(message)
+    return np.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
+
+
 def _add_mesh(model: Model, scene: Scene, geo, node: AwdNode, clips, shared,
               materials: _MaterialBuilder, dirs, skeleton: AwdSkeleton | None = None) -> int:
     mesh = OutMesh(name=geo.name or node.name)
     awd_mats = [scene.materials.get(mid) for mid in node.material_ids]
     geo_clips = [c for c in clips if c.geometry_id == geo.id]
+    label = geo.name or node.name
     for sub_index, sub in enumerate(geo.subs):
+        if not _drawable(sub):
+            continue
         awd = awd_mats[min(sub_index, len(awd_mats) - 1)] if awd_mats else None
         sources = dict(shared)
         sources.update(_linked_sources(scene, awd, dirs, model.warnings))
-        positions = _flip_points(sub.positions)
+        positions = _finite(_flip_points(sub.positions), "positions", label, model.warnings)
         indices = _flip_winding(sub.indices.astype(np.uint32))
         if sub.normals is not None:
             normals = _flip_points(sub.normals)
@@ -916,11 +958,14 @@ def _add_mesh(model: Model, scene: Scene, geo, node: AwdNode, clips, shared,
             positions=positions.astype(np.float32),
             normals=normals.astype(np.float32),
             indices=indices,
-            uvs=None if sub.uvs is None else sub.uvs.astype(np.float32),
+            uvs=None if sub.uvs is None else _finite(
+                sub.uvs, "texture coordinates", label, model.warnings).astype(np.float32),
             material=materials.get(awd, sources))
         for clip in geo_clips:
             for frame in clip.frames:
-                prim.targets.append((_flip_points(frame[sub_index]) - positions).astype(np.float32))
+                target = _finite(_flip_points(frame[sub_index]), "animated positions", label,
+                                 model.warnings)
+                prim.targets.append((target - positions).astype(np.float32))
         if skeleton is not None:
             prim.joints, prim.weights = _skin_weights(sub, len(skeleton.joints))
         mesh.primitives.append(prim)

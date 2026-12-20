@@ -41,7 +41,8 @@ export function EffectTab({ info }: { info: EffectInfo | null }) {
   const reset = useSettings((s) => s.reset)
   if (!info) return <p className="px-4 py-6 text-center text-muted-foreground">Reading the effect…</p>
   const changed = changedEffectOptions(options)
-  const rate = info.duration > 0 ? options.frames / info.duration : 0
+  const length = options.whole ? info.duration : options.length
+  const rate = length > 0 ? options.frames / length : 0
   return (
     <>
       <Sprites />
@@ -61,11 +62,23 @@ export function EffectTab({ info }: { info: EffectInfo | null }) {
         <NumberField label="Frames" value={options.frames} min={1} max={1000} step={1} digits={0} onChange={(frames) => setEffect({ frames })} />
         <NumberField label="Size" value={options.resolution} min={16} max={4096} step={16} digits={0} unit=" px" onChange={(resolution) => setEffect({ resolution })} />
         <NumberField label="Margin" value={options.margin} min={0.05} max={10} step={0.05} digits={2} unit="×" onChange={(margin) => setEffect({ margin })} />
+        <NumberField label="Height" value={options.elevation} min={-90} max={90} step={1} digits={0} unit="°" onChange={(elevation) => setEffect({ elevation })} />
+        <SwitchRow
+          label="Whole effect"
+          hint="Draw the effect from its start to its end. Off, only its first seconds are drawn"
+          checked={options.whole}
+          onChange={(whole) => setEffect({ whole })}
+        />
+        {!options.whole && (
+          <NumberField label="Length" value={options.length} min={0.05} max={3600} step={0.1} digits={2} unit=" s" onChange={(length) => setEffect({ length })} />
+        )}
         <p className="text-[0.86rem] text-muted-foreground">
           {options.frames === 1
             ? 'One picture, from the start of the effect.'
-            : `One run of the effect, ${num(info.duration, 2)} s, as ${options.frames} frames: ${num(rate, rate < 10 ? 1 : 0)} a second.`}{' '}
-          A margin above 1 leaves room around the particles.
+            : options.whole
+              ? `One run of the effect, ${num(length, 2)} s, as ${options.frames} frames: ${num(rate, rate < 10 ? 1 : 0)} a second.`
+              : `The first ${num(length, 2)} s of the effect, as ${options.frames} frames: ${num(rate, rate < 10 ? 1 : 0)} a second.`}{' '}
+          A margin above 1 leaves room around the particles. The height is how far the camera stands above the front of the effect: 90° looks straight down.
         </p>
       </Section>
       <Section title="Output">

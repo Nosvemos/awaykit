@@ -89,7 +89,7 @@ def _sub_geometries(vertices: str, coords: str, faces: str, name: str,
     if len(corners) and (corners[:, :3].max() >= len(points)
                          or (len(uvs) and corners[:, 3:].max() >= len(uvs))):
         raise AwdError(f"'{name}' has faces that point outside its vertices")
-    picked = [int(v) for v in materials.split(",") if v.strip().isdigit()]
+    picked = [int(v) for v in materials.split(",") if _digits(v.strip())]
     if len(picked) != len(corners):
         return [(None, _sub_geometry(points, uvs, corners))]
     of_face = np.array(picked, dtype=np.int64)
@@ -112,6 +112,11 @@ def _sub_geometry(points: np.ndarray, uvs: np.ndarray, corners: np.ndarray) -> S
     if len(uvs):
         sub.uvs = np.column_stack([rows[:, 3], 1.0 - rows[:, 4]])
     return sub
+
+
+def _digits(text: str) -> bool:
+    """Whether ``int`` reads the text: ``str.isdigit`` also says yes to '²'."""
+    return text.isascii() and text.isdigit()
 
 
 def parse_text(raw: bytes, source: str = "<memory>") -> Scene:
@@ -140,8 +145,8 @@ def parse_text(raw: bytes, source: str = "<memory>") -> Scene:
             state = line[:2]
             if state == "#v":
                 major, _, minor = line[3:].partition(".")
-                if major.isdigit():
-                    scene.version = (int(major), int(minor) if minor.isdigit() else 0)
+                if _digits(major):
+                    scene.version = (int(major), int(minor) if _digits(minor) else 0)
             elif state == "#f":
                 with_images = line[3:4] == "2"
             elif state == "#t":
@@ -159,8 +164,8 @@ def parse_text(raw: bytes, source: str = "<memory>") -> Scene:
                     raise AwdError(f"{source}: unreadable object line '{line[:40]}'")
                 pending = _matrix(fields[1:13])
             else:
-                container = int(fields[4]) if len(fields) > 4 and fields[4].lstrip("-").isdigit() \
-                    else -1
+                container = int(fields[4]) if len(fields) > 4 and _digits(
+                    fields[4].strip().removeprefix("-")) else -1
                 both_sides = len(fields) > 5 and fields[5].strip() == "true"
                 image = fields[12].strip() if with_images and len(fields) > 12 else ""
                 objects.append((pending, fields[0], container, both_sides, image))

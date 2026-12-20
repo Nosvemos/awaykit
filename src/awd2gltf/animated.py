@@ -9,6 +9,7 @@ file, beside the frames::
 """
 from __future__ import annotations
 
+import io
 import math
 import re
 from pathlib import Path
@@ -16,12 +17,17 @@ from pathlib import Path
 from PIL import Image
 
 from .errors import OptionError
+from .files import write_atomic
 from .pictures import check_quality
 
 #: the animated formats by name, and the suffix of the file each is written to
 FORMATS = {"gif": ".gif", "apng": ".png", "webp": ".webp"}
 #: the slowest and the fastest an animated picture can play, in frames a second
 SLOWEST, FASTEST = 0.1, 100.0
+
+#: the most pixels of frames that are held at once: an animated picture, or a sprite
+#: sheet, is put together in memory (268 million pixels are a gigabyte)
+MAX_PIXELS = 1 << 28
 
 _HEX = re.compile(r"^#?[0-9a-fA-F]{6}$")
 _CLEAR = 255                       # the palette entry a GIF keeps for clear pixels
@@ -49,6 +55,15 @@ def check(fmt: str, fps: float | None = None, matte: str | None = None) -> str:
     if matte is not None and not (isinstance(matte, str) and _HEX.match(matte)):
         raise OptionError("matte must be a hex colour like #000000")
     return key
+
+
+def check_size(count: int, size: tuple[int, int]) -> None:
+    """Refuse ``count`` frames of ``size`` when they are more than can be held at once."""
+    if count * size[0] * size[1] > MAX_PIXELS:
+        raise OptionError(
+            f"{count} frames of {size[0]} x {size[1]} pixels are too many for one animated "
+            f"picture (at most {MAX_PIXELS // 1_000_000} million pixels in all): use fewer or "
+            "smaller frames")
 
 
 def durations(count: int, fps: float, unit: int = 1) -> list[int]:
@@ -127,6 +142,9 @@ def write(frames: list[Path], path: str | Path, fmt: str | None = None, *, fps: 
         if not features.check("webp"):
             raise OptionError("this installation of Pillow cannot write WebP")
 
+    with Image.open(frames[0]) as picture:
+        check_size(len(frames), picture.size)
+
     first, *rest = _frames(list(frames), fmt, matte)
     times = durations(len(frames), fps, 10 if fmt == "gif" else 1)
     options: dict = {"save_all": True, "append_images": rest, "duration": times}
@@ -143,13 +161,11 @@ def write(frames: list[Path], path: str | Path, fmt: str | None = None, *, fps: 
         options.update(format="WEBP", loop=0 if loop else 1, quality=quality,
                        lossless=quality == 100, exact=True)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.tmp")
-    try:
-        first.save(temp, **options)
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
+    packed = io.BytesIO()
+    first.save(packed, **options)
+    write_atomic(path, packed.getvalue())
     return path
 
 
-__all__ = ["FORMATS", "check", "durations", "file_name", "format_of", "write"]
+__all__ = ["FORMATS", "MAX_PIXELS", "check", "check_size", "durations", "file_name", "format_of",
+           "write"]

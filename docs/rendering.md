@@ -87,9 +87,9 @@ applied on top of it.
 |-----------------------|---------|------------------------------------------------------|
 | `--camera-elevation`  | 30      | Degrees above the horizon (90 = top-down)            |
 | `--camera-azimuth`    | -90     | Degrees around the up axis (-90 = front)             |
-| `--fov`               | 35      | Field of view in degrees                             |
+| `--fov`               | 35      | Field of view in degrees, from the top of the frame to its bottom |
 | `--orthographic`      | off     | Orthographic projection, e.g. for isometric sprites  |
-| `--margin`            | 1.1     | Framing around the model (>1 zooms out)              |
+| `--margin`            | 1.1     | Framing around the model (>1 zooms out). At 1 the sphere around the model touches the edge of the frame |
 | `--distance`          | fit     | Fixed camera distance instead of fitting the model. Use it to keep the same scale across models. |
 
 **Light and colour**
@@ -152,6 +152,14 @@ that does not fit is rounded frame by frame and the whole run keeps its
 length. A GIF frame is shown for 20 ms at least, so a GIF does not go faster
 than 50 frames a second. Frames that
 are equal to the one before are stored once and shown for longer.
+
+An animated picture and a sprite sheet are put together in memory, so the
+frames that go into one may hold at most 268 million pixels in all: 1,000
+frames of 512 x 512, or 64 of 2048 x 2048. With `--no-crop` more than that is
+refused before the render starts. Cropped frames are smaller, by how much is
+not known until they are drawn: if they are still too many, the frames are
+kept and a warning says that the animated picture or the sheet was not
+written.
 
 ## Tips
 

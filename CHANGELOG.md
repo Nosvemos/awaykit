@@ -116,8 +116,66 @@ All notable changes to this project are documented here. The format follows
 - Blender add-on and `awd2gltf open`: light strengths are translated into
   Blender's units, and the file's active camera becomes the scene's camera.
 
+### Changed
+
+- The pictures written beside a `.gltf` or `.obj` file are named after that
+  file, as its `.bin` and `.mtl` are: `-o red.gltf` writes
+  `red_base_color.png`. They were named after the model inside the AWD file,
+  so two conversions of one model into one folder shared their pictures.
+- Two inputs of one name written into one folder (`convert -r a b -o out`
+  with a `ship.awd` in both) are both kept: the later one is written as
+  `ship_2`, with a warning. The same holds for `render`, `particles` and
+  `textures`. The later one replaced the earlier one without a word.
+- Particle effects are seen from 45 degrees above their front, where they
+  were seen from the front: the layers of an effect are now placed as the
+  file turns and scales them, and many lie flat. `particles --elevation`,
+  `elevation=` of `particles.render`, and **Height** in the web interface
+  set another angle.
+- A particle effect without an `end` event lasts as long as its layers do,
+  where it lasted one second: most effects are longer now, and their frames
+  cover all of it. `particles --duration`, `duration=` and **Whole effect**
+  in the web interface draw only the first seconds; an effect longer than 20
+  seconds is pointed out.
+- `render --fov` is the vertical angle of the camera, as it says. An angle of
+  35 degrees came out as 23.7, so models are now about two thirds of their
+  former size in the picture, and none is cut off at the edge.
+- `particles --frames`, `--resolution`, `--margin`, `--padding` and
+  `--sheet-columns`, `textures --mip` and `ui --port` refuse a number out of
+  range as a usage error (exit code 2) instead of failing later.
+
 ### Fixed
 
+- Particle effects: the scale, rotation and position of a layer were left
+  out, so layers sat on top of each other, unturned and at the wrong size.
+- Particle effects: particles of a mesh, sphere, box or cylinder were drawn
+  as a sprite of a made-up size. They are a flat sprite of the shape's own
+  size, with a warning that says so.
+- Particle effects: a sprite larger than the picture was left out or drawn
+  only in part, a particle scaled down to nothing still left a mark, a
+  texture that was missing was a hard square, and a colour cycle left its
+  two colours.
+- Particle effects: an effect or a texture that cannot be read is an error
+  or a warning that names it, not a traceback, and an option that cannot be
+  used is refused before anything is written.
+- Particle effects: `--effect` takes the whole name of an effect in an
+  archive (`b/fire.awp`) when two folders hold one of that name.
+- Particle effects: the frames are written one at a time instead of all
+  being held in memory, and an effect of more particles than can be drawn
+  (100,000) is refused.
+- An animated picture or a sprite sheet of more than 268 million pixels is
+  refused before the frames are drawn, instead of running out of memory.
+- Two renders into one folder no longer trip over each other's temporary
+  files.
+- Web interface: the six faces of a cube map are written into a folder of
+  the cube map's name. Beside the other pictures, `sky_negx.png` was also
+  what a texture named `sky_negx.atf` converts to, and one replaced the
+  other.
+- Web interface: the preview of an effect shows every warning a render of it
+  gives, not only its missing textures.
+- Blender add-on: **File › Import** imported the last file again without
+  showing the file browser.
+- `blender.open_models` takes paths given as text, and leaves no temporary
+  folder behind when a model cannot be converted.
 - ATF: PVRTC packed with LZMA + JPEG-XR in a texture without alpha came out
   as coloured noise. Such a file does not store which block colours are
   opaque, since all of them are.
@@ -135,9 +193,88 @@ All notable changes to this project are documented here. The format follows
 - `awd2gltf render` on an AWD file stopped with "origin must be one of keep,
   center, base": its `--origin` (the corner the marker coordinates count
   from) was taken for the model origin of `convert`.
+- ATF: about 2% of the pixels of a packed DXT1 texture (LZMA + JPEG-XR, the
+  most common kind) had a colour of the wrong mix. A DXT1 block whose first
+  colour is not the larger one has three colours and not four, and the file
+  keeps that order; such blocks are now read as they are meant. A DDS file
+  written from such a texture keeps the file's blocks as they are.
+- ATF: a damaged file is refused with a clear error instead of taking
+  gigabytes of memory or failing somewhere inside: a header that gives a
+  size over 4096 pixels, a JPEG-XR picture of another size or bit depth
+  than its mip level needs, and an LZMA dictionary size that is made up.
+- `textures --format dds` reports a mip level that is damaged or cut off
+  instead of writing a file with fewer levels.
+- A damaged PNG or JPEG texture is reported as a texture that cannot be
+  read, whatever went wrong inside it.
+- A model can only name textures inside its own folder and the texture
+  folders: an address with a drive, a leading slash or `..` counts by its
+  file name alone. A file could make the converter read, and pack into its
+  result, any picture of the computer.
+- `textures`: the six faces of a cube map (`sky_negx.png`...) no longer
+  replace the picture of another input that is called `sky_negx.atf`, and
+  two cube maps of one name are both kept.
+- Converting to `gltf` or `obj` beside the source could write over the
+  model's own textures: a picture that would take the name of a file that
+  was read now gets `_2`.
+- OBJ: faces had the wrong texture coordinates after a mesh without any.
+- AWD files that are damaged or odd convert to a valid file with a warning
+  instead of an invalid one or a crash: a node that is its own ancestor, two
+  objects of one block id, geometry without triangles (it becomes an empty
+  node), positions, colours or light values that are not numbers, a mesh
+  node scaled to nothing, and trees more than a thousand nodes deep.
+- A marker (`--marker`) with children moved them along when it went to the
+  middle of its mesh.
+- A skeleton animation was cut at its first missing pose when its frames
+  could be read in two ways.
+- AWD: packed data that ends early, or that unpacks to more than 1 GiB, is
+  reported as a damaged file. Text AWD files with a field that is no number
+  are reported the same way.
+- Command line: a file that cannot be written (a full disk, a file where the
+  output folder should be) fails that input only, and `--json` still prints
+  its report. `info --json` prints a failure as JSON too. `particles
+  --effect` on a single `.awp` file and `open` without a model are errors.
+- Web interface: converting every listed file stopped at 5,000 files; the
+  rest were left out without a word. The list is now read a part at a time
+  (`offset` of `/api/files`).
+- Web interface: another folder cannot be opened while every listed file is
+  being converted, which made the rest of them fail or converted files of
+  the same name in the new folder. The page says why.
+- Web interface: the command palette finds any file of the folder, not only
+  the first 300 of the list.
+- Web interface: a search that matches nothing says so, and the totals of
+  the folder no longer shrink with the search (`all` of `/api/files`).
+- Web interface: **Look for new files** reads the folder again at once
+  (`refresh=1`) and says what it found; it used to answer from a list a few
+  seconds old.
+- Web interface: Convert (Ctrl+Enter) on an open particle effect draws its
+  frames instead of doing nothing, and `F` fits a texture to the view.
+- Web interface: in a narrow window the outcome of a conversion is shown as
+  a message when the details are not on screen.
+- Web interface: drawing every effect no longer gives up on the first
+  answer of the server that does not arrive.
+- Desktop application on macOS: downloads did nothing. They are saved in
+  the Downloads folder and the page says where.
+- Desktop application: a file name that is not valid Unicode, given as an
+  argument, stopped it at the start.
+- Web interface: the preview of a model or an effect follows a texture that
+  is found by its name and changes, appears or goes away.
+- Web interface: downloading a file whose name has letters beyond Latin-1
+  (`gemi_şablon.png`) failed.
+- `ui --host ::1` could not start, and `ui --host 0.0.0.0` refused every
+  request that named the machine's address.
+- Output files are written through a temporary file of their own, so two
+  conversions into one folder at once cannot mix their files.
 
 ### Security
 
+- Web interface: a page of another site, open in the same browser, could
+  have the local server look up a folder or a network path of its choosing.
+  Requests to the API that come from another site are now refused, whatever
+  their method.
+- Web interface: a web page or an SVG drawing among the served files was
+  shown at the address of the interface itself, where its script could use
+  the API. Such files are now only downloaded, and no served file runs
+  scripts.
 - The desktop application builds on Tauri 2.13, whose Linux libraries use
   glib 0.22. glib 0.18 had an unsound string iterator
   ([GHSA-wrw7-89jp-8q8g](https://github.com/advisories/GHSA-wrw7-89jp-8q8g)).

@@ -161,6 +161,27 @@ def test_particles_command(tmp_path, capsys):
     assert capsys.readouterr().err.startswith("error: fps")
 
 
+def test_particles_command_draws_a_part_from_another_height(tmp_path, capsys):
+    (tmp_path / "boom.awp").write_text(effect_json(velocity=(90, 0, 0)))
+    out = tmp_path / "frames"
+    base = ["particles", str(tmp_path / "boom.awp"), "-o", str(out), "--frames", "4",
+            "--resolution", "32", "--animated", "apng", "--json"]
+    assert main(base) == 0
+    capsys.readouterr()
+    front = (out / "boom_0004.png").read_bytes()
+    with Image.open(out / "boom_anim.png") as moving:
+        whole = moving.info["duration"]
+    assert main([*base, "--duration", "0.25", "--elevation", "0"]) == 0
+    capsys.readouterr()
+    assert (out / "boom_0004.png").read_bytes() != front
+    with Image.open(out / "boom_anim.png") as moving:
+        assert moving.info["duration"] < whole          # a quarter of a second in four frames
+    for wrong in (["--duration", "0"], ["--duration", "nan"], ["--elevation", "91"]):
+        with pytest.raises(SystemExit):
+            main([*base, *wrong])
+        assert "is not a number from" in capsys.readouterr().err
+
+
 def test_render_takes_the_animated_options():
     from awd2gltf.cli import _render_options, build_parser
 
@@ -230,3 +251,111 @@ def test_textures_command_takes_cube_maps_and_mip_levels(tmp_path, capsys):
         assert image.size == (4, 4) and image.getpixel((0, 0))[:3] == (0, 0, 255)
     assert main(["textures", str(tmp_path / "wall.atf"), "-o", str(out), "--mip", "5"]) == 1
     assert "no mip level 5" in capsys.readouterr().err
+
+
+# --- inputs of one name, numbers out of range, failures in a batch ---------------
+
+def test_inputs_of_one_name_are_all_kept_in_one_output_folder(tmp_path, capsys):
+    for folder in ("a", "b"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "ship.awd").write_bytes(quad_file("ship"))
+    out = tmp_path / "out"
+    assert main(["convert", "-r", str(tmp_path / "a"), str(tmp_path / "b"), "-o", str(out)]) == 0
+    assert sorted(p.name for p in out.iterdir()) == ["ship.glb", "ship_2.glb"]
+    assert "ship_2" in capsys.readouterr().err
+
+
+def test_textures_of_one_name_are_all_kept(tmp_path, capsys):
+    for folder in ("a", "b"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "panel.atf").write_bytes(
+            atf_raw_file(3, 4, 4, dxt1_block(0xF800, 0x001F, [0] * 16)))
+    out = tmp_path / "out"
+    assert main(["textures", "-r", str(tmp_path / "a"), str(tmp_path / "b"),
+                 "-o", str(out), "-q"]) == 0
+    assert sorted(p.name for p in out.iterdir()) == ["panel.png", "panel_2.png"]
+
+
+def test_an_effect_and_an_archive_of_one_name_draw_into_two_folders(tmp_path, capsys):
+    import zipfile
+
+    (tmp_path / "spark.awp").write_text(effect_json())
+    with zipfile.ZipFile(tmp_path / "spark.zip", "w") as archive:
+        archive.writestr("spark.awp", effect_json())
+    assert main(["particles", str(tmp_path), "--frames", "2", "--resolution", "16", "-q"]) == 0
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == \
+        ["spark_2_frames", "spark_frames"]
+
+
+@pytest.mark.parametrize("arguments", [
+    ["particles", "x.awp", "--frames", "0"],
+    ["particles", "x.awp", "--frames", "100000"],
+    ["particles", "x.awp", "--resolution", "8"],
+    ["particles", "x.awp", "--margin", "nan"],
+    ["particles", "x.awp", "--margin", "inf"],
+    ["particles", "x.awp", "--padding", "-1"],
+    ["particles", "x.awp", "--sheet-columns", "0"],
+    ["textures", "x.atf", "--mip", "-1"],
+    ["ui", "--port", "70000"],
+    ["ui", "--port", "many"],
+])
+def test_numbers_out_of_range_are_usage_errors(arguments, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main(arguments)
+    assert exit_info.value.code == 2
+    assert "error" in capsys.readouterr().err
+
+
+def test_effect_names_an_effect_of_an_archive_only(tmp_path, capsys):
+    (tmp_path / "boom.awp").write_text(effect_json())
+    assert main(["particles", str(tmp_path / "boom.awp"), "--effect", "other"]) == 2
+    assert ".zip" in capsys.readouterr().err
+
+
+def test_open_needs_a_model(tmp_path, capsys):
+    assert main(["open", str(tmp_path)]) == 2
+    assert "no input files" in capsys.readouterr().err
+
+
+def test_info_as_json_reports_a_failure_as_json(tmp_path, capsys):
+    (tmp_path / "bad.awd").write_bytes(b"not a model at all")
+    assert main(["info", str(tmp_path / "bad.awd"), "--json"]) == 1
+    answer = json.loads(capsys.readouterr().out)
+    assert "not an AWD file" in answer["error"]
+
+
+def test_an_output_that_cannot_be_written_fails_that_file_only(workdir, capsys):
+    (workdir / "taken").write_text("a file where the output folder should be")
+    assert main(["convert", str(workdir), "-o", str(workdir / "taken"), "--json"]) == 1
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["results"] == [] and len(answer["failures"]) == 2
+    assert all(failure["error"] for failure in answer["failures"])
+
+
+def test_textures_command_keeps_cube_faces_apart_from_other_inputs(tmp_path, capsys):
+    """`sky.atf` writes `sky_negx.png`; so would a texture that is called `sky_negx.atf`."""
+    from PIL import Image
+
+    from tests.builders import atf_blocks_file
+    red, blue = dxt1_block(0xF800, 0, [0] * 16), dxt1_block(0x001F, 0, [0] * 16)
+    for folder, colour in (("a", red), ("b", blue)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "sky.atf").write_bytes(
+            atf_blocks_file(3, 4, 4, [[colour, b"", b""]] * 6, cube=True))
+    (tmp_path / "sky_negx.atf").write_bytes(atf_blocks_file(3, 4, 4, [[blue, b"", b""]]))
+    out = tmp_path / "out"
+    inputs = [str(tmp_path / "a" / "sky.atf"), str(tmp_path / "sky_negx.atf"),
+              str(tmp_path / "b" / "sky.atf")]
+    assert main(["textures", *inputs, "-o", str(out)]) == 0
+    printed = capsys.readouterr()
+    assert printed.err.count("so this one becomes") == 2
+
+    def colour(name: str) -> tuple:
+        with Image.open(out / name) as image:
+            return image.getpixel((0, 0))[:3]
+
+    # the first cube map keeps its names, the plain texture and the second cube map move
+    assert colour("sky_negx.png") == (255, 0, 0)
+    assert colour("sky_negx_2.png") == (0, 0, 255)
+    assert colour("sky_2_negx.png") == (0, 0, 255)
+    assert len(list(out.iterdir())) == 13
