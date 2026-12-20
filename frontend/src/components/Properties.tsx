@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import { FolderButton } from '@/components/FolderButton'
 import { PICTURE_FORMATS } from '@/lib/choices'
 import { EffectFile, EffectTab } from '@/components/EffectPanel'
-import { Fact, NumberField, Section, Segmented, SwitchRow, Tip } from '@/components/kit'
+import { Fact, NumberField, PathText, Section, Segmented, SwitchRow, Tip } from '@/components/kit'
 import { ExportOptionsForm, FormatPicker } from '@/components/ExportOptions'
 import { RenderBar, RenderTab } from '@/components/RenderPanel'
 import { Button } from '@/components/ui/button'
@@ -143,9 +143,7 @@ function ConvertBar() {
       {server && (
         <p className="mt-1.5 flex items-center gap-1.5 text-[0.8rem] text-muted-foreground" title={server.output ?? undefined}>
           <FolderOutput className="size-3 shrink-0" />
-          <span className="truncate" dir="rtl">
-            <bdi>{server.output}</bdi>
-          </span>
+          {server.output && <PathText path={server.output} />}
         </p>
       )}
     </div>

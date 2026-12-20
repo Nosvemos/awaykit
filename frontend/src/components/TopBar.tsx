@@ -4,7 +4,7 @@ import { api } from '@/lib/api'
 import { canConvert, useApp, useSettings, type Shading, type ViewDirection } from '@/lib/store'
 import { useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
-import { Tip } from '@/components/kit'
+import { PathText, Tip } from '@/components/kit'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import {
@@ -83,9 +83,7 @@ function Menus() {
             <MenubarSubContent className="max-w-96">
               {recent.map((path) => (
                 <MenubarItem key={path} title={path} onSelect={() => void openFolder(path)}>
-                  <span className="truncate" dir="rtl">
-                    <bdi>{path}</bdi>
-                  </span>
+                  <PathText path={path} />
                 </MenubarItem>
               ))}
             </MenubarSubContent>

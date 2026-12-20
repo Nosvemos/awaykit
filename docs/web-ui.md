@@ -33,7 +33,10 @@ to end.
 and the particle effects (`.awp`, or a `.zip` that holds one) under the
 folder, on three tabs and grouped by subfolder. Search matches every word
 against the path; <kbd>/</kbd> jumps to the search box and the arrow keys
-open the previous or next file. The button at the bottom converts every listed
+open the previous or next file. A texture is listed with a small picture of
+itself; the button beside the sort order shows the textures as a grid of
+larger pictures instead, where an ATF file carries a mark. The button at the
+bottom converts every listed
 model (or every ATF texture), or only the ones that match the search. On the
 effects tab it draws the frames of every listed effect instead.
 
@@ -66,9 +69,13 @@ A texture opens in a viewer with zoom and pan, a switch for the channels (RGBA,
 RGB, or red, green, blue and alpha on their own), 3 × 3 tiling to check seams
 and a choice of backdrop.
 
+![The textures of a folder as a grid of pictures, with an ATF texture open](images/web-ui-textures.jpg)
+
 A particle effect plays in the view as it is simulated: pause it, drag
 through its frames, and choose a dark, light or checkered backdrop. See
 [Particle effects](#particle-effects) below.
+
+![A particle effect playing in the view, with the options for its frames](images/web-ui-effects.jpg)
 
 **Outliner and properties** (right). The outliner is the tree of objects in the
 model: meshes, groups, markers, lights, cameras and the joints of a skeleton,
@@ -268,13 +275,14 @@ The page talks to a small JSON API, which scripts can use too:
 
 | Method and path                    | Purpose                                                |
 |------------------------------------|--------------------------------------------------------|
-| `GET /api/state`                   | Version, the two folders, the output formats, the texture channels and whether another folder can be opened |
+| `GET /api/state`                   | Version, the two folders, the home folder, the output formats, the texture channels and whether another folder can be opened |
 | `GET /api/browse?path=`            | The folders inside a folder of this machine (the shown folder when `path` is empty), with its parent and a few starting places |
 | `POST /api/open`                   | Show another folder: `{"path": "/absolute/folder"}`. The path of a file opens its folder and returns the file in `select` |
 | `GET /api/files?kind=&q=&limit=&offset=[&refresh=1]` | Listed files (`kind`: `model`, `texture`, `effect` or empty for all) and counts; see below |
 | `GET /api/info?path=[&effect=]`    | The `awaykit info --json` report of a file; `effect` names one effect of an archive |
 | `GET /api/preview?path=[&options]` | A GLB of a model, for previews                         |
 | `GET /api/image?path=`             | A texture as PNG                                       |
+| `GET /api/thumbnail?path=[&size=]` | A texture as a PNG at most `size` pixels wide and high (64; 16 to 256) |
 | `GET /api/file?path=[&download=1]` | A file from the shown folder or the output folder      |
 | `GET /api/archive?path=&path=`     | Converted files as one zip                             |
 | `GET /api/archive?folder=`         | Every file of a folder of results (`@out/...`) as one zip |

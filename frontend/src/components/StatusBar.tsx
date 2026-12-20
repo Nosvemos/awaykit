@@ -3,6 +3,7 @@ import { actions } from '@/lib/actions'
 import { baseName, bytes, count, num } from '@/lib/format'
 import { useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
+import { PathText } from '@/components/kit'
 
 export function StatusBar() {
   const server = useApp((s) => s.server)
@@ -24,9 +25,7 @@ export function StatusBar() {
         className="flex min-w-0 items-center gap-1.5 rounded-sm outline-none enabled:hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
       >
         <Folder className="size-3 shrink-0" />
-        <span className="truncate" dir="rtl">
-          <bdi>{server ? (server.root ?? 'No folder open') : '…'}</bdi>
-        </span>
+        {server?.root ? <PathText path={server.root} /> : <span className="truncate">{server ? 'No folder open' : '…'}</span>}
       </button>
       {listing && (
         <span className="hidden shrink-0 sm:inline">

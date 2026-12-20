@@ -137,7 +137,8 @@ function ViewportBar() {
       </DropdownMenu>
       <Segmented
         label="Shading"
-        className="hidden w-auto @[460px]:flex"
+        fit
+        className="hidden @[460px]:flex"
         value={view.shading}
         onChange={(shading) => setView({ shading })}
         options={SHADING}

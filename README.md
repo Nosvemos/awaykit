@@ -113,7 +113,7 @@ awaykit particles explosion.awp --animated webp
 awaykit ui path/to/assets
 ```
 
-![The web interface: a file list, a 3D view of a model, its objects and the export options](docs/images/web-ui.jpg)
+![The web interface: the file list, a 3D view of a model, its objects and the export options](docs/images/web-ui.jpg)
 
 Every command takes `--help`. Commands that work on files also take `--json`
 for a machine-readable report; they keep going when one input fails and exit
