@@ -36,6 +36,9 @@ issue](https://github.com/Nosvemos/awd2gltf/issues) if one misbehaves.
 - **Show in folder** on converted files and rendered sprites opens the file
   manager there.
 - Links to other sites open in the system's browser.
+- On macOS, where a window does not save downloads by itself, the
+  application saves them in the Downloads folder and the page says where
+  the file went. On Windows and Linux the web view saves them itself.
 - The window remembers its size and place.
 
 Everything else is the web interface: see [web-ui.md](web-ui.md) for the
@@ -52,7 +55,7 @@ desktop/
 │   ├── build.py        runs PyInstaller and tries the result
 │   └── icon.py         draws the application icon
 └── src-tauri/          the window: a Tauri 2 application in Rust
-    ├── src/main.rs     window, folder dialog, drops, files opened with it
+    ├── src/main.rs     window, folder dialog, drops, files opened with it, downloads
     ├── src/backend.rs  starting and stopping the backend
     ├── capabilities/   what the page may ask the application for
     └── tauri.conf.json

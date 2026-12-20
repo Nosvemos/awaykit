@@ -30,8 +30,8 @@ export function StatusBar() {
       </button>
       {listing && (
         <span className="hidden shrink-0 sm:inline">
-          {count(listing.counts.model)} models, {count(listing.counts.texture)} textures
-          {listing.counts.effect > 0 && `, ${count(listing.counts.effect)} effects`}
+          {count(listing.all.model)} models, {count(listing.all.texture)} textures
+          {listing.all.effect > 0 && `, ${count(listing.all.effect)} effects`}
         </span>
       )}
       {selected && info && (

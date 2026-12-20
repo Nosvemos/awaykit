@@ -175,7 +175,7 @@ export function TexturePicker() {
     // Typing settles before the folder is searched again.
     const timer = setTimeout(() => {
       api
-        .files('texture', query, PICK_LIMIT)
+        .files('texture', query, { limit: PICK_LIMIT })
         .then((found) => current && setListing(found))
         .catch(() => {})
     }, 140)

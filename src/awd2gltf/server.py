@@ -303,14 +303,30 @@ class App:
             known = self._archives[path] = (key, found)
         return known[1]
 
-    def files(self, kind: str = "", query: str = "", limit: int = 500) -> dict:
-        """Listed files of one kind whose path contains every word of ``query``."""
+    def files(self, kind: str = "", query: str = "", limit: int = 500, offset: int = 0,
+              refresh: bool = False) -> dict:
+        """Listed files of one kind whose path contains every word of ``query``.
+
+        ``offset`` leaves out that many of them, to read a long list a part at a
+        time. ``refresh`` reads the folder again rather than answer from the
+        cache. ``counts`` is of the files the query matches, ``all`` of every
+        listed file.
+        """
+        def count(files: list[dict]) -> dict:
+            counts = {name: sum(f["kind"] == name for f in files) for name in KINDS}
+            counts["atf"] = sum(f["path"].lower().endswith(".atf") for f in files)
+            return counts
+
+        if refresh:
+            with self.lock:
+                self._listing = None
+        listed = self._walk()
         words = query.lower().split()
-        found = [f for f in self._walk() if all(w in f["path"].lower() for w in words)]
-        counts = {name: sum(f["kind"] == name for f in found) for name in KINDS}
-        counts["atf"] = sum(f["path"].lower().endswith(".atf") for f in found)
+        found = [f for f in listed if all(w in f["path"].lower() for w in words)]
         matches = [f for f in found if not kind or f["kind"] == kind]
-        return {"files": matches[:limit], "total": len(matches), "counts": counts}
+        counts = count(found)
+        return {"files": matches[offset:offset + limit], "total": len(matches),
+                "counts": counts, "all": count(listed) if words else counts}
 
     # work -------------------------------------------------------------------
     def info(self, source: Path, effect: str = "") -> dict:
@@ -1108,9 +1124,11 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/api/files":
                 try:
                     limit = min(max(int(query.get("limit") or 500), 1), 5000)
+                    offset = max(int(query.get("offset") or 0), 0)
                 except ValueError:
-                    raise RequestError(400, "limit must be a number") from None
-                return self._send(200, app.files(query.get("kind", ""), query.get("q", ""), limit))
+                    raise RequestError(400, "limit and offset must be numbers") from None
+                return self._send(200, app.files(query.get("kind", ""), query.get("q", ""), limit,
+                                                 offset, query.get("refresh") == "1"))
             if route == "/api/info":
                 return self._send(200, app.info(app.source(query.get("path", "")),
                                                 query.get("effect", "")))

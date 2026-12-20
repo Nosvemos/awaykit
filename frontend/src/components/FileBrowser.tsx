@@ -15,14 +15,23 @@ const NAMES: Record<Kind, { many: string; none: string }> = {
   effect: { many: 'effects', none: 'This folder has no .awp particle effects, loose or in a .zip archive.' },
 }
 
-function KindTab({ kind, label, total }: { kind: Kind; label: string; total?: number }) {
+function KindTab({ kind, label }: { kind: Kind; label: string }) {
   const active = useApp((s) => s.kind === kind)
   const setKind = useApp((s) => s.setKind)
+  // How many the folder holds, and under a search how many of them it matches.
+  const total = useApp((s) => s.listing?.all[kind])
+  const matched = useApp((s) => (s.query.trim() ? s.listing?.counts[kind] : undefined))
   return (
     <button
       role="tab"
       aria-selected={active}
-      title={total === undefined ? undefined : `${count(total)} ${NAMES[kind].many}`}
+      title={
+        total === undefined
+          ? undefined
+          : matched === undefined
+            ? `${count(total)} ${NAMES[kind].many}`
+            : `${count(matched)} of ${count(total)} ${NAMES[kind].many} ${matched === 1 ? 'matches' : 'match'} the search`
+      }
       onClick={() => setKind(kind)}
       className={cn(
         'relative flex h-8 items-center gap-1.5 px-2 font-heading text-[0.9rem] font-semibold outline-none transition-colors focus-visible:bg-accent',
@@ -48,7 +57,7 @@ export function FileBrowser() {
   const selected = useApp((s) => s.selected)
   const select = useApp((s) => s.select)
   const setQuery = useApp((s) => s.setQuery)
-  const loadFiles = useApp((s) => s.loadFiles)
+  const refreshFiles = useApp((s) => s.refreshFiles)
   const open = useApp((s) => s.open)
   const folderless = useApp((s) => s.server?.root === null)
   const sort = useSettings((s) => s.sort)
@@ -77,14 +86,14 @@ export function FileBrowser() {
   const verb = kind === 'effect' ? 'Draw' : 'Convert' // the frames of an effect are drawn, not converted
   const picture = useSettings((s) => s.picture.format)
   const target = kind === 'texture' && picture !== 'png' ? ` to ${PICTURE_FORMATS.find((f) => f.value === picture)?.label}` : ''
-  const held = listing?.counts[kind]
+  const held = listing?.all[kind]
   return (
     <section aria-label="Files" className="flex size-full flex-col bg-card">
       <PanelBar className="gap-0 px-1">
         <div role="tablist" className="flex">
-          <KindTab kind="model" label="Models" total={listing?.counts.model} />
-          <KindTab kind="texture" label="Textures" total={listing?.counts.texture} />
-          <KindTab kind="effect" label="Effects" total={listing?.counts.effect} />
+          <KindTab kind="model" label="Models" />
+          <KindTab kind="texture" label="Textures" />
+          <KindTab kind="effect" label="Effects" />
         </div>
         <div className="ml-auto flex">
           <Tip label={sort === 'name' ? 'Sorted by name: sort by size' : 'Sorted by size: sort by name'}>
@@ -93,7 +102,7 @@ export function FileBrowser() {
             </Button>
           </Tip>
           <Tip label="Look for new files">
-            <Button variant="ghost" size="icon-xs" aria-label="Look for new files" onClick={() => void loadFiles()}>
+            <Button variant="ghost" size="icon-xs" aria-label="Look for new files" onClick={() => void refreshFiles()}>
               <RefreshCw />
             </Button>
           </Tip>

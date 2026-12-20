@@ -8,6 +8,20 @@ export function count(n: number): string {
   return n.toLocaleString('en-US')
 }
 
+/** "12 models, 40 textures and 3 particle effects are", leaving out what there is none of. */
+export function contents(counts: { model: number; texture: number; effect: number }): string {
+  const parts = [
+    [counts.model, 'model'],
+    [counts.texture, 'texture'],
+    [counts.effect, 'particle effect'],
+  ]
+    .filter(([total]) => total)
+    .map(([total, noun]) => `${count(total as number)} ${noun}${total === 1 ? '' : 's'}`)
+  if (!parts.length) return 'No files are'
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]
+  return `${list} ${parts.length === 1 && list.startsWith('1 ') ? 'is' : 'are'}`
+}
+
 /** A number with at most `digits` decimals and no trailing zeros. */
 export function num(n: number, digits = 3): string {
   if (!Number.isFinite(n)) return '–'
