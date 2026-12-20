@@ -64,6 +64,29 @@ from .model import (
 MAGIC = b"AWD"
 HEADER_SIZE = 12
 BLOCK_HEADER_SIZE = 11
+#: the most a file's compressed data may unpack to: far above any real model,
+#: and a stop for a small file that would otherwise fill the memory
+MAX_UNPACKED = 1 << 30
+
+
+def _unpack(data: bytes, packer: str) -> bytes:
+    """Inflate zlib or LZMA data, refusing more than :data:`MAX_UNPACKED` bytes."""
+    try:
+        if packer == "zlib":
+            stream = zlib.decompressobj()
+        else:
+            stream = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
+        out = stream.decompress(data, MAX_UNPACKED + 1)
+    except (zlib.error, lzma.LZMAError, EOFError) as exc:
+        raise AwdError(f"corrupt {packer} data: {exc}") from exc
+    except MemoryError:
+        raise AwdError(f"the {packer} data asks for more memory than there is") from None
+    if len(out) > MAX_UNPACKED:
+        raise AwdError(f"the {packer} data unpacks to more than "
+                       f"{MAX_UNPACKED >> 20} MiB: not a model")
+    if not stream.eof:
+        raise AwdError(f"corrupt {packer} data: it ends early")
+    return out
 
 COMPRESSION_NAMES = {0: "none", 1: "zlib", 2: "lzma"}
 
@@ -265,18 +288,12 @@ def _header(raw: bytes) -> tuple[tuple[int, int], int, int, bytes]:
     compression = raw[7]
     body_len = struct.unpack_from("<I", raw, 8)[0]
     payload = raw[HEADER_SIZE:]
-    try:
-        if compression == 0:
-            body = payload[:body_len] if body_len <= len(payload) else payload
-        elif compression == 1:
-            body = zlib.decompress(payload)
-        elif compression == 2:
-            body = lzma.decompress(payload, format=lzma.FORMAT_ALONE)
-        else:
-            raise AwdError(f"unknown compression type {compression}")
-    except (zlib.error, lzma.LZMAError, EOFError) as exc:
-        name = COMPRESSION_NAMES.get(compression, str(compression))
-        raise AwdError(f"corrupt {name} body: {exc}") from exc
+    if compression == 0:
+        body = payload[:body_len] if body_len <= len(payload) else payload
+    elif compression in (1, 2):
+        body = _unpack(payload, "zlib" if compression == 1 else "lzma")
+    else:
+        raise AwdError(f"unknown compression type {compression}")
     return version, flags, compression, body
 
 
@@ -291,10 +308,9 @@ def _blocks(body: bytes) -> Iterator[tuple[int, int, int, bytes]]:
         data = body[start:start + length]
         if flags & 0x08:
             try:
-                data = (lzma.decompress(data, format=lzma.FORMAT_ALONE)
-                        if flags & 0x10 else zlib.decompress(data))
-            except (zlib.error, lzma.LZMAError, EOFError) as exc:
-                raise AwdError(f"block {block_id}: corrupt compressed data: {exc}") from exc
+                data = _unpack(data, "lzma" if flags & 0x10 else "zlib")
+            except AwdError as exc:
+                raise AwdError(f"block {block_id}: {exc}") from exc
         yield block_id, btype, flags, data
         off = start + length
 
@@ -444,17 +460,21 @@ def _parse_skeleton_clip(block_id: int, data: bytes,
     props = r.properties()
     start = r.pos
     frames: list[tuple[int, int]] = []
+    known = -1
     for pad in (0, 1):
         r.pos = start
         try:
-            frames = []
+            read = []
             for _ in range(count):
-                frames.append((r.u32(), r.u16()))
+                read.append((r.u32(), r.u16()))
                 r.take(pad)
         except AwdError:
             continue
-        if all(pose in poses for pose, _ in frames):
-            break
+        # the layout that names the most poses the file has: a clip with one
+        # pose missing still fits its own layout far better than the other
+        found = sum(pose in poses for pose, _ in read)
+        if found > known:
+            frames, known = read, found
     clip = SkeletonClip(id=block_id, name=name, looping=_prop_bool(props, 1, True),
                         stitch=_prop_bool(props, 2, False))
     joints = None
@@ -876,6 +896,36 @@ def _parse_metadata(data: bytes) -> dict[str, str]:
     return out
 
 
+def _tidy_graph(scene: Scene) -> None:
+    """Make the scene graph a forest: one object for each id, and no loops.
+
+    A damaged file can name one block id twice or make an object its own
+    ancestor. Left alone, the first loses its place in the scene and the second
+    hides a whole branch, so the repeated id is renumbered and the loop is cut.
+    """
+    objects = scene.objects
+    seen: set[int] = set()
+    fresh = -(1 << 40)
+    repeated = 0
+    for obj in objects:
+        if obj.id in seen:
+            obj.id, fresh, repeated = fresh, fresh - 1, repeated + 1
+        seen.add(obj.id)
+    if repeated:
+        scene.warnings.append(f"{repeated} object{'s share' if repeated > 1 else ' shares'} "
+                              "a block id with an earlier one")
+    by_id = {obj.id: obj for obj in objects}
+    for obj in objects:
+        walked = {obj.id}
+        current = by_id.get(obj.parent_id)
+        while current is not None and current.id not in walked:
+            walked.add(current.id)
+            current = by_id.get(current.parent_id)
+        if current is obj and obj.parent_id != obj.id:
+            scene.warnings.append(f"'{obj.name}' is its own ancestor: placed at the top")
+            obj.parent_id = obj.id      # an object that names itself is a root
+
+
 def _adopt_orphans(scene: Scene) -> None:
     """Give every geometry no mesh node references a node of its own.
 
@@ -903,7 +953,8 @@ def _adopt_orphans(scene: Scene) -> None:
             spare.remove(mid)
             name = scene.materials[mid].name[len("null~"):]
             materials = [mid]
-        scene.nodes.append(Node(id=-gid, name=name or f"geometry_{gid}",
+        # an id no block can have, and never 0, which means "no parent"
+        scene.nodes.append(Node(id=-(gid + 1), name=name or f"geometry_{gid}",
                                 matrix=reference.copy(), geometry_id=gid,
                                 material_ids=materials))
 
@@ -1039,6 +1090,7 @@ def parse(raw: bytes, source: str = "<memory>", *, adopt_orphans: bool = True) -
                 # each mesh once, in the order the file names them
                 uv_clips[clip_id].mesh_ids = list(dict.fromkeys(
                     [*uv_clips[clip_id].mesh_ids, *meshes]))
+    _tidy_graph(scene)
     if adopt_orphans:
         _adopt_orphans(scene)
     return scene

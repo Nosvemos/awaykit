@@ -15,6 +15,7 @@ import numpy as np
 from . import pictures
 from .build import Model
 from .errors import OptionError
+from .files import FileNames, input_files, write_atomic
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -40,12 +41,13 @@ def write_obj(model: Model, path: str | os.PathLike) -> list[Path]:
 
     lines = [f"# {model.name} (from {Path(model.source).name}) - written by awd2gltf",
              f"mtllib {mtl_path.name}"]
-    v_base = 1
+    v_base = vt_base = 1
     for index, world in sorted(model.world_matrices().items()):
         node = model.nodes[index]
         if node.mesh is None:
             continue
-        normal_matrix = np.linalg.inv(world[:3, :3]).T
+        # a node scaled to nothing has no inverse; its normals come out as zero
+        normal_matrix = np.linalg.pinv(world[:3, :3]).T
         flips = np.linalg.det(world[:3, :3]) < 0
         lines.append(f"o {_safe(node.name, f'object{index}')}")
         for prim in model.meshes[node.mesh].primitives:
@@ -60,17 +62,20 @@ def write_obj(model: Model, path: str | os.PathLike) -> list[Path]:
                 lines += [f"vt {u:.6g} {1.0 - v:.6g}" for u, v in prim.uvs]
             if prim.material is not None:
                 lines.append(f"usemtl {names[prim.material]}")
-            tris = prim.indices.reshape(-1, 3).astype(np.int64) + v_base
+            tris = prim.indices.reshape(-1, 3).astype(np.int64)
             if flips:
                 tris = tris[:, [0, 2, 1]]
             if has_uv:
-                lines += [f"f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}" for a, b, c in tris]
+                # positions and normals share a number; texture coordinates count
+                # on their own, since a mesh without them writes none
+                lines += ["f " + " ".join(f"{i + v_base}/{i + vt_base}/{i + v_base}" for i in tri)
+                          for tri in tris]
+                vt_base += len(prim.uvs)
             else:
-                lines += [f"f {a}//{a} {b}//{b} {c}//{c}" for a, b, c in tris]
+                lines += ["f " + " ".join(f"{i + v_base}//{i + v_base}" for i in tri)
+                          for tri in tris]
             v_base += len(prim.positions)
-    temp = path.with_name(f".{path.name}.tmp")
-    temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.replace(temp, path)
+    write_atomic(path, "\n".join(lines) + "\n")
     return [path, mtl_path, *images]
 
 
@@ -87,19 +92,23 @@ def _material_names(model: Model) -> list[str]:
 
 def _write_mtl(model: Model, names: list[str], mtl_path: Path) -> list[Path]:
     written: dict[int, str] = {}
+    files = FileNames(mtl_path.parent, input_files(model))
 
     def image(mat_index: int, role: str) -> str | None:
         img = model.materials[mat_index].images.get(role)
         if img is None:
             return None
         if id(img) not in written:
-            stem = _safe(model.name, "model")
-            if names[mat_index] != stem:
+            # named after the .obj, as the .mtl is, so two models written to
+            # one folder keep their pictures apart
+            stem = _safe(mtl_path.stem, "model")
+            if names[mat_index] != _safe(model.name, "model"):
                 stem = f"{stem}_{names[mat_index]}"
             data, kind = pictures.encode(img, model.texture_format, model.texture_quality,
                                          keep_alpha=True)
-            file = f"{stem}_{role}{pictures.suffix(kind)}"
-            (mtl_path.parent / file).write_bytes(data)
+            # never the name of a picture the model was read from, nor one twice
+            file = files.claim(f"{stem}_{role}", pictures.suffix(kind))
+            write_atomic(mtl_path.parent / file, data)
             written[id(img)] = file
         return written[id(img)]
 
@@ -125,5 +134,5 @@ def _write_mtl(model: Model, names: list[str], mtl_path: Path) -> list[Path]:
             out.append(f"map_Ke {file}")
         if file := image(i, "occlusion"):
             out.append(f"map_Ka {file}")
-    mtl_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    write_atomic(mtl_path, "\n".join(out) + "\n")
     return [mtl_path.parent / name for name in written.values()]

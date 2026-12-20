@@ -357,6 +357,8 @@ class Scene:
     metadata: dict[str, str] = field(default_factory=dict)
     #: block type -> count, for blocks this library reads past without using
     skipped: dict[int, int] = field(default_factory=dict)
+    #: what the reader had to mend to make sense of the file
+    warnings: list[str] = field(default_factory=list)
 
     def node(self, node_id: int) -> Node | None:
         for n in self.nodes:
