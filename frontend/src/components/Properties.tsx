@@ -55,8 +55,11 @@ function Animations({ info }: { info: ModelInfo }) {
                 >
                   {a.name || 'unnamed'}
                 </button>
-                <span className="shrink-0 text-[0.8rem] text-muted-foreground">
-                  {a.frames} fr, {num(a.duration_ms / 1000, 2)} s
+                <span
+                  className="shrink-0 text-[0.8rem] text-muted-foreground"
+                  title={a.type === 'skeleton' ? 'Moves the joints of a skeleton' : 'Moves the vertices themselves (morph targets)'}
+                >
+                  {a.type === 'skeleton' ? 'joints' : 'vertices'}, {a.frames} fr, {num(a.duration_ms / 1000, 2)} s
                 </span>
               </li>
             ))}
@@ -296,6 +299,11 @@ function ModelFile({ info }: { info: ModelInfo }) {
           <Fact label="Triangles">{count(info.triangles)}</Fact>
           <Fact label="Materials">{count(info.materials.length)}</Fact>
           <Fact label="Animations">{count(info.animations.length)}</Fact>
+          {info.skeletons.map((skeleton) => (
+            <Fact key={skeleton.name} label="Skeleton">
+              {skeleton.name}, {count(skeleton.joints)} joints
+            </Fact>
+          ))}
         </dl>
       </Section>
       {info.textures.length > 0 && (
