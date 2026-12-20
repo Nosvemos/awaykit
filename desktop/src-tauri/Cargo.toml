@@ -6,7 +6,7 @@ authors = ["Nosvemos"]
 license = "MIT"
 repository = "https://github.com/Nosvemos/awaykit"
 edition = "2021"
-rust-version = "1.93"
+rust-version = "1.94"
 # resolver 3 picks dependency versions that this Rust version can build
 resolver = "3"
 publish = false

@@ -82,7 +82,7 @@ application installs calls it for conversions, and a terminal can too:
 
 ## Building it
 
-You need [Rust](https://rustup.rs/) 1.93 or newer, Node 22.12 or newer and a
+You need [Rust](https://rustup.rs/) 1.94 or newer, Node 22.12 or newer and a
 Python with awaykit's dependencies and PyInstaller. On Linux also the
 [packages Tauri lists](https://tauri.app/start/prerequisites/#linux)
 (WebKitGTK 4.1 and friends).
