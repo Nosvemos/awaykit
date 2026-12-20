@@ -13,6 +13,7 @@ import {
   type ViewDirection,
 } from '@/lib/store'
 import { stem } from '@/lib/format'
+import { applyUv, disposeMarks, extrasOf, sceneMarks } from './extras'
 
 const AXIS = { x: '#e5484d', y: '#5bb450', z: '#3e8ee8' }
 const MARK = '#f2c230'
@@ -28,8 +29,12 @@ const DEG = 180 / Math.PI
 
 type Controls = {
   target: THREE.Vector3
+  object: THREE.Camera
   update: () => void
 }
+
+/** The loaded objects by outliner id, for moves that start outside the model. */
+let sceneObjects = new Map<string, THREE.Object3D>()
 
 interface Shot {
   fromDir: THREE.Vector3
@@ -72,7 +77,18 @@ function collectNodes(gltf: GLTF): { nodes: SceneNode[]; objects: Map<string, TH
       nodes.push({
         id,
         name: (object.userData.name as string | undefined) ?? object.name,
-        kind: meshes.length ? 'mesh' : (object as THREE.Bone).isBone ? 'bone' : object.userData.marker ? 'marker' : 'group',
+        kind: meshes.length
+          ? 'mesh'
+          : (object as THREE.Bone).isBone
+            ? 'bone'
+            : (object as THREE.Light).isLight
+              ? 'light'
+              : (object as THREE.Camera).isCamera
+                ? 'camera'
+                : object.userData.marker
+                  ? 'marker'
+                  : 'group',
+        facts: factsOf(object),
         depth,
         parent,
         vertices,
@@ -89,6 +105,39 @@ function collectNodes(gltf: GLTF): { nodes: SceneNode[]; objects: Map<string, TH
   }
   walk(gltf.scene, 0, null)
   return { nodes, objects }
+}
+
+/** What the side panel says about a light or a camera. */
+function factsOf(object: THREE.Object3D): [string, string][] | undefined {
+  const light = object as THREE.PointLight
+  if (light.isLight) {
+    const away = (object.userData.awd2gltf_light ?? {}) as { radius?: number; fallOff?: number; castsShadows?: boolean }
+    const facts: [string, string][] = [
+      ['Light', light.isPointLight ? 'Point' : 'Directional'],
+      ['Colour', `#${light.color.getHexString()}`],
+      ['Strength', String(Number((light.intensity / Math.PI).toFixed(3)))],
+    ]
+    if (away.radius !== undefined) facts.push(['Full up to', String(Number(away.radius.toFixed(3)))])
+    if (away.fallOff !== undefined) facts.push(['Gone at', String(Number(away.fallOff.toFixed(3)))])
+    if (away.castsShadows) facts.push(['Shadows', 'Casts shadows'])
+    return facts
+  }
+  const camera = object as THREE.PerspectiveCamera & THREE.OrthographicCamera
+  if (camera.isPerspectiveCamera) {
+    return [
+      ['Lens', 'Perspective'],
+      ['Field of view', `${Number(camera.fov.toFixed(2))}°`],
+      ['Near and far', `${Number(camera.near.toFixed(3))} to ${Number(camera.far.toFixed(3))}`],
+    ]
+  }
+  if (camera.isOrthographicCamera) {
+    return [
+      ['Lens', 'Orthographic'],
+      ['View', `${Number((camera.right - camera.left).toFixed(3))} × ${Number((camera.top - camera.bottom).toFixed(3))}`],
+      ['Near and far', `${Number(camera.near.toFixed(3))} to ${Number(camera.far.toFixed(3))}`],
+    ]
+  }
+  return undefined
 }
 
 function overrideMaterial(shading: Shading): THREE.Material | null {
@@ -108,6 +157,8 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
   const backfaces = useSettings((s) => s.view.backfaces)
   const showBounds = useSettings((s) => s.view.bounds)
   const showBones = useSettings((s) => s.view.bones)
+  const showMarks = useSettings((s) => s.view.marks)
+  const sceneLights = useSettings((s) => s.view.sceneLights)
   const hidden = useApp((s) => s.hidden)
   const selectedNode = useApp((s) => s.selectedNode)
   const clip = useApp((s) => s.clip)
@@ -115,6 +166,7 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
   const loop = useApp((s) => s.loop)
 
   const { nodes, objects } = useMemo(() => collectNodes(gltf), [gltf])
+  const extras = extrasOf(gltf)
   const ids = useMemo(() => new Map([...objects].map(([id, object]) => [object, id])), [objects])
   const mixer = useMemo(() => new THREE.AnimationMixer(gltf.scene), [gltf])
   const originals = useMemo(() => {
@@ -150,7 +202,9 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
   const follow = useCallback(() => {
     if (pinned.current) placePin(pin, pinned.current)
     skeleton?.refresh()
-  }, [pin, skeleton])
+    extras.drivers.forEach(applyUv)
+  }, [pin, skeleton, extras])
+  const marks = useMemo(() => sceneMarks(gltf.scene, unit * 1.4), [gltf, unit])
   const markers = useMemo(() => {
     const group = new THREE.Group()
     gltf.scene.updateMatrixWorld(true)
@@ -171,8 +225,9 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
       skeleton?.dispose()
       pin.dispose()
       markers?.children.forEach((helper) => (helper as THREE.AxesHelper).dispose())
+      disposeMarks(marks)
     },
-    [skeleton, pin, markers],
+    [skeleton, pin, markers, marks],
   )
   const active = useRef<THREE.AnimationAction[]>([])
 
@@ -187,11 +242,18 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
     // A rebuilt model keeps the clip that was showing.
     const shown = useApp.getState().clip
     const clip = clips.some((c) => c.name === shown) ? shown : (clips[0]?.name ?? null)
-    useApp.getState().patch({ nodes, clips, clip, size, model: 'ready' })
+    useApp.getState().patch({ nodes, clips, clip, size, model: 'ready', sky: Boolean(extras.sky) })
+    sceneObjects = objects
     return () => {
       mixer.stopAllAction()
     }
-  }, [gltf, nodes, box, mixer])
+  }, [gltf, nodes, objects, extras, box, mixer])
+
+  // The file's own lights, or the viewer's.
+  useEffect(() => {
+    for (const light of extras.lights) light.intensity = sceneLights ? (light.userData.strength as number) : 0
+    invalidate()
+  }, [extras, sceneLights, invalidate])
 
   // Shading mode and back faces.
   useEffect(() => {
@@ -210,8 +272,9 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
 
   useEffect(() => {
     for (const [id, object] of objects) object.visible = !hidden[id]
+    for (const mark of marks?.children ?? []) mark.visible = isShown(mark.userData.of as THREE.Object3D)
     invalidate()
-  }, [hidden, objects, invalidate])
+  }, [hidden, objects, marks, invalidate])
 
   useEffect(() => {
     const object = selectedNode ? objects.get(selectedNode) : undefined
@@ -293,6 +356,7 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
         {showBounds && !box.isEmpty() && <primitive object={boundsHelper} />}
         {showBones && skeleton && <primitive object={skeleton} />}
         {markers && <primitive object={markers} />}
+        {showMarks && marks && <primitive object={marks} />}
       </group>
     </>
   )
@@ -380,6 +444,11 @@ function dotTexture(): THREE.Texture {
   return texture
 }
 
+function isShown(object: THREE.Object3D | null): boolean {
+  for (; object; object = object.parent) if (!object.visible) return false
+  return true
+}
+
 /** Put the axes that stand for a shapeless object where the object is now. */
 function placePin(pin: THREE.AxesHelper, object: THREE.Object3D) {
   object.updateWorldMatrix(true, false)
@@ -390,12 +459,14 @@ function placePin(pin: THREE.AxesHelper, object: THREE.Object3D) {
 
 const seekers = new Set<(time: number) => void>()
 
-function Lighting() {
+function Lighting({ lit }: { lit: boolean }) {
   const gl = useThree((s) => s.gl)
   const scene = useThree((s) => s.scene)
   const invalidate = useThree((s) => s.invalidate)
   const light = useSettings((s) => s.view.light)
   const angle = useSettings((s) => s.view.lightAngle)
+  // A scene that brings its own lights is lit by them; the room only fills the shadows.
+  const own = useSettings((s) => s.view.sceneLights) && lit
 
   useEffect(() => {
     const pmrem = new THREE.PMREMGenerator(gl)
@@ -411,13 +482,28 @@ function Lighting() {
   }, [gl, scene, invalidate])
 
   useEffect(() => {
-    scene.environmentIntensity = light * 0.9
+    scene.environmentIntensity = light * (own ? 0.25 : 0.9)
     scene.environmentRotation.set(0, angle / DEG, 0)
     invalidate()
-  }, [scene, light, angle, invalidate])
+  }, [scene, light, angle, own, invalidate])
 
   const a = angle / DEG
-  return <directionalLight position={[Math.sin(a) * 4, 5, Math.cos(a) * 4]} intensity={light * 1.4} />
+  return own ? null : <directionalLight position={[Math.sin(a) * 4, 5, Math.cos(a) * 4]} intensity={light * 1.4} />
+}
+
+/** The scene's sky box, behind everything. */
+function Sky({ texture }: { texture: THREE.CubeTexture | null }) {
+  const scene = useThree((s) => s.scene)
+  const invalidate = useThree((s) => s.invalidate)
+  const show = useSettings((s) => s.view.sky)
+  useEffect(() => {
+    scene.background = show ? texture : null
+    invalidate()
+    return () => {
+      scene.background = null
+    }
+  }, [scene, texture, show, invalidate])
+  return null
 }
 
 /** Camera placement: framing, the six axis views, and the eased moves between them. */
@@ -435,6 +521,8 @@ function Rig({ box, path }: { box: THREE.Box3 | null; path: string }) {
   const turntableSpeed = useSettings((s) => s.view.turntableSpeed)
   const shot = useRef<Shot | null>(null)
   const keptTarget = useRef<THREE.Vector3 | null>(null)
+  /** A place to stand that is waiting for the right kind of camera. */
+  const stand = useRef<{ ortho: boolean; position: THREE.Vector3; target: THREE.Vector3; height: number } | null>(null)
   const radius = useMemo(
     () => (box && !box.isEmpty() ? Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-4) : 1),
     [box],
@@ -555,6 +643,25 @@ function Rig({ box, path }: { box: THREE.Box3 | null; path: string }) {
       frame: () => move(null, false),
       look: (direction: ViewDirection) => move(new THREE.Vector3(...DIRECTIONS[direction]), false),
       seek: (time: number) => seekers.forEach((seek) => seek(time)),
+      through: (id: string) => {
+        const from = sceneObjects.get(id) as (THREE.PerspectiveCamera & THREE.OrthographicCamera) | undefined
+        if (!from?.isCamera) return
+        from.updateWorldMatrix(true, false)
+        const position = new THREE.Vector3().setFromMatrixPosition(from.matrixWorld)
+        const forward = new THREE.Vector3(0, 0, -1).transformDirection(from.matrixWorld)
+        const centre = box && !box.isEmpty() ? box.getCenter(new THREE.Vector3()) : position.clone().add(forward)
+        // Orbit about the point of the camera's line of sight nearest the model.
+        const reach = Math.max(centre.sub(position).dot(forward), radius / 4)
+        stand.current = {
+          ortho: Boolean(from.isOrthographicCamera),
+          position,
+          target: position.clone().addScaledVector(forward, reach),
+          height: from.isOrthographicCamera ? (from.top - from.bottom) * from.matrixWorld.getMaxScaleOnAxis() : 0,
+        }
+        const lens = from.isPerspectiveCamera ? { fov: Math.round(THREE.MathUtils.clamp(from.fov, 10, 90)) } : {}
+        useSettings.getState().setView({ ortho: stand.current.ortho, turntable: false, ...lens })
+        invalidate()
+      },
       screenshot: () => {
         // Helpers stay out of the picture; the backdrop is transparent.
         const helpers = scene.getObjectByName('helpers')
@@ -573,9 +680,24 @@ function Rig({ box, path }: { box: THREE.Box3 | null; path: string }) {
     }
     useApp.getState().patch({ viewer: api })
     return () => useApp.getState().patch({ viewer: null })
-  }, [move, gl, scene, cameras, ortho, invalidate])
+  }, [move, gl, scene, cameras, ortho, box, radius, invalidate])
 
   useFrame((_, delta) => {
+    const place = stand.current
+    if (place && controls && place.ortho === ortho && !keptTarget.current) {
+      const cam = ortho ? cameras.orthographic : cameras.perspective
+      if (controls.object !== cam) return invalidate()
+      stand.current = shot.current = null
+      cam.position.copy(place.position)
+      controls.target.copy(place.target)
+      if (ortho && place.height > 0) {
+        cam.zoom = size.height / place.height
+        cam.updateProjectionMatrix()
+      }
+      controls.update()
+      invalidate()
+      return
+    }
     const s = shot.current
     if (!s || !controls) return
     s.t = Math.min(1, s.t + delta / 0.32)
@@ -645,7 +767,8 @@ export function Scene({ gltf, path }: { gltf: GLTF | null; path: string }) {
   const radius = box && !box.isEmpty() ? box.getSize(new THREE.Vector3()).length() / 2 : 1
   return (
     <>
-      <Lighting />
+      <Lighting lit={Boolean(gltf && extrasOf(gltf).lights.length)} />
+      <Sky texture={gltf ? extrasOf(gltf).sky : null} />
       <Floor radius={Math.max(radius, 1e-4)} />
       {gltf && box && <Model gltf={gltf} box={box} />}
       <Rig box={box} path={path} />

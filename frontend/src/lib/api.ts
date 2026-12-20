@@ -61,8 +61,12 @@ export interface ModelInfo {
   bounds: [number[], number[]] | null
   nodes: { name: string; depth: number; mesh: boolean; vertices: number; materials: string[]; skinned: boolean }[]
   skeletons: { name: string; joints: number }[]
-  materials: { name: string; type: string; linked_textures: Record<string, string> }[]
-  animations: { name: string; type: 'vertex' | 'skeleton'; frames: number; duration_ms: number; looping: boolean }[]
+  materials: { name: string; type: string; blend: string; methods: string[]; linked_textures: Record<string, string> }[]
+  animations: { name: string; type: 'vertex' | 'skeleton' | 'uv'; frames: number; duration_ms: number; looping: boolean }[]
+  lights: { name: string; type: 'point' | 'directional'; color: string; strength: number; casts_shadows: boolean }[]
+  cameras: { name: string; projection: 'perspective' | 'orthographic'; active: boolean; near: number; far: number }[]
+  sky_boxes: { name: string; faces: string[] }[]
+  projectors: string[]
   textures: TextureRef[]
   skipped_blocks: Record<string, number>
 }

@@ -1,4 +1,4 @@
-import { Check, CircleAlert, Download, Ellipsis, FolderOutput, Image, LoaderCircle, Plus, RotateCcw, TriangleAlert } from 'lucide-react'
+import { Check, CircleAlert, Download, Ellipsis, FolderOutput, Image, LoaderCircle, Plus, RotateCcw, TriangleAlert, Video } from 'lucide-react'
 import { useState } from 'react'
 import { api, type ModelInfo, type TextureInfo } from '@/lib/api'
 import { baseName, bytes, count, extension, num } from '@/lib/format'
@@ -23,6 +23,12 @@ const TINTS = ['var(--color-axis-x)', 'var(--color-axis-y)', 'var(--color-axis-z
 
 function Empty({ children }: { children: React.ReactNode }) {
   return <p className="px-4 py-6 text-center text-muted-foreground">{children}</p>
+}
+
+const CLIP_KINDS = {
+  skeleton: { label: 'joints', title: 'Moves the joints of a skeleton' },
+  vertex: { label: 'vertices', title: 'Moves the vertices themselves (morph targets)' },
+  uv: { label: 'textures', title: 'Slides, turns or stretches the textures on the surface' },
 }
 
 function Animations({ info }: { info: ModelInfo }) {
@@ -64,9 +70,9 @@ function Animations({ info }: { info: ModelInfo }) {
                 </button>
                 <span
                   className="shrink-0 text-[0.8rem] text-muted-foreground"
-                  title={a.type === 'skeleton' ? 'Moves the joints of a skeleton' : 'Moves the vertices themselves (morph targets)'}
+                  title={CLIP_KINDS[a.type].title}
                 >
-                  {a.type === 'skeleton' ? 'joints' : 'vertices'}, {a.frames} fr, {num(a.duration_ms / 1000, 2)} s
+                  {CLIP_KINDS[a.type].label}, {a.frames} fr, {num(a.duration_ms / 1000, 2)} s
                 </span>
               </li>
             ))}
@@ -307,6 +313,7 @@ function ObjectTab() {
   const node = useApp((s) => s.nodes.find((n) => n.id === s.selectedNode))
   const hidden = useApp((s) => (s.selectedNode ? Boolean(s.hidden[s.selectedNode]) : false))
   const toggleHidden = useApp((s) => s.toggleHidden)
+  const viewer = useApp((s) => s.viewer)
   const model = useApp((s) => s.model)
   if (model !== 'ready') return <Empty>{model === 'error' ? 'The model did not load.' : 'Loading the model…'}</Empty>
   if (!node) {
@@ -333,7 +340,14 @@ function ObjectTab() {
       <Section title="Object">
         <dl className="flex flex-col gap-1">
           <Fact label="Name">{node.name || 'unnamed'}</Fact>
-          <Fact label="Kind">{{ mesh: 'Mesh', group: 'Group', bone: 'Joint of a skeleton', marker: 'Marker' }[node.kind]}</Fact>
+          <Fact label="Kind">
+            {{ mesh: 'Mesh', group: 'Group', bone: 'Joint of a skeleton', marker: 'Marker', light: 'Light', camera: 'Camera' }[node.kind]}
+          </Fact>
+          {node.facts?.map(([label, value]) => (
+            <Fact key={label} label={label}>
+              {value}
+            </Fact>
+          ))}
           {node.kind === 'mesh' && (
             <>
               <Fact label="Vertices">{count(node.vertices)}</Fact>
@@ -342,6 +356,11 @@ function ObjectTab() {
           )}
         </dl>
         <SwitchRow label="Visible" checked={!hidden} onChange={() => toggleHidden(node.id)} />
+        {node.kind === 'camera' && (
+          <Button variant="outline" size="sm" className="mt-1 w-full" onClick={() => viewer?.through(node.id)}>
+            <Video /> Look through this camera
+          </Button>
+        )}
       </Section>
       <Section title="Transform">
         <Vector label="Location" value={node.position} />
@@ -400,6 +419,13 @@ function ModelFile({ info }: { info: ModelInfo }) {
               {skeleton.name}, {count(skeleton.joints)} joints
             </Fact>
           ))}
+          {info.lights.length > 0 && <Fact label="Lights">{count(info.lights.length)}</Fact>}
+          {info.cameras.length > 0 && <Fact label="Cameras">{count(info.cameras.length)}</Fact>}
+          {info.sky_boxes.map((sky, i) => (
+            <Fact key={i} label="Sky box">
+              {sky.name || 'unnamed'}
+            </Fact>
+          ))}
         </dl>
       </Section>
       {info.textures.length > 0 && (
@@ -438,7 +464,9 @@ function ModelFile({ info }: { info: ModelInfo }) {
             {info.materials.map((material, i) => (
               <li key={i} className="flex justify-between gap-3">
                 <span className="truncate">{material.name || 'unnamed'}</span>
-                <span className="shrink-0 text-muted-foreground">{material.type}</span>
+                <span className="shrink-0 text-muted-foreground" title={material.methods.join(', ') || undefined}>
+                  {[material.type, material.blend === 'normal' ? '' : `${material.blend} blend`].filter(Boolean).join(', ')}
+                </span>
               </li>
             ))}
           </ul>

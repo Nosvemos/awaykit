@@ -1,4 +1,4 @@
-import { Bone, Box, ChevronRight, Crosshair, Eye, EyeOff, FolderTree } from 'lucide-react'
+import { Bone, Box, ChevronRight, Crosshair, Eye, EyeOff, FolderTree, Lightbulb, Video } from 'lucide-react'
 import { useEffect, useMemo, useRef } from 'react'
 import { count } from '@/lib/format'
 import { useApp, type SceneNode } from '@/lib/store'
@@ -25,8 +25,8 @@ function useUnseen(nodes: SceneNode[], hidden: Record<string, true>): Set<string
   }, [nodes, hidden])
 }
 
-const ICONS = { mesh: Box, group: FolderTree, bone: Bone, marker: Crosshair }
-const KINDS = { mesh: 'Mesh', group: 'Group', bone: 'Joint', marker: 'Marker' }
+const ICONS = { mesh: Box, group: FolderTree, bone: Bone, marker: Crosshair, light: Lightbulb, camera: Video }
+const KINDS = { mesh: 'Mesh', group: 'Group', bone: 'Joint', marker: 'Marker', light: 'Light', camera: 'Camera' }
 
 /**
  * Which rows have children, and which of those are open. A branch is open
