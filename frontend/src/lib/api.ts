@@ -37,6 +37,8 @@ export interface ServerState {
   /** The shown folder, or null when none is open yet (the desktop application starts so). */
   root: string | null
   output: string | null
+  /** The person's home folder: paths under it are shown with "~". */
+  home?: string
   formats: Format[]
   /** The texture channels a model can carry, in the converter's order. */
   channels: string[]
@@ -305,6 +307,8 @@ export const api = {
     return `api/preview?${params}`
   },
   imageUrl: (path: string) => `api/image?${query({ path })}`,
+  /** A texture no larger than `size` pixels. `stamp` changes with the file, so a kept answer is not an old one. */
+  thumbnailUrl: (path: string, size: number, stamp: number) => `api/thumbnail?${query({ path, size, v: stamp })}`,
   /** A converted or rendered file; `version` keeps a newer file from being taken from the cache. */
   fileUrl: (path: string, version = '') => `api/file?${query(version ? { path, v: version } : { path })}`,
   /** Every file of a results folder as one zip. */

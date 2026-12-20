@@ -67,6 +67,9 @@ LISTED = {".awd": "model", ".atf": "texture", ".png": "texture", ".jpg": "textur
 KINDS = ("model", "texture", "effect")
 EFFECT_SUFFIXES = (".awp", ".zip")
 EFFECT_CACHE_BYTES = 64 << 20
+#: the smallest and the largest edge of a thumbnail, and how many are kept in memory
+THUMBNAIL_EDGES = (16, 256)
+THUMBNAILS_KEPT = 2048
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv"}
 PLACES = ("Desktop", "Documents", "Downloads")
 OUT_PREFIX = "@out/"
@@ -111,6 +114,8 @@ class App:
         #: conversions under way: the folder is not switched under them
         self._active = 0
         self._effects: OrderedDict[tuple, dict] = OrderedDict()
+        #: small pictures of textures for the file list, by path, date, size and edge
+        self._thumbnails: OrderedDict[tuple, bytes] = OrderedDict()
         #: whether an archive holds an effect, by its path, with the file's size and date
         self._archives: dict[str, tuple[tuple[int, int], bool]] = {}
         #: the Blender to use, or ``None`` to look for one
@@ -167,6 +172,7 @@ class App:
         return {"version": __version__,
                 "root": None if self.root is None else str(self.root),
                 "output": None if self.output is None else str(self.output),
+                "home": str(Path.home()),
                 "formats": list(FORMATS), "channels": list(tex.CHANNELS),
                 "texture_formats": list(TEXTURE_FORMATS),
                 "switchable": self.switchable}
@@ -348,6 +354,32 @@ class App:
         info["file"] = self.ref(source)
         info["bytes"] = source.stat().st_size
         return info
+
+    def thumbnail(self, source: Path, edge: int = 64) -> bytes:
+        """A texture as a PNG no larger than ``edge`` pixels, kept while the file is unchanged."""
+        if source.suffix.lower() not in tex.IMAGE_EXTENSIONS:
+            raise OptionError(f"not a picture: {source.name}")
+        edge = min(max(edge, THUMBNAIL_EDGES[0]), THUMBNAIL_EDGES[1])
+        stat = source.stat()
+        key = (str(source), stat.st_mtime_ns, stat.st_size, edge)
+        with self.lock:
+            kept = self._thumbnails.get(key)
+            if kept is not None:
+                self._thumbnails.move_to_end(key)
+                return kept
+        image = tex.load(tex.TextureSource(path=source))
+        if image.mode not in ("RGB", "RGBA", "L", "LA"):
+            image = image.convert("RGBA")
+        # Shrinking only: a picture smaller than the edge is sent as it is.
+        image.thumbnail((edge, edge), Image.Resampling.BILINEAR)
+        buffer = BytesIO()
+        image.save(buffer, "PNG")
+        data = buffer.getvalue()
+        with self.lock:
+            self._thumbnails[key] = data
+            while len(self._thumbnails) > THUMBNAILS_KEPT:
+                self._thumbnails.popitem(last=False)
+        return data
 
     def preview(self, source: Path, params: dict | None = None) -> bytes:
         """A GLB of ``source`` for the 3D viewer, kept in memory while it is unchanged.
@@ -1013,7 +1045,8 @@ class Handler(BaseHTTPRequestHandler):
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        if "Cache-Control" not in (headers or {}):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         if download:
             self.send_header("Content-Disposition", _disposition(download))
@@ -1158,6 +1191,15 @@ class Handler(BaseHTTPRequestHandler):
                                        own=True)
             if route == "/api/image":
                 return self._image(app.source(query.get("path", "")), download)
+            if route == "/api/thumbnail":
+                try:
+                    edge = int(query.get("size") or 64)
+                except ValueError:
+                    raise RequestError(400, "size must be a number") from None
+                # The page puts the file's size in the address, so a changed file is asked
+                # for anew and the browser may keep this answer.
+                return self._send(200, app.thumbnail(app.source(query.get("path", "")), edge),
+                                  "image/png", headers={"Cache-Control": "private, max-age=600"})
             if route == "/api/preview":
                 path = app.source(query.get("path", ""))
                 if path.suffix.lower() != ".awd":

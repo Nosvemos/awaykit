@@ -2,9 +2,11 @@
 import http.client
 import io
 import json
+import os
 import struct
 import time
 import zipfile
+from pathlib import Path
 from urllib.parse import quote
 
 import pytest
@@ -139,6 +141,7 @@ def test_index_and_state(server, workspace):
     assert state["root"] == str(workspace.resolve())
     assert state["output"] == str((workspace / "awaykit-out").resolve())
     assert state["formats"] == ["glb", "gltf", "obj"]
+    assert state["home"] == str(Path.home())
 
 
 def test_page_assets(server):
@@ -274,7 +277,36 @@ def test_image_serves_atf_as_png(server):
     assert response.status == 200 and body[:4] == b"\x89PNG"
 
 
+def test_thumbnail_is_a_small_png_of_a_texture(server, workspace):
+    Image.new("RGB", (200, 100), "#3060c0").save(workspace / "textures" / "wide.png")
+    response, body = call(server, "GET", "/api/thumbnail?path=textures/wide.png&size=40", raw=True)
+    assert response.status == 200 and response.getheader("Content-Type") == "image/png"
+    assert "max-age" in response.getheader("Cache-Control")
+    assert Image.open(io.BytesIO(body)).size == (40, 20)
+    # an ATF is decoded for it, and a picture smaller than the edge is not blown up
+    response, body = call(server, "GET", "/api/thumbnail?path=textures/panel.atf", raw=True)
+    assert Image.open(io.BytesIO(body)).size == (4, 4)
+    # the edge stays within sensible limits
+    response, body = call(server, "GET", "/api/thumbnail?path=textures/wide.png&size=9", raw=True)
+    assert Image.open(io.BytesIO(body)).size == (16, 8)
+
+
+def test_thumbnail_is_kept_until_the_file_changes(workspace):
+    app = App(workspace)
+    picture = workspace / "textures" / "wide.png"
+    Image.new("RGB", (64, 64), "red").save(picture)
+    first = app.thumbnail(picture, 32)
+    assert app.thumbnail(picture, 32) is first
+    Image.new("RGB", (128, 64), "blue").save(picture)
+    os.utime(picture, ns=(1, 1))
+    again = app.thumbnail(picture, 32)
+    assert again is not first and Image.open(io.BytesIO(again)).size == (32, 16)
+
+
 @pytest.mark.parametrize(("path", "status"), [
+    ("/api/thumbnail?path=models/quad.awd", 400),
+    ("/api/thumbnail?path=textures/panel.atf&size=big", 400),
+    ("/api/thumbnail?path=textures/missing.png", 404),
     ("/api/info?path=models/missing.awd", 404),
     ("/api/info", 400),
     ("/api/file?path=../secret.txt", 403),

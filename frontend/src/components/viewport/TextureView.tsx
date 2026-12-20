@@ -73,7 +73,7 @@ export function TextureView({ path }: { path: string }) {
       <PanelBar className="@container gap-1.5">
         <Segmented
           label="Channels"
-          className="w-auto"
+          fit
           value={options.channel}
           onChange={(channel) => setTexture({ channel })}
           options={[

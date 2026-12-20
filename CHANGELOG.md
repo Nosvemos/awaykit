@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Web interface: every texture in the file list is shown with a small picture
+  of itself, and the list can be switched to a grid of larger pictures, where
+  an ATF file carries a mark. The choice is kept, and is also under
+  **Settings › Files**.
+
+### Changed
+
+- Web interface: the folder paths in the status bar, under the convert and
+  render buttons and in the list of recent folders are written with `~` for
+  the home folder, which leaves room for more of a long path. The full path
+  is in the tooltip.
+- Web interface: the shading and channel switches above the view are as wide
+  as their labels need, not squeezed.
+
 ## [2.0.0] - 2026-12-20
 
 ### Added

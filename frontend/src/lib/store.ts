@@ -152,6 +152,8 @@ const defaults = {
   theme: 'dark' as 'dark' | 'light' | 'system',
   format: 'glb' as Format,
   sort: 'name' as 'name' | 'size',
+  /** How the texture list is drawn: a line for each file, or a grid of pictures. */
+  textureList: 'list' as 'list' | 'grid',
   confirmBatch: true,
   /** Folders opened lately, newest first. */
   recent: [] as string[],

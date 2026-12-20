@@ -5,7 +5,7 @@ import { api, type BlenderState, type ModelInfo, type RenderResult } from '@/lib
 import { baseName } from '@/lib/format'
 import { changedRenderOptions, useApp, useSettings, type AnimatedFormat, type AnimatedSettings, type Matte } from '@/lib/store'
 import { FolderButton } from '@/components/FolderButton'
-import { NumberField, Row, Section, Segmented, SwitchRow, Tip } from '@/components/kit'
+import { NumberField, PathText, Row, Section, Segmented, SwitchRow, Tip } from '@/components/kit'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -462,9 +462,7 @@ export function RenderBar() {
       {output && (
         <p className="mt-1.5 flex items-center gap-1.5 text-[0.8rem] text-muted-foreground" title={output}>
           <FolderOutput className="size-3 shrink-0" />
-          <span className="truncate" dir="rtl">
-            <bdi>{output}</bdi>
-          </span>
+          <PathText path={output} />
         </p>
       )}
     </div>

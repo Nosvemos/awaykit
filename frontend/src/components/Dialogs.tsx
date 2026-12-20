@@ -25,6 +25,7 @@ const PAGES: { value: Page; label: string; icon: ReactNode }[] = [
 function GeneralPage() {
   const theme = useSettings((s) => s.theme)
   const sort = useSettings((s) => s.sort)
+  const textureList = useSettings((s) => s.textureList)
   const confirmBatch = useSettings((s) => s.confirmBatch)
   const panels = useSettings((s) => s.panels)
   const set = useSettings((s) => s.set)
@@ -55,6 +56,17 @@ function GeneralPage() {
             options={[
               { value: 'name', label: 'By name', title: 'Grouped by folder' },
               { value: 'size', label: 'By size', title: 'Largest first' },
+            ]}
+          />
+        </Row>
+        <Row label="Textures">
+          <Segmented
+            label="How the textures are listed"
+            value={textureList}
+            onChange={(value) => set({ textureList: value })}
+            options={[
+              { value: 'list', label: 'List', title: 'A line for each texture, with a small picture' },
+              { value: 'grid', label: 'Grid', title: 'A grid of pictures' },
             ]}
           />
         </Row>

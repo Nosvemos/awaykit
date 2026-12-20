@@ -29,6 +29,17 @@ export function num(n: number, digits = 3): string {
   return text.includes('.') ? text.replace(/\.?0+$/, '') || '0' : text
 }
 
+/** A folder path with the home folder written as "~", the way a terminal shows it. */
+export function tidyPath(path: string, home?: string | null): string {
+  const base = home?.replace(/[\\/]+$/, '')
+  if (!base || base.length < 3) return path
+  // Windows does not tell a capital from a small letter in a path.
+  const same = path.includes('\\') ? path.toLowerCase().startsWith(base.toLowerCase()) : path.startsWith(base)
+  if (!same) return path
+  const rest = path.slice(base.length)
+  return rest === '' || rest[0] === '/' || rest[0] === '\\' ? `~${rest}` : path
+}
+
 export function baseName(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1)
 }

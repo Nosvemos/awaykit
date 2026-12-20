@@ -2,7 +2,8 @@
 import { ChevronRight } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
-import { num } from '@/lib/format'
+import { num, tidyPath } from '@/lib/format'
+import { useApp } from '@/lib/store'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Kbd } from '@/components/ui/kbd'
 import { Switch } from '@/components/ui/switch'
@@ -28,6 +29,16 @@ export function Tip({
         {keys && <Kbd>{keys}</Kbd>}
       </TooltipContent>
     </Tooltip>
+  )
+}
+
+/** A folder path on one line. The home folder is written "~", and a path too long for its place loses its start, not its end. */
+export function PathText({ path, className }: { path: string; className?: string }) {
+  const home = useApp((s) => s.server?.home)
+  return (
+    <span className={cn('truncate', className)} dir="rtl">
+      <bdi>{tidyPath(path, home)}</bdi>
+    </span>
   )
 }
 
@@ -268,12 +279,15 @@ export function Segmented<T extends string>({
   onChange,
   options,
   label,
+  fit = false,
   className,
 }: {
   value: T
   onChange: (value: T) => void
   options: { value: T; label: ReactNode; title?: string }[]
   label: string
+  /** As wide as its labels need, for a toolbar; otherwise it fills its row in equal parts. */
+  fit?: boolean
   className?: string
 }) {
   return (
@@ -285,14 +299,17 @@ export function Segmented<T extends string>({
       aria-label={label}
       value={value}
       onValueChange={(v) => v && onChange(v as T)}
-      className={cn('w-full', className)}
+      className={cn(fit ? 'w-auto shrink-0' : 'w-full', className)}
     >
       {options.map((o) => (
         <ToggleGroupItem
           key={o.value}
           value={o.value}
           title={o.title}
-          className="h-6 flex-1 px-2 text-[0.86rem] data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary"
+          className={cn(
+            'h-6 text-[0.86rem] data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary',
+            fit ? 'min-w-7 flex-none px-2.5!' : 'flex-1 px-2',
+          )}
         >
           {o.label}
         </ToggleGroupItem>

@@ -1,7 +1,7 @@
-import { ArrowDownAZ, ArrowDownWideNarrow, Box, FolderClosed, Image, Layers, RefreshCw, Search, Sparkles, X } from 'lucide-react'
-import { useEffect, useMemo, useRef } from 'react'
+import { ArrowDownAZ, ArrowDownWideNarrow, Box, FolderClosed, ImageOff, LayoutGrid, List, RefreshCw, Search, Sparkles, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { baseName, bytes, count, dirName, extension } from '@/lib/format'
-import type { Kind } from '@/lib/api'
+import { api, type FileEntry, type Kind } from '@/lib/api'
 import { PICTURE_FORMATS } from '@/lib/choices'
 import { sortedFiles, useApp, useSettings } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -13,6 +13,29 @@ const NAMES: Record<Kind, { many: string; none: string }> = {
   model: { many: 'models', none: 'This folder has no .awd models.' },
   texture: { many: 'textures', none: 'This folder has no .atf, .png or .jpg textures.' },
   effect: { many: 'effects', none: 'This folder has no .awp particle effects, loose or in a .zip archive.' },
+}
+
+/** A texture's own picture, asked for only when its place in the list comes near the screen. */
+function Thumbnail({ file, edge, className }: { file: FileEntry; edge: number; className?: string }) {
+  const [state, setState] = useState<'waiting' | 'shown' | 'failed'>('waiting')
+  return (
+    <span className={cn('checker grid shrink-0 place-items-center overflow-hidden rounded-[3px] [background-size:8px_8px]', className)}>
+      {state === 'failed' ? (
+        <ImageOff className="size-3 text-white/80" />
+      ) : (
+        <img
+          src={api.thumbnailUrl(file.path, edge, file.size)}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onLoad={() => setState('shown')}
+          onError={() => setState('failed')}
+          className={cn('max-h-full max-w-full object-contain transition-opacity duration-200', state === 'shown' ? 'opacity-100' : 'opacity-0')}
+        />
+      )}
+    </span>
+  )
 }
 
 function KindTab({ kind, label }: { kind: Kind; label: string }) {
@@ -61,6 +84,7 @@ export function FileBrowser() {
   const open = useApp((s) => s.open)
   const folderless = useApp((s) => s.server?.root === null)
   const sort = useSettings((s) => s.sort)
+  const grid = useSettings((s) => s.textureList === 'grid') && kind === 'texture'
   const setSettings = useSettings((s) => s.set)
   const list = useRef<HTMLDivElement>(null)
 
@@ -96,6 +120,13 @@ export function FileBrowser() {
           <KindTab kind="effect" label="Effects" />
         </div>
         <div className="ml-auto flex">
+          {kind === 'texture' && (
+            <Tip label={grid ? 'Shown as a grid of pictures: show a list' : 'Shown as a list: show a grid of pictures'}>
+              <Button variant="ghost" size="icon-xs" aria-label={grid ? 'Show the textures as a list' : 'Show the textures as a grid'} onClick={() => setSettings({ textureList: grid ? 'list' : 'grid' })}>
+                {grid ? <List /> : <LayoutGrid />}
+              </Button>
+            </Tip>
+          )}
           <Tip label={sort === 'name' ? 'Sorted by name: sort by size' : 'Sorted by size: sort by name'}>
             <Button variant="ghost" size="icon-xs" aria-label="Change the sort order" onClick={() => setSettings({ sort: sort === 'name' ? 'size' : 'name' })}>
               {sort === 'name' ? <ArrowDownAZ /> : <ArrowDownWideNarrow />}
@@ -156,28 +187,63 @@ export function FileBrowser() {
                 </span>
               </div>
             )}
-            {group.files.map((file) => {
-              const active = file.path === selected
-              const Icon = file.kind === 'model' ? Box : file.kind === 'effect' ? Sparkles : extension(file.path) === 'atf' ? Layers : Image
-              return (
-                <button
-                  key={file.path}
-                  role="option"
-                  aria-selected={active}
-                  title={file.path}
-                  onClick={() => select(file.path)}
-                  className={cn(
-                    'relative flex h-6.5 w-full items-center gap-2 pr-2.5 pl-4 text-left outline-none [content-visibility:auto] [contain-intrinsic-size:auto_1.625rem]',
-                    active ? 'bg-primary/15 text-foreground' : 'hover:bg-accent/60 focus-visible:bg-accent',
-                  )}
-                >
-                  {active && <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-primary" />}
-                  <Icon className={cn('size-3.5 shrink-0', active ? 'text-mark' : 'text-muted-foreground')} />
-                  <span className="min-w-0 flex-1 truncate">{sort === 'size' ? file.path : baseName(file.path)}</span>
-                  <span className="shrink-0 text-[0.8rem] text-muted-foreground">{bytes(file.size)}</span>
-                </button>
-              )
-            })}
+            {grid ? (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(4.6rem,1fr))] gap-0.5 px-1.5 pb-1">
+                {group.files.map((file) => {
+                  const active = file.path === selected
+                  return (
+                    <button
+                      key={file.path}
+                      role="option"
+                      aria-selected={active}
+                      title={`${file.path}, ${bytes(file.size)}`}
+                      onClick={() => select(file.path)}
+                      className={cn(
+                        'flex min-w-0 flex-col gap-1 rounded-[5px] p-1 text-left outline-none [content-visibility:auto] [contain-intrinsic-size:auto_6.2rem]',
+                        active ? 'bg-primary/15 text-foreground ring-1 ring-primary/80 ring-inset' : 'hover:bg-accent/60 focus-visible:bg-accent',
+                      )}
+                    >
+                      <span className="relative block w-full">
+                        <Thumbnail file={file} edge={160} className="aspect-square w-full" />
+                        {extension(file.path) === 'atf' && (
+                          <span className="absolute top-0.5 right-0.5 rounded-[3px] bg-black/65 px-1 text-[0.68rem] leading-[1.35] font-semibold tracking-wide text-white/90">
+                            ATF
+                          </span>
+                        )}
+                      </span>
+                      <span className="w-full truncate text-center text-[0.8rem] leading-tight">{baseName(file.path)}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              group.files.map((file) => {
+                const active = file.path === selected
+                const Icon = file.kind === 'model' ? Box : Sparkles
+                return (
+                  <button
+                    key={file.path}
+                    role="option"
+                    aria-selected={active}
+                    title={file.path}
+                    onClick={() => select(file.path)}
+                    className={cn(
+                      'relative flex h-6.5 w-full items-center gap-2 pr-2.5 pl-4 text-left outline-none [content-visibility:auto] [contain-intrinsic-size:auto_1.625rem]',
+                      active ? 'bg-primary/15 text-foreground' : 'hover:bg-accent/60 focus-visible:bg-accent',
+                    )}
+                  >
+                    {active && <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-primary" />}
+                    {file.kind === 'texture' ? (
+                      <Thumbnail file={file} edge={48} className="-ml-0.5 size-4.5" />
+                    ) : (
+                      <Icon className={cn('size-3.5 shrink-0', active ? 'text-mark' : 'text-muted-foreground')} />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{sort === 'size' ? file.path : baseName(file.path)}</span>
+                    <span className="shrink-0 text-[0.8rem] text-muted-foreground">{bytes(file.size)}</span>
+                  </button>
+                )
+              })
+            )}
           </div>
         ))}
         {listing && listing.total > files.length && (
