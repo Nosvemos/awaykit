@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>awd2gltf</title>
+    <style>
+      /* Shown while the application starts the part that reads files. The same
+         slate and amber as the page that follows, so nothing flashes. */
+      html, body { height: 100%; margin: 0; }
+      body {
+        display: grid;
+        place-items: center;
+        background: radial-gradient(120% 90% at 50% 35%, #353b46, #1c1f25);
+        color: #d9dee5;
+        font: 15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+        -webkit-user-select: none;
+        user-select: none;
+        cursor: default;
+      }
+      main { max-width: 30rem; padding: 2rem; text-align: center; }
+      svg { width: 2.9rem; height: 2.9rem; color: #f2c230; }
+      h1 { margin: 1rem 0 0.4rem; font-size: 1.35rem; font-weight: 600; }
+      p { margin: 0; color: #a7b0bd; }
+      pre {
+        margin: 1.1rem 0 0;
+        padding: 0.7rem 0.85rem;
+        max-height: 11rem;
+        overflow: auto;
+        border: 1px solid #343a44;
+        border-radius: 0.4rem;
+        background: #191c21;
+        color: #d9dee5;
+        font: 12.5px/1.5 Consolas, ui-monospace, monospace;
+        text-align: left;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        -webkit-user-select: text;
+        user-select: text;
+        cursor: text;
+      }
+      .cube { animation: breathe 1.6s ease-in-out infinite; }
+      .failed .cube { animation: none; color: #f0776a; }
+      @keyframes breathe { 50% { opacity: 0.45; } }
+      @media (prefers-reduced-motion: reduce) { .cube { animation: none; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <svg class="cube" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2.6 20.2 7.3v9.4L12 21.4l-8.2-4.7V7.3z" />
+        <path d="M3.8 7.3 12 12l8.2-4.7M12 12v9.4" />
+      </svg>
+      <h1 id="title">Starting awd2gltf</h1>
+      <p id="text">This takes a moment the first time.</p>
+      <pre id="detail" hidden></pre>
+    </main>
+    <script>
+      // The application says when the part that reads files could not start,
+      // and this screen also asks once it has loaded, in case that came first.
+      async function check() {
+        const problem = await window.__TAURI__.core.invoke('startup_problem').catch(() => null)
+        if (problem === null) return
+        document.body.classList.add('failed')
+        document.getElementById('title').textContent = 'awd2gltf could not start'
+        document.getElementById('text').textContent =
+          'The part that reads your files did not come up. Start the application again; if this stays, reinstall it.'
+        const detail = document.getElementById('detail')
+        detail.textContent = problem
+        detail.hidden = !problem
+      }
+      addEventListener('awd2gltf:failed', check)
+      check()
+    </script>
+  </body>
+</html>

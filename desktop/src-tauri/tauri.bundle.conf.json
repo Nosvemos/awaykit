@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../backend/dist/awd2gltf-backend/": "backend/"
+    }
+  }
+}
