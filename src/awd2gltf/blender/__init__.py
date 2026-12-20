@@ -85,8 +85,8 @@ def blender_version(executable: str | os.PathLike) -> str | None:
     """The version string Blender reports, e.g. ``"4.2.3"``."""
     try:
         out = subprocess.run([str(executable), "--version"], check=False, capture_output=True,
-                             text=True, encoding="utf-8", errors="replace",
-                             timeout=60).stdout
+                             stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                             errors="replace", timeout=60).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     for line in out.splitlines():
@@ -125,9 +125,12 @@ def run_script(script: str | os.PathLike, args: list[str], *,
     if cancel is not None and cancel.is_set():
         raise Cancelled("cancelled")
     try:
+        # Never this program's own input: a server started by the desktop
+        # application sits in a read of it, and on Windows a child that inherits
+        # a pipe someone is reading stops at its first look at it.
         process = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            encoding="utf-8", errors="replace", bufsize=1)
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", bufsize=1)
     except OSError as exc:
         raise BlenderError(f"cannot start Blender ({exe}): {exc.strerror or exc}") from exc
 

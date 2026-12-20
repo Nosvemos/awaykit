@@ -401,10 +401,13 @@ def _print_info(info: dict) -> None:
 def cmd_ui(args: argparse.Namespace) -> int:
     from .server import serve
 
-    serve(host=args.host, port=args.port, root=Path(args.folder),
+    # A program that hosts the page starts without a folder; the page opens one.
+    root = Path(args.folder) if args.folder else None if args.embedded else Path(".")
+    serve(host=args.host, port=args.port, root=root,
           output=Path(args.output) if args.output else None,
           texture_dirs=[Path(d) for d in args.textures_dir or ()],
-          open_browser=not args.no_browser, blender_exe=args.blender)
+          open_browser=not args.no_browser, blender_exe=args.blender,
+          embedded=args.embedded)
     return EXIT_OK
 
 
@@ -598,8 +601,9 @@ def build_parser() -> argparse.ArgumentParser:
     u = sub.add_parser("ui", help="open the web interface",
                        description="Serve a local web page for browsing a folder, previewing "
                                    "its models in 3D and converting them.")
-    u.add_argument("folder", nargs="?", default=".", metavar="DIR",
-                   help="folder whose files the page shows (default: current folder)")
+    u.add_argument("folder", nargs="?", metavar="DIR",
+                   help="folder whose files the page shows, or a file to show in its "
+                        "folder (default: current folder)")
     u.add_argument("-o", "--output", metavar="DIR",
                    help="folder for converted files (default: awd2gltf-out inside DIR)")
     u.add_argument("-t", "--textures-dir", action="append", metavar="DIR",
@@ -608,6 +612,10 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--port", type=int, default=8765, help="port to listen on")
     u.add_argument("--no-browser", action="store_true", help="do not open a browser")
     u.add_argument("--blender", metavar="EXE", help="Blender executable (default: auto-detect)")
+    u.add_argument("--embedded", action="store_true",
+                   help="for a program that hosts the page: open no browser, print one JSON "
+                        "line with the address, start without a folder when DIR is left "
+                        "out, and stop when standard input closes")
     u.set_defaults(func=cmd_ui)
 
     o = sub.add_parser("open", help="open models in Blender",
