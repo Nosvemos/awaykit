@@ -1,0 +1,75 @@
+# Publish legacy/awd2gltf to PyPI: the package that keeps the project's
+# former name there, installs awaykit and passes on to it.
+#
+# It is started by hand, once awaykit itself is on PyPI: the build installs
+# what it built, and that asks PyPI for awaykit. On a pull request that
+# changes the package it only builds, against awaykit from the checkout.
+#
+# Uses PyPI trusted publishing. One-time setup: on PyPI, in the settings of
+# the project awd2gltf, add a trusted publisher for: owner Nosvemos,
+# repository awaykit, workflow release-awd2gltf.yml, environment pypi.
+name: Release awd2gltf
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - legacy/awd2gltf/**
+      - .github/workflows/release-awd2gltf.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build the sdist and wheel
+        run: |
+          python -m pip install build
+          python -m build legacy/awd2gltf --outdir dist
+
+      - name: Take awaykit from this checkout
+        if: github.event_name != 'workflow_dispatch'
+        run: python -m pip install .
+
+      - name: Install the wheel and run the old command
+        run: |
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          test "$(awd2gltf --version 2>/dev/null)" = "$(awaykit --version)"
+          python -W ignore -c "import awd2gltf.convert, awaykit.convert; assert awd2gltf.convert is awaykit.convert"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    name: Publish to PyPI
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/awd2gltf
+    permissions:
+      id-token: write   # trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

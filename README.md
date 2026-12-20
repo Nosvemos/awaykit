@@ -58,8 +58,9 @@ The command line and the Python package need Python 3.10 or newer.
 pip install awaykit
 ```
 
-Version 1.0.0 was published as `awd2gltf`; that package is not updated any
-more.
+Version 1.0.0 was published as `awd2gltf`. That name stays on PyPI as a
+package that installs awaykit and passes the old command and the old import
+names on to it.
 
 or, from a clone:
 
