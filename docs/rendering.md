@@ -153,6 +153,14 @@ length. A GIF frame is shown for 20 ms at least, so a GIF does not go faster
 than 50 frames a second. Frames that
 are equal to the one before are stored once and shown for longer.
 
+An animated picture and a sprite sheet are put together in memory, so the
+frames that go into one may hold at most 268 million pixels in all: 1,000
+frames of 512 x 512, or 64 of 2048 x 2048. With `--no-crop` more than that is
+refused before the render starts. Cropped frames are smaller, by how much is
+not known until they are drawn: if they are still too many, the frames are
+kept and a warning says that the animated picture or the sheet was not
+written.
+
 ## Tips
 
 - **Same scale for a set of models:** pass the same `--distance` to every

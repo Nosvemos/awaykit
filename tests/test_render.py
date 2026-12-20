@@ -8,11 +8,12 @@ import math
 import pytest
 from PIL import Image
 
-from awd2gltf import blender
+from awd2gltf import animated, blender
 from awd2gltf.errors import BlenderError, OptionError
 from awd2gltf.render import (
     PRESETS,
     RenderOptions,
+    check_sheet,
     clean_frames,
     crop_box,
     frame_name,
@@ -82,6 +83,34 @@ def test_write_sheet(tmp_path):
     index = json.loads((tmp_path / "ship_sheet.json").read_text())
     assert (index["columns"], index["rows"]) == (3, 2)
     assert index["frames"][4] == {"file": "ship_0005.png", "x": 4, "y": 4, "w": 4, "h": 4}
+
+
+def test_a_sprite_sheet_too_large_to_put_together_is_refused(tmp_path, monkeypatch):
+    check_sheet(64, (512, 512), 8)
+    with pytest.raises(OptionError, match="would be 40960 x 40960"):
+        check_sheet(100, (4096, 4096), 10)
+    frames = [_frame(tmp_path / frame_name("ship", i), (i, 0, i + 1, 1), size=4)
+              for i in range(1, 6)]
+    monkeypatch.setattr(animated, "MAX_PIXELS", 12 * 8 - 1)
+    with pytest.raises(OptionError, match="5 frames of 4 x 4 pixels would be 12 x 8"):
+        write_sheet(frames, tmp_path / "ship_sheet.png", columns=3)
+    assert not (tmp_path / "ship_sheet.png").exists()
+    # more columns than there are frames make it no wider than the frames in one row
+    check_sheet(5, (4, 4), 99)
+    monkeypatch.setattr(animated, "MAX_PIXELS", 20 * 4 - 1)
+    with pytest.raises(OptionError, match="would be 20 x 4"):
+        check_sheet(5, (4, 4), 99)
+
+
+def test_too_many_pixels_for_one_picture_are_refused_with_the_other_options():
+    large = {"frames": 2000, "resolution": 4096, "crop": False}
+    RenderOptions.preset("studio", **large)               # the frames alone have no limit
+    for extra in ({"animated": "gif"}, {"sheet_columns": 10}):
+        with pytest.raises(OptionError, match="2000 frames of 4096 x 4096 pixels"):
+            RenderOptions.preset("studio", **large, **extra)
+        # cropped frames are smaller: how much smaller is not known before they are drawn
+        RenderOptions.preset("studio", **{**large, "crop": True}, **extra)
+        RenderOptions.preset("studio", frames=36, resolution=512, crop=False, **extra)
 
 
 def test_clean_frames_only_removes_that_render(tmp_path):
