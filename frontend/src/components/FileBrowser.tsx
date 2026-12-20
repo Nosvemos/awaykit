@@ -204,7 +204,7 @@ export function FileBrowser() {
                       )}
                     >
                       <span className="relative block w-full">
-                        <Thumbnail file={file} edge={160} className="aspect-square w-full" />
+                        <Thumbnail key={file.size} file={file} edge={160} className="aspect-square w-full" />
                         {extension(file.path) === 'atf' && (
                           <span className="absolute top-0.5 right-0.5 rounded-[3px] bg-black/65 px-1 text-[0.68rem] leading-[1.35] font-semibold tracking-wide text-white/90">
                             ATF
@@ -234,7 +234,7 @@ export function FileBrowser() {
                   >
                     {active && <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-primary" />}
                     {file.kind === 'texture' ? (
-                      <Thumbnail file={file} edge={48} className="-ml-0.5 size-4.5" />
+                      <Thumbnail key={file.size} file={file} edge={48} className="-ml-0.5 size-4.5" />
                     ) : (
                       <Icon className={cn('size-3.5 shrink-0', active ? 'text-mark' : 'text-muted-foreground')} />
                     )}
