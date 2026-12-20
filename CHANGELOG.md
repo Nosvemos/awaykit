@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `textures --format`: ATF textures as WebP, JPEG, TGA or DDS as well as PNG,
+  with `--quality` for WebP and JPEG. A DDS file gets the DXT blocks of the
+  ATF file as they are, with every mip level, and a cube map stays one file;
+  textures without DXT blocks are written as 32-bit pixels.
+- `convert --texture-format webp|jpeg` and `--texture-quality`: smaller
+  models. WebP textures use glTF's `EXT_texture_webp`; a texture with
+  transparent pixels stays PNG when JPEG is asked for.
+- Blender: a file's sky box becomes the world of the scene, in the import
+  add-on (an option) and in `awd2gltf open`.
 - Skeletons and skeleton animations: joint indices and weights, skeleton,
   pose, skeleton animation, animation set and animator blocks. A skeleton
   becomes a glTF skin under an armature node, and every skeleton clip one

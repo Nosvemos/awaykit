@@ -12,6 +12,7 @@ import time
 import zipfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -551,6 +552,7 @@ def test_addon_sets_up_the_lights_of_an_awd_file_in_blender(tmp_path, monkeypatc
     builder = AwdBuilder()
     builder.light("sun", kind=2, props={5: struct.pack("<f", 1.5)})
     builder.camera("main", active=True)
+    builder.sky_box("heaven", builder.cube_texture("sky", images=[_png(f) for f in _sky_faces()]))
     builder.mesh("quad", builder.geometry("quad", QUAD_POSITIONS, QUAD_INDICES, QUAD_UVS))
     source = tmp_path / "scene.awd"
     source.write_bytes(builder.build())
@@ -560,9 +562,105 @@ def test_addon_sets_up_the_lights_of_an_awd_file_in_blender(tmp_path, monkeypatc
         "result = bpy.ops.import_scene.awd(filepath=sys.argv[-1])\n"
         "sun = bpy.data.objects['sun']\n"
         "print('RESULT', sorted(result), sun.data.type, round(sun.data.energy, 3),\n"
-        "      bpy.data.objects['main'].type)\n", encoding="utf-8")
+        "      bpy.data.objects['main'].type)\n"
+        "world = bpy.context.scene.world\n"
+        "sky = [node.image for node in world.node_tree.nodes if node.type == 'TEX_ENVIRONMENT'][0]\n"
+        "top = sky.pixels[(sky.size[1] - 1) * sky.size[0] * 4]\n"
+        "print('SKY', world.name, tuple(sky.size), round(top * 255), sky.packed_file is not None,\n"
+        "      [image.name for image in bpy.data.images if 'face' in image.name])\n",
+        encoding="utf-8")
     done = subprocess.run([str(exe), "--background", "--python", str(script), "--", str(source)],
                           capture_output=True, text=True, timeout=300, check=False,
                           stdin=subprocess.DEVNULL)
     assert "RESULT ['FINISHED'] SUN 4.712 CAMERA" in done.stdout, \
         done.stdout[-2000:] + done.stderr[-2000:]
+    # the top of the sky is Away3D's +Y face, whose red is 100
+    assert "SKY heaven (64, 32) 100 True []" in done.stdout, done.stdout[-2000:]
+
+
+# --- the sky box as Blender's world -----------------------------------------
+
+def _sky_faces(size=16):
+    """Six faces that say which face, row and column every pixel is."""
+    rows, cols = np.mgrid[0:size, 0:size]
+    return [np.dstack([np.full_like(rows, 40 * face + 20), rows * 15, cols * 15]).astype(np.uint8)
+            for face in range(6)]
+
+
+def _png(pixels) -> bytes:
+    out = io.BytesIO()
+    Image.fromarray(pixels).save(out, "PNG")
+    return out.getvalue()
+
+
+def _sky_scene(tmp_path, form="glb"):
+    from awd2gltf.convert import convert
+    from tests.builders import QUAD_INDICES, QUAD_POSITIONS, QUAD_UVS, AwdBuilder
+    builder = AwdBuilder()
+    builder.sky_box("heaven", builder.cube_texture("sky", images=[_png(f) for f in _sky_faces()]))
+    builder.mesh("quad", builder.geometry("quad", QUAD_POSITIONS, QUAD_INDICES, QUAD_UVS))
+    (tmp_path / "scene.awd").write_bytes(builder.build())
+    target = tmp_path / form / f"scene.{form}"
+    convert(tmp_path / "scene.awd", target, form)
+    return target
+
+
+def _away3d_lookup(faces, x, y, z):
+    """What a cube map shows in a direction: the rule of Stage3D, Direct3D and OpenGL."""
+    size = faces[0].shape[0]
+    longest = max(abs(x), abs(y), abs(z))
+    if longest == abs(x):
+        face, right, down = (0, -z, -y) if x > 0 else (1, z, -y)
+    elif longest == abs(y):
+        face, right, down = (2, x, z) if y > 0 else (3, x, -z)
+    else:
+        face, right, down = (4, x, -y) if z > 0 else (5, -x, -y)
+    col = min(size - 1, int((right / longest + 1) / 2 * size))
+    row = min(size - 1, int((down / longest + 1) / 2 * size))
+    return faces[face][row, col]
+
+
+@pytest.mark.parametrize("form", ["glb", "gltf"])
+def test_sky_box_becomes_one_picture_of_the_sky(finish_step, tmp_path, form):
+    """Every pixel of Blender's world shows what Away3D showed in that direction."""
+    name, pictures = finish_step.sky_images(_sky_scene(tmp_path, form))
+    assert name == "heaven" and len(pictures) == 6
+    faces = [np.asarray(Image.open(io.BytesIO(data)).convert("RGB")) for data in pictures]
+    sky = finish_step.sky_picture(faces, 64)
+    assert sky.shape == (32, 64, 3)
+    original = _sky_faces()
+    same = 0
+    for row in range(32):
+        for col in range(64):
+            across = (col + 0.5) / 64 * 2 * math.pi - math.pi
+            up = math.pi / 2 - (row + 0.5) / 32 * math.pi
+            # Blender: Z up, and the middle of the picture looks along -X
+            east, north, top = (-math.cos(up) * math.cos(across), math.cos(up) * math.sin(across),
+                                math.sin(up))
+            # Away3D: Y up, Z forward where Blender has Y
+            same += np.array_equal(sky[row, col], _away3d_lookup(original, east, top, north))
+    assert same > 0.98 * 32 * 64                  # all but pixels on the edge of a face
+    assert sky[0, 0, 0] == 40 * 2 + 20            # straight up is Away3D's +Y face
+    assert sky[16, 32, 0] == 40 * 1 + 20          # the middle looks along -X
+
+
+def test_files_without_a_sky_box(finish_step, tmp_path):
+    plain = tmp_path / "plain.awd"
+    plain.write_bytes(quad_file())
+    assert main(["convert", str(plain), "-o", str(tmp_path / "plain.glb"), "-q"]) == 0
+    assert finish_step.sky_images(tmp_path / "plain.glb") is None
+    assert finish_step.sky_images(tmp_path / "missing.glb") is None
+    (tmp_path / "broken.glb").write_bytes(b"glTF" + bytes(20))
+    assert finish_step.sky_images(tmp_path / "broken.glb") is None
+    scene = type("Scene", (), {"camera": None, "world": "kept"})()
+    finish_step.finish(scene, [], sky=str(tmp_path / "plain.glb"))
+    assert scene.world == "kept"
+
+
+def test_sky_box_of_a_file_with_webp_textures(finish_step, tmp_path):
+    from awd2gltf.build import ConvertOptions
+    from awd2gltf.convert import convert
+    source = _sky_scene(tmp_path).parent.parent / "scene.awd"
+    convert(source, tmp_path / "small.glb", options=ConvertOptions(texture_format="webp"))
+    name, pictures = finish_step.sky_images(tmp_path / "small.glb")
+    assert name == "heaven" and all(data[8:12] == b"WEBP" for data in pictures)

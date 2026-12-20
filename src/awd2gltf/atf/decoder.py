@@ -643,32 +643,79 @@ def to_image(raw: bytes, mip: int | None = None):
     return Image.fromarray(decode(raw, mip), "RGBA")
 
 
+def _save(rgba: np.ndarray, path, fmt: str | None, quality: int) -> None:
+    from pathlib import Path
+
+    from PIL import Image
+
+    from .. import pictures
+    data, _ = pictures.encode(Image.fromarray(rgba, "RGBA"), fmt or Path(path).suffix, quality)
+    Path(path).write_bytes(data)
+
+
+def atf_to_image(in_path, out_path, mip: int | None = None, fmt: str | None = None,
+                 quality: int = 90) -> tuple[int, int]:
+    """Decode an ATF file and write it as a picture. Returns ``(width, height)``.
+
+    The format is ``fmt`` (``png``, ``webp``, ``jpeg`` or ``tga``) or, without
+    it, what the suffix of ``out_path`` says. ``quality`` is for WebP and JPEG;
+    JPEG drops the alpha channel. A cube map is written as one picture with
+    its faces unfolded. For DDS see :func:`atf_to_dds`.
+    """
+    rgba = decode_file(in_path, mip)
+    _save(rgba, out_path, fmt, quality)
+    return rgba.shape[1], rgba.shape[0]
+
+
 def atf_to_png(in_path, out_path, mip: int | None = None) -> tuple[int, int]:
     """Decode an ATF file and write it as a PNG. Returns ``(width, height)``.
 
     A cube map is written as one picture with its faces unfolded.
     """
-    from PIL import Image
-    rgba = decode_file(in_path, mip)
-    Image.fromarray(rgba, "RGBA").save(out_path)
-    return rgba.shape[1], rgba.shape[0]
+    return atf_to_image(in_path, out_path, mip, "png")
 
 
-def atf_to_face_pngs(in_path, out_dir, mip: int | None = None) -> list:
-    """Write the six faces of a cube map as ``<name>_<face>.png`` in a folder.
+def atf_to_face_images(in_path, out_dir, mip: int | None = None, fmt: str = "png",
+                       quality: int = 90) -> list:
+    """Write the six faces of a cube map as ``<name>_<face>.<suffix>`` in a folder.
 
     Returns the paths written, in the order of :data:`FACES`.
     """
     from pathlib import Path
 
-    from PIL import Image
+    from .. import pictures
+    suffix = pictures.suffix(fmt)
     try:
         faces = decode_faces(_read(in_path), mip)
     except AtfError as exc:
         raise AtfError(f"{in_path}: {exc}") from exc
     written = []
     for name, rgba in faces.items():
-        target = Path(out_dir) / f"{Path(in_path).stem}_{name}.png"
-        Image.fromarray(rgba, "RGBA").save(target)
+        target = Path(out_dir) / f"{Path(in_path).stem}_{name}{suffix}"
+        _save(rgba, target, fmt, quality)
         written.append(target)
     return written
+
+
+def atf_to_face_pngs(in_path, out_dir, mip: int | None = None) -> list:
+    """Write the six faces of a cube map as ``<name>_<face>.png`` in a folder."""
+    return atf_to_face_images(in_path, out_dir, mip)
+
+
+def atf_to_dds(in_path, out_path, mip: int | None = None) -> dict:
+    """Write an ATF file as a DDS file, with its mip levels; a cube map stays one.
+
+    DXT blocks go into the file as they are, without being decoded; a file
+    without them is written as 32-bit pixels. Returns the ``width`` and
+    ``height`` of the first level, the number of ``levels`` and the
+    ``encoding`` (``DXT1``, ``DXT5`` or ``BGRA``). See :mod:`awd2gltf.atf.dds`.
+    """
+    from pathlib import Path
+
+    from .dds import to_dds
+    try:
+        data, what = to_dds(_read(in_path), mip)
+    except AtfError as exc:
+        raise AtfError(f"{in_path}: {exc}") from exc
+    Path(out_path).write_bytes(data)
+    return what

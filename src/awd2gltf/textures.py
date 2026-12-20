@@ -24,6 +24,7 @@ from PIL import Image
 
 from . import atf
 from .errors import AtfError, OptionError
+from .pictures import png_bytes  # noqa: F401  (kept here for the code that imports it from us)
 
 #: Recognised file-name suffixes per texture channel.
 CHANNEL_NAMES: dict[str, tuple[str, ...]] = {
@@ -168,12 +169,6 @@ def load(source: TextureSource) -> Image.Image:
             return img.convert("RGBA")
     except OSError as exc:
         raise AtfError(f"{source}: not a supported image ({exc})") from exc
-
-
-def png_bytes(image: Image.Image) -> bytes:
-    buf = io.BytesIO()
-    image.save(buf, format="PNG", optimize=False)
-    return buf.getvalue()
 
 
 def _resized(image: Image.Image, size: tuple[int, int]) -> Image.Image:

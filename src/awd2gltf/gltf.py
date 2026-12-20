@@ -9,8 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__
-from . import textures as tex
+from . import __version__, pictures
 from .build import Model, OutCamera, OutLight, decompose
 
 # glTF constants
@@ -56,6 +55,8 @@ class _Document:
         self.chunks: list[bytes] = []
         self.length = 0
         self.extensions: set[str] = set()
+        #: the extensions a reader cannot do without
+        self.required: set[str] = set()
         self.files: list[Path] = []
 
     # -- buffer helpers --------------------------------------------------
@@ -115,16 +116,25 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
     def add_texture(image, name: str, sampler: int = 0) -> int:
         key = id(image)
         if key not in image_index:
-            data = tex.png_bytes(image)
+            data, kind = pictures.encode(image, model.texture_format, model.texture_quality,
+                                         keep_alpha=True)
             if external_images is None:
-                j["images"].append({"name": name, "mimeType": "image/png",
+                j["images"].append({"name": name, "mimeType": pictures.MODEL_FORMATS[kind],
                                     "bufferView": doc.view(data)})
             else:
-                image_path = external_images.parent / f"{name}.png"
+                file = f"{name}{pictures.suffix(kind)}"
+                image_path = external_images.parent / file
                 image_path.write_bytes(data)
                 doc.files.append(image_path)
-                j["images"].append({"name": name, "uri": f"{name}.png"})
-            j["textures"].append({"sampler": sampler, "source": len(j["images"]) - 1})
+                j["images"].append({"name": name, "uri": file})
+            source = len(j["images"]) - 1
+            if kind == "webp":      # core glTF knows PNG and JPEG only
+                j["textures"].append({"sampler": sampler,
+                                      "extensions": {"EXT_texture_webp": {"source": source}}})
+                doc.extensions.add("EXT_texture_webp")
+                doc.required.add("EXT_texture_webp")
+            else:
+                j["textures"].append({"sampler": sampler, "source": source})
             image_index[key] = len(j["textures"]) - 1
         return image_index[key]
 
@@ -326,6 +336,8 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
 
     if doc.extensions:
         j["extensionsUsed"] = sorted(doc.extensions)
+    if doc.required:
+        j["extensionsRequired"] = sorted(doc.required)
     for key in ("bufferViews", "accessors"):
         if not j[key]:
             del j[key]

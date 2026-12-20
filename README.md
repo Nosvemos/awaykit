@@ -26,9 +26,10 @@ comes with a command line tool, a Python API and a local web interface.
 - **Models → glTF / GLB / OBJ.** Meshes, the scene hierarchy, materials,
   textures, lights, cameras, sky boxes, skeletons (as skins) and vertex,
   skeleton and UV animations, one glTF animation per clip.
-- **ATF textures → PNG.** Every kind of ATF file: RGB and RGBA pictures and
-  DXT, ETC1, ETC2 or PVRTC blocks, cube maps included, at any mip level,
-  decoded in pure Python.
+- **ATF textures → PNG, WebP, JPEG, TGA or DDS.** Every kind of ATF file:
+  RGB and RGBA pictures and DXT, ETC1, ETC2 or PVRTC blocks, cube maps
+  included, at any mip level, decoded in pure Python. DDS keeps the DXT
+  blocks and mip levels as they are, for use in another engine.
 - **Textures found automatically.** Linked textures and loose files named
   `<model>_<channel>` (`ship_diffuse_512.atf`, `ship_normal.png`, ...) are
   attached to the right material channel.
@@ -82,6 +83,12 @@ awd2gltf info ship.awd
 # decode ATF textures to PNG
 awd2gltf textures textures/ -o png/
 
+# or to DDS, keeping the DXT blocks and mip levels as they are
+awd2gltf textures textures/ -o dds/ --format dds
+
+# a much smaller model, with WebP textures
+awd2gltf convert ship.awd --texture-format webp
+
 # 36 turntable frames and a sprite sheet (needs Blender)
 awd2gltf render ship.awd --frames 36 --sheet-columns 6
 
@@ -111,7 +118,7 @@ with status 1 at the end.
 | `open`      | Opens models in a Blender window                                               |
 | `addon`     | Installs the add-on that lets Blender import `.awd` files itself               |
 | `particles` | Away3D particle effects (`.awp`, or a `.zip` holding one) to PNG frames          |
-| `textures`  | ATF textures to PNG                                                            |
+| `textures`  | ATF textures to PNG, WebP, JPEG, TGA or DDS                                    |
 | `info`      | Nodes, materials, animations and textures of a model; an ATF's or AWP's layout |
 | `ui`        | A local web page to browse a folder, preview models in 3D and convert them     |
 | `doctor`    | Checks dependencies and looks for Blender and its add-on                       |
@@ -199,13 +206,15 @@ See [docs/api.md](docs/api.md).
 | Skeletons and skeleton animations     | ✅ as skins and joint animations           |
 | Point and directional lights          | ✅ as `KHR_lights_punctual`                |
 | Cameras (perspective, orthographic)   | ✅ as glTF cameras                         |
-| Sky boxes and cube textures           | ✅ six images, named in the scene's extras |
+| Sky boxes and cube textures           | ✅ six images, named in the scene's extras; the world in Blender |
 | UV animations                         | ✅ as `KHR_texture_transform` animations   |
 | Blend modes, light pickers, texture projectors | ✅ kept as glTF extras            |
 | Shading methods                       | ✅ light map, alpha mask and colour transform are used; the others are named by `info` |
 | ATF: RGB, RGBA, DXT1, DXT5, ETC1, ETC2, PVRTC | ✅ any mip level                   |
-| ATF cube maps                         | ✅ six faces, or one unfolded picture      |
-| ATF files with nothing but packed (LZMA + JPEG-XR) ETC2 | ❌                       |
+| ATF cube maps                         | ✅ six faces, one unfolded picture, or a DDS cube map |
+| ATF to DDS                            | ✅ DXT blocks and mip levels as they are   |
+| WebP and JPEG textures in models      | ✅ `--texture-format`                      |
+| ATF files with nothing but packed (LZMA + JPEG-XR) ETC2 | ❌ the way they are packed is not published |
 | AWP particle effects                  | ✅ every node of Away3D's particle editor, drawn as 2D sprites |
 
 Away3D's lights have no unit, and a few things have no counterpart in glTF;

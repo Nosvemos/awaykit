@@ -94,6 +94,8 @@ def _convert_options(args: argparse.Namespace) -> ConvertOptions:
         double_sided=getattr(args, "double_sided", False),
         unlit=getattr(args, "unlit", False),
         max_texture_size=getattr(args, "max_texture_size", 0),
+        texture_format=getattr(args, "texture_format", "png"),
+        texture_quality=getattr(args, "texture_quality", 90),
     )
     options.check()  # a bad value is a usage error, not one failure per file
     return options
@@ -317,27 +319,45 @@ def _expand(paths: list[str], suffixes: tuple[str, ...], recursive: bool) -> lis
     return list(dict.fromkeys(out))
 
 
+def _texture_format(text: str) -> str:
+    key = text.lower()
+    return "jpeg" if key == "jpg" else key
+
+
 def cmd_textures(args: argparse.Namespace) -> int:
-    from . import atf
+    from . import atf, pictures
 
     console = _Console(args.quiet, args.json)
     inputs = _expand(args.inputs, (".atf",), args.recursive)
 
+    dds = args.format == "dds"
+    if dds and args.cross:
+        raise OptionError("a DDS file holds the six faces of a cube map itself: "
+                          "leave --cross out")
+    suffix = ".dds" if dds else pictures.suffix(args.format)
+    pictures.check_quality(args.quality)
+
     def one(path: Path) -> dict:
         folder = Path(args.output) if args.output else path.parent
-        target = folder / f"{path.stem}.png"
+        target = folder / f"{path.stem}{suffix}"
         if not path.is_file():
             raise OptionError(f"no such file: {path}")
         folder.mkdir(parents=True, exist_ok=True)
+        if dds:
+            what = atf.atf_to_dds(path, target, args.mip)
+            levels = f"{what['levels']} level{'' if what['levels'] == 1 else 's'}"
+            console.say(f"{path} -> {target}  ({what['width']}x{what['height']}, "
+                        f"{what['encoding']}, {levels})")
+            return {"source": str(path), "output": str(target), **what}
         with open(path, "rb") as f:
             cube = atf.is_atf(head := f.read(16)) and atf.read_header(head).cube
         if cube and not args.cross:
-            faces = atf.atf_to_face_pngs(path, folder, args.mip)
-            console.say(f"{path} -> {folder / (path.stem + '_*.png')}  (cube map, "
+            faces = atf.atf_to_face_images(path, folder, args.mip, args.format, args.quality)
+            console.say(f"{path} -> {folder / (path.stem + '_*' + suffix)}  (cube map, "
                         f"{len(faces)} faces)")
             return {"source": str(path), "output": str(faces[0]),
                     "faces": [str(face) for face in faces]}
-        width, height = atf.atf_to_png(path, target, args.mip)
+        width, height = atf.atf_to_image(path, target, args.mip, args.format, args.quality)
         console.say(f"{path} -> {target}  ({width}x{height})")
         return {"source": str(path), "output": str(target), "width": width, "height": height}
 
@@ -550,6 +570,13 @@ def _add_model_options(parser: argparse.ArgumentParser) -> None:
                        help="write shadeless materials (KHR_materials_unlit)")
     group.add_argument("--max-texture-size", type=int, default=0, metavar="PIXELS",
                        help="shrink textures whose longer side is larger than this")
+    group.add_argument("--texture-format", default="png", type=_texture_format,
+                       choices=("png", "webp", "jpeg"), metavar="FORMAT",
+                       help="how textures are stored: png (default), webp (much smaller; glTF "
+                            "and GLB only) or jpeg (or jpg; textures with transparency stay PNG)")
+    group.add_argument("--texture-quality", type=int, default=90, metavar="1-100",
+                       help="quality of WebP and JPEG textures (default: 90; 100 makes WebP "
+                            "lossless)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -613,9 +640,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(p)
     p.set_defaults(func=cmd_particles)
 
-    t = sub.add_parser("textures", help="decode ATF textures to PNG",
-                       description="Decode Adobe ATF textures to PNG: every format, with DXT, "
-                                   "ETC1, ETC2 or PVRTC data, cube maps included.")
+    t = sub.add_parser("textures", help="decode ATF textures to PNG, WebP, JPEG, TGA or DDS",
+                       description="Decode Adobe ATF textures to pictures: every format, with "
+                                   "DXT, ETC1, ETC2 or PVRTC data, cube maps included. DDS "
+                                   "keeps the DXT blocks and the mip levels as they are.")
     t.add_argument("inputs", nargs="+", metavar="INPUT", help="ATF files or folders")
     t.add_argument("-o", "--output", metavar="DIR", help="output folder (default: next to input)")
     t.add_argument("-r", "--recursive", action="store_true", help="search folders recursively")
@@ -623,6 +651,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="decode mip level N instead of the largest one (0 is the largest)")
     t.add_argument("--cross", action="store_true",
                    help="write a cube map as one unfolded picture instead of six faces")
+    t.add_argument("-f", "--format", default="png", type=_texture_format,
+                   choices=("png", "webp", "jpeg", "tga", "dds"), metavar="FORMAT",
+                   help="png (default), webp, jpeg (or jpg; drops the alpha channel), tga, or "
+                        "dds: the file's own DXT blocks with every mip level")
+    t.add_argument("--quality", type=int, default=90, metavar="1-100",
+                   help="quality of WebP and JPEG pictures (default: 90; 100 makes WebP "
+                        "lossless)")
     _add_common(t)
     t.set_defaults(func=cmd_textures)
 

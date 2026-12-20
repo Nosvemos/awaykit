@@ -44,8 +44,12 @@ src/awd2gltf/
 │   ├── parser.py         AWD2 bytes → Scene
 │   ├── text.py           AWD1 text → Scene
 │   └── primitives.py     planes, cubes, spheres, ... as triangles
-├── atf/decoder.py        ATF → RGBA pixels (DXT1/DXT5, LZMA, JPEG-XR)
+├── atf/
+│   ├── decoder.py        ATF → RGBA pixels (DXT1/DXT5, LZMA, JPEG-XR)
+│   ├── blocks.py         ETC1, ETC2 and PVRTC blocks
+│   └── dds.py            ATF → DDS, with the DXT blocks as they are
 ├── textures.py           texture lookup by file name, channel repacking
+├── pictures.py           writing pictures as PNG, WebP, JPEG or TGA
 ├── build.py              Scene → Model (the Away3D → glTF mapping)
 ├── gltf.py               Model → .glb / .gltf
 ├── obj.py                Model → .obj + .mtl

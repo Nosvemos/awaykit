@@ -124,6 +124,9 @@ class IMPORT_SCENE_OT_awd(bpy.types.Operator, ImportHelper):
     recompute_normals: BoolProperty(
         name="Recompute normals", default=False,
         description="Replace the file's normals with smooth ones")
+    sky: BoolProperty(
+        name="Sky box as the world", default=True,
+        description="Make the file's sky box, if it has one, the world of the scene")
     markers: StringProperty(
         name="Markers",
         description="Objects whose name starts with one of these become empties. "
@@ -140,6 +143,7 @@ class IMPORT_SCENE_OT_awd(bpy.types.Operator, ImportHelper):
         layout.prop(self, "scale")
         layout.prop(self, "animations")
         layout.prop(self, "recompute_normals")
+        layout.prop(self, "sky")
         column = layout.column(heading="Textures")
         column.prop(self, "find_textures", text="Find by file name")
         column.prop(self, "textures_dir", text="Folder")
@@ -200,7 +204,8 @@ class IMPORT_SCENE_OT_awd(bpy.types.Operator, ImportHelper):
                     continue
                 before = set(bpy.data.objects)
                 bpy.ops.import_scene.gltf(filepath=target)
-                finish(context.scene, [ob for ob in bpy.data.objects if ob not in before])
+                finish(context.scene, [ob for ob in bpy.data.objects if ob not in before],
+                       sky=target if self.sky else None)
                 imported += 1
         finally:
             shutil.rmtree(work, ignore_errors=True)

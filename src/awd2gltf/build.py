@@ -49,6 +49,7 @@ from .awd.model import Skeleton as AwdSkeleton
 from .awd.model import Texture as AwdTexture
 from .awd.model import TextureProjector as AwdProjector
 from .errors import AtfError, Awd2GltfError, OptionError
+from .pictures import MODEL_FORMATS, check_quality
 
 FLIP = np.diag([1.0, 1.0, -1.0, 1.0])
 
@@ -91,6 +92,11 @@ class ConvertOptions:
     unlit: bool = False
     #: shrink textures whose longer side exceeds this many pixels (0 = never)
     max_texture_size: int = 0
+    #: how textures are stored: ``png``, ``webp`` or ``jpeg`` (a texture with
+    #: transparent pixels stays PNG when JPEG is asked for)
+    texture_format: str = "png"
+    #: quality of WebP and JPEG textures, 1-100 (100 makes WebP lossless)
+    texture_quality: int = 90
 
     def check(self) -> None:
         """Raise :class:`OptionError` for a value no conversion can use."""
@@ -100,6 +106,9 @@ class ConvertOptions:
             raise OptionError(f"origin must be one of {', '.join(ORIGINS)}")
         if self.max_texture_size < 0:
             raise OptionError("max texture size cannot be negative")
+        if self.texture_format not in MODEL_FORMATS:
+            raise OptionError(f"texture format must be one of {', '.join(MODEL_FORMATS)}")
+        check_quality(self.texture_quality)
 
 
 @dataclass
@@ -259,6 +268,9 @@ class Model:
     cameras: list[OutCamera] = field(default_factory=list)
     skybox: OutSkyBox | None = None
     warnings: list[str] = field(default_factory=list)
+    #: how the writers store the textures (see :class:`ConvertOptions`)
+    texture_format: str = "png"
+    texture_quality: int = 90
 
     def world_matrices(self) -> dict[int, np.ndarray]:
         out: dict[int, np.ndarray] = {}
@@ -506,7 +518,8 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
     options = options or ConvertOptions()
     options.check()
     awd_path = Path(awd_path)
-    model = Model(name=name or awd_path.stem, source=str(awd_path))
+    model = Model(name=name or awd_path.stem, source=str(awd_path),
+                  texture_format=options.texture_format, texture_quality=options.texture_quality)
     dirs = [awd_path.parent, *(Path(d) for d in options.texture_dirs)]
     for path in options.texture_overrides.values():
         if path is not None and not Path(path).is_file():

@@ -329,7 +329,17 @@ picture of the unfolded cube.
 
 One form is not decoded: ETC2 packed with LZMA + JPEG-XR. It matters only
 for a file that carries nothing else; plain ETC2 blocks and every form of
-DXT, ETC1 and PVRTC are read.
+DXT, ETC1 and PVRTC are read. How the encoder splits an ETC2 block into its
+streams is not published: neither the format description nor the open part
+of Adobe's tools has it.
+
+A plain DXT1 block whose first colour is not the larger one has three colours
+and a transparent one. A packed block never has: its colours come from a
+lossy picture, which cannot keep an order, and the encoder refuses pictures
+that would need the transparent colour. So a packed DXT1 block always has
+four colours. When such a file is written as DDS (`textures --format dds`),
+where the order does have that meaning, the two colours of a block are
+swapped as needed and its choices turned to match; the pixels stay the same.
 
 The decoder was checked against the sample files of the Starling and Away3D
 projects, which carry the same picture once for every codec: all levels of
