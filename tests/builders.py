@@ -389,6 +389,58 @@ def effect_json(texture: str = "spark.png", count: int = 3, lifetime: float = 0.
     })
 
 
+def one(value: float) -> dict:
+    """A number of an effect file that is always ``value``."""
+    return {"id": "OneDConstValueSubParser", "data": {"value": value}}
+
+
+def three(x: float, y: float, z: float) -> dict:
+    """A point or a direction of an effect file that is always the same."""
+    return {"id": "ThreeDConstValueSubParser", "data": {"x": x, "y": y, "z": z}}
+
+
+def effect_node(kind: str, **data) -> dict:
+    """A node of a layer: ``effect_node("Velocity", velocity=three(1, 0, 0))``."""
+    return {"id": f"Particle{kind}NodeSubParser", "data": data}
+
+
+def effect_layer(name: str = "layer", *, texture: str = "spark.png", count: int = 1,
+                 shape: dict | None = None, nodes: tuple = (), time: dict | None = None,
+                 position: tuple | None = None, rotation: tuple | None = None,
+                 scale: tuple | None = None, blend: str = "add", play_speed: float = 1,
+                 time_offset: float | None = None) -> dict:
+    """One layer of an effect, as the ``animationDatas`` list of the file holds it.
+
+    Without ``shape`` its particles are 20 x 20 planes; without ``time`` they
+    are there from the start and never end. ``position``, ``rotation``
+    (degrees) and ``scale`` place the whole layer.
+    """
+    shape = shape or {"id": "PlaneShapeSubParser", "data": {"width": 20, "height": 20}}
+    placed = {"playSpeed": one(play_speed)}
+    for key, value in (("position", position), ("rotation", rotation), ("scale", scale)):
+        if value is not None:
+            placed[key] = three(*value)
+    if time_offset is not None:
+        placed["timeOffset"] = one(time_offset)
+    return {
+        "data": {
+            "name": name,
+            "material": {"id": "TextureMaterialSubParser",
+                         "data": {"url": texture, "blendMode": blend}},
+            "geometry": {"data": {"assembler": {
+                "id": "SingleGeometrySubParser", "data": {"shape": shape, "num": count}}}},
+            "nodes": [effect_node("Time", **(time or {})), *nodes],
+        },
+        "property": {"id": "InstancePropertySubParser", "data": placed},
+    }
+
+
+def effect_document(*layers: dict, end: float | None = None) -> str:
+    """An ``.awp`` effect of these layers; ``end`` is the time of its ``end`` event, if any."""
+    events = [] if end is None else [{"name": "end", "occurTime": end}]
+    return json.dumps({"particleEvents": events, "animationDatas": list(layers)})
+
+
 # --- ATF --------------------------------------------------------------------
 
 def lzma_raw_block(data: bytes) -> bytes:

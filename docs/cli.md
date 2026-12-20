@@ -170,8 +170,11 @@ awd2gltf particles INPUT [INPUT ...] [-o DIR] [--frames N] [--resolution PX]
 Simulates Away3D particle effects and draws them to PNG frames, and to one
 animated picture when asked. Inputs are
 `.awp` files or `.zip` archives that hold an effect and its textures. When an
-archive holds several effects, `--effect` picks one (the default is the
-first).
+archive holds several effects, `--effect` picks one, by its name (`fire`) or,
+when two folders hold an effect of that name, by its whole name in the archive
+(`b/fire.awp`). Without `--effect` the effect named like the archive is used;
+an archive with several effects and none named like it is refused, with the
+names it holds.
 
 | Option             | Default | Meaning                                         |
 |--------------------|---------|-------------------------------------------------|
@@ -193,8 +196,24 @@ the frames. See [rendering.md](rendering.md#animated-pictures) for which
 format suits what.
 
 Effect textures are found by file name inside the archive, next to the effect
-and in `-t` folders. A missing texture is drawn as a soft white dot and
-reported as a warning.
+and in `-t` folders. A texture that is missing, or that cannot be read, is
+drawn as a soft white dot and reported as a warning. The meshes that some
+layers use in place of a plane are looked for in the same places.
+
+The effect is seen from 45 degrees above its front, and its frames cover its
+whole length: up to its `end` event or, in a file without one, as long as its
+layers last. Layers that are drawn differently from what the effect asks for
+are named in warnings: a mesh, sphere, box or cylinder drawn as a flat sprite
+of its size, a layer that is edge-on from the camera, particles smaller than a
+pixel, an effect longer than 20 seconds. [formats.md](formats.md#how-an-effect-is-drawn)
+says how each of these is drawn. Another elevation, and only the first
+seconds of a long effect, can be asked for through the
+[Python API](api.md#particle-effects).
+
+An option that cannot be used is refused before anything is written. Frames
+are written one at a time, so their number is not limited by memory; a sprite
+sheet or an animated picture is put together in memory and may hold at most
+268 million pixels in all (1,000 frames of 512 x 512).
 
 ## `ui`
 
