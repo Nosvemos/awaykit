@@ -169,32 +169,38 @@ def run_script(script: str | os.PathLike, args: list[str], *,
                            (f"; last output:\n{detail}" if detail else ""))
 
 
-def open_models(sources: list[Path], options=None, *,
+def open_models(sources: list[str | os.PathLike], options=None, *,
                 blender: str | os.PathLike | None = None) -> Path:
     """Open models in a Blender window, and return the Blender that was started.
 
     AWD files are converted (with ``options``, a ``ConvertOptions``) to GLB
     files in a temporary folder, which Blender removes once it has read them.
-    GLB and glTF files are opened as they are. Blender is left running.
+    GLB and glTF files are opened as they are. Blender is left running. If a
+    model cannot be converted or Blender cannot be started, the temporary
+    folder is removed and nothing is left behind.
     """
     from ..convert import convert
 
     exe = find_blender(blender)   # before converting: there is nothing to open them in
     work = Path(tempfile.mkdtemp(prefix="awd2gltf-"))
-    files = []
-    for source in sources:
-        if source.suffix.lower() in MODEL_SUFFIXES:
-            files.append(source.resolve())
-            continue
-        target = work / f"{source.stem}.glb"
-        if target in files:
-            target = work / f"{source.stem}-{len(files)}.glb"
-        convert(source, target, "glb", options)
-        files.append(target)
-    job = work / "job.json"
-    job.write_text(json.dumps({"files": [str(f) for f in files], "work": str(work)}),
-                   encoding="utf-8")
-    start_detached([str(exe), "--python", str(OPEN_SCRIPT), "--", str(job)])
+    try:
+        files = []
+        for source in map(Path, sources):
+            if source.suffix.lower() in MODEL_SUFFIXES:
+                files.append(source.resolve())
+                continue
+            target = work / f"{source.stem}.glb"
+            if target in files:
+                target = work / f"{source.stem}-{len(files)}.glb"
+            convert(source, target, "glb", options)
+            files.append(target)
+        job = work / "job.json"
+        job.write_text(json.dumps({"files": [str(f) for f in files], "work": str(work)}),
+                       encoding="utf-8")
+        start_detached([str(exe), "--python", str(OPEN_SCRIPT), "--", str(job)])
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)    # Blender never got to remove it
+        raise
     return exe
 
 

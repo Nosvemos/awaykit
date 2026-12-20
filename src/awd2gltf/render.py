@@ -128,6 +128,12 @@ class RenderOptions:
         if self.animated is not None:
             animated.check(self.animated)
         animated.check("gif", self.fps, self.matte)
+        if not self.crop:       # cropped frames are smaller: they are checked when written
+            size = (self.resolution, self.resolution)
+            if self.animated is not None:
+                animated.check_size(self.frames, size)
+            if self.sheet_columns:
+                check_sheet(self.frames, size, self.sheet_columns)
         for name in ("light_color", "ambient_color", "world_color"):
             need(bool(_HEX.match(getattr(self, name))), f"{name} must be a hex colour like #ffaa00")
         for name in ("degrees", "start_angle", "camera_elevation", "camera_azimuth",
@@ -235,12 +241,20 @@ def render(source: str | os.PathLike, out_dir: str | os.PathLike,
     if raw["points"]:
         result.points = out_dir / f"{name}_points.json"
         _write_json(result.points, points_json(raw, box, size, options.origin))
+    # The frames are there by now: what cannot be made of them is said, not raised.
     if options.sheet_columns and frames:
-        result.sheet = write_sheet(frames, out_dir / f"{name}_sheet.png", options.sheet_columns)
+        try:
+            result.sheet = write_sheet(frames, out_dir / f"{name}_sheet.png",
+                                       options.sheet_columns)
+        except OptionError as exc:
+            result.warnings.append(f"no sprite sheet was written: {exc}")
     if options.animated and frames:
-        result.animated = animated.write(
-            frames, out_dir / animated.file_name(name, options.animated), options.animated,
-            fps=options.fps, loop=options.loop, matte=options.matte)
+        try:
+            result.animated = animated.write(
+                frames, out_dir / animated.file_name(name, options.animated), options.animated,
+                fps=options.fps, loop=options.loop, matte=options.matte)
+        except OptionError as exc:
+            result.warnings.append(f"no animated picture was written: {exc}")
     if options.blend and (out_dir / f"{name}.blend").is_file():
         result.blend = out_dir / f"{name}.blend"
     return result
@@ -322,12 +336,25 @@ def points_json(raw: dict, box, size: tuple[int, int], origin: str) -> dict:
             "points": tracks}
 
 
+def check_sheet(count: int, size: tuple[int, int], columns: int) -> None:
+    """Refuse a sprite sheet of ``count`` frames of ``size`` that is too large to put together."""
+    columns = max(1, min(columns, count))
+    rows = math.ceil(count / columns)
+    width, height = size[0] * columns, size[1] * rows
+    if width * height > animated.MAX_PIXELS:
+        raise OptionError(
+            f"a sprite sheet of {count} frames of {size[0]} x {size[1]} pixels would be "
+            f"{width} x {height} (at most {animated.MAX_PIXELS // 1_000_000} million pixels): "
+            "use fewer or smaller frames")
+
+
 def write_sheet(frames: list[Path], path: Path, columns: int) -> Path:
     """Pack frames into a grid image with a JSON index beside it."""
     columns = max(1, min(columns, len(frames)))
     rows = math.ceil(len(frames) / columns)
     with Image.open(frames[0]) as first:
         w, h = first.size
+    check_sheet(len(frames), (w, h), columns)
     sheet = Image.new("RGBA", (w * columns, h * rows), (0, 0, 0, 0))
     cells = []
     for i, frame in enumerate(frames):
@@ -358,4 +385,4 @@ def clean_frames(out_dir: Path, name: str) -> None:
 
 
 __all__ = ["ENGINES", "PRESETS", "SHADINGS", "RenderOptions", "RenderResult", "render",
-           "crop_box", "points_json", "write_sheet", "frame_name", "clean_frames"]
+           "check_sheet", "crop_box", "points_json", "write_sheet", "frame_name", "clean_frames"]

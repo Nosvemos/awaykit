@@ -148,12 +148,36 @@ result = particles.render("explosion.awp", "frames/", frames=30, resolution=256,
 
 `result.frames` are the written files, `result.sheet` the sprite sheet,
 `result.animated` the animated picture (with `animated="gif"`) and
-`result.warnings` the textures that were not found. `result.fps` is the
+`result.warnings` what was drawn differently from what the effect asks for:
+textures that were not found or could not be read, layers whose mesh is drawn
+as a flat sprite, layers seen edge-on. `result.fps` is the
 speed the frames play at: the one given as `fps=`, or the effect's own, its
 frames over its duration. `effect=` names
 one effect of an archive, `progress=` is called with the number of frames
 drawn and the total after each frame, and a `threading.Event` passed as
 `cancel=` stops the drawing.
+
+`duration=` spreads the frames over that many seconds from the effect's start
+in place of its whole length, which is the time of its `end` event or, without
+one, the length of its layers ([formats.md](formats.md#how-long-an-effect-is)).
+`elevation=` is how many degrees the camera stands above the front view: 45
+unless given, 0 for the front, 90 for straight down.
+
+A file that is not a readable effect raises `AwpError`, and an option that
+cannot be used raises `OptionError` before anything is written.
+
+`particles.Drawing` draws without writing files. Going through it gives the
+frames as Pillow images, each drawn when it is asked for:
+
+```python
+source = particles.open_effect("effects.zip", "explosion")
+source.effect.duration, source.effect.duration_from    # 2.5, "end" (or "layers", "default")
+drawing = particles.Drawing(source.effect, source.find_texture, frames=30, resolution=256,
+                            duration=1.0, elevation=90)
+for picture in drawing:
+    ...
+drawing.warnings, drawing.missing
+```
 
 Any list of pictures becomes an animated one with `awd2gltf.animated`:
 

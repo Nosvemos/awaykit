@@ -378,7 +378,8 @@ often shipped in a `.zip` together with its textures.
       "geometry": {"id": "SingleGeometrySubParser",
                    "data": {"num": 40, "shape": {"id": "PlaneShapeSubParser",
                                                  "data": {"width": 16, "height": 16}}}},
-      "property": {...},         // per-particle start values: position, time offset, ...
+      "property": {...},         // where the layer sits: position, rotation, scale,
+                                 // and its own play speed and time offset
       "nodes": [                 // animation nodes
         {"id": "ParticleTimeNodeSubParser", "data": {...}},
         {"id": "ParticleVelocityNodeSubParser", "data": {...}}
@@ -397,10 +398,65 @@ Every animation node of Away3D's particle editor is known: time, velocity,
 acceleration, position, scale, segmented scale, colour, initial colour,
 segmented colour, rotational velocity, rotate-to-heading, rotate-to-position,
 orbit, oscillator, Bézier curve, sprite sheet, UV animation, billboard and
-follow. Particles are camera-facing billboards, which is what the billboard
-node asks for; rotate-to-position turns a particle in the picture towards its
-point; and the follow node ties particles to an object that moves while the
-application runs, so it changes nothing in an effect played on its own. The
-effect is simulated in 3D and drawn from the front with the layer's blend mode
-(`add` for additive, anything else alpha-blended). `awd2gltf info` names any
-other node a file uses.
+follow. The follow node ties particles to an object that moves while the
+application runs, so it changes nothing in an effect played on its own.
+`awd2gltf info` names any other node a file uses.
+
+A file that is not an effect, or that holds a value of the wrong kind, is
+refused with a message that names the layer.
+
+### How an effect is drawn
+
+The effect is simulated in 3D: x to the right, y up, z away from the viewer.
+Each layer is placed as its `property` says: scaled, turned about x, then y,
+then z, and moved. That goes for where its particles are and how they move, not
+only for where the layer starts.
+
+A particle without a billboard node is a flat quad in its layer. Turning or
+scaling the layer turns and scales the quad with it, and a quad seen from its
+side gets narrower, down to nothing when it is seen edge-on. A particle with a
+billboard node always faces the camera: of its layer only the scale and the
+position reach it, and rotate-to-heading turns it in the picture towards where
+it is going. A billboard with an axis only turns about that axis.
+
+The camera looks at the effect from 45 degrees above the front view unless
+another elevation is asked for (0 is the front, 90 straight down). Effects are
+made to be seen at a slant: many layers lie flat on the ground and others stand
+upright, and from 45 degrees both show. A layer that is edge-on from where the
+camera stands is not drawn, and a warning says so.
+
+A particle is usually a plane. The other shapes of the editor are a mesh from
+a file (`ExternalShapeSubParser`), a sphere, a box and a cylinder. They are not
+drawn as meshes: each particle is one flat sprite with the layer's texture, as
+large as the shape. For a mesh that is the box around its points, read from the
+AWD or OBJ file of that name in the archive, next to the effect or in a texture
+folder; a flat mesh keeps the plane it lies in. A ring therefore shows as the
+rectangle around it. A warning names every layer drawn this way, and a mesh
+that is not found is drawn as a 10 x 10 sprite.
+
+The picture is fitted to everything the effect reaches in any of the frames,
+the corners of turned sprites included. A sprite thinner than a pixel is drawn
+one pixel thick and as much fainter as it is thinner, so one scaled down to
+nothing leaves no mark; a layer whose particles are that small gets a warning,
+because a larger picture shows them. A sprite larger than the picture is cut
+off at its edges. A texture that is missing or cannot be read is a warning,
+and a soft white dot is drawn in its place. Layers are drawn with their blend
+mode: `add` for additive, anything else alpha-blended.
+
+### How long an effect is
+
+The `end` event of `particleEvents` says when the effect is over. Many files
+have none. Their length is then the longest of their layers: the latest time
+a particle of the layer is born, plus the longest a particle lives, plus the
+longest pause for a layer that loops with one (`usesLooping` and `usesDelay`).
+That is one whole burst, or one round of a loop. It is counted in the
+effect's time, so a layer's `timeOffset` is taken off and the rest is divided
+by its `playSpeed`. A layer whose particles never end (no `usesDuration`)
+gives no length, and an effect that gets none from any layer lasts one second.
+
+A length worked out this way can be long, for a loop with a slow round. An
+effect longer than 20 seconds gets a warning that says how long it is, and the
+frames can be spread over its first seconds only (`duration`).
+
+At most 20,000 particles of a layer and 100,000 of an effect are drawn, with a
+warning; effects made with the editor stay far below that.

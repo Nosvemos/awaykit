@@ -103,3 +103,18 @@ def test_what_cannot_be_written_is_refused(tmp_path, options):
 def test_no_frames_is_an_error(tmp_path):
     with pytest.raises(OptionError, match="no frames"):
         animated.write([], tmp_path / "x.gif")
+
+
+def test_more_frames_than_can_be_held_at_once_are_refused(tmp_path, monkeypatch):
+    # an animated picture is put together in memory: that has a limit, said in pixels
+    assert animated.MAX_PIXELS >= 100 * 1024 * 1024
+    animated.check_size(1000, (256, 256))
+    with pytest.raises(OptionError, match="5000 frames of 4096 x 4096 pixels are too many"):
+        animated.check_size(5000, (4096, 4096))
+    frames = _frames(tmp_path, 4)                         # 24 x 16 pixels each
+    monkeypatch.setattr(animated, "MAX_PIXELS", 4 * 24 * 16 - 1)
+    with pytest.raises(OptionError, match="4 frames of 24 x 16 pixels"):
+        animated.write(frames, tmp_path / "x.gif")
+    assert not (tmp_path / "x.gif").exists()
+    monkeypatch.setattr(animated, "MAX_PIXELS", 4 * 24 * 16)
+    assert animated.write(frames, tmp_path / "x.gif").is_file()
