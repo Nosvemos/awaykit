@@ -128,6 +128,10 @@ def setup_camera(job, centre, radius):
     bpy.context.scene.collection.objects.link(cam)
     view = direction(job["camera_elevation"], job["camera_azimuth"])
     margin = job["margin"]
+    # Before the angle: Blender keeps the lens, not the angle, so an angle set
+    # while the sensor still fits the width becomes another one once it fits
+    # the height (35 degrees asked for came out as 23.7).
+    data.sensor_fit = "VERTICAL"
     if job["orthographic"]:
         distance = job.get("distance") or radius * 4.0
         data.type = "ORTHO"
@@ -138,7 +142,6 @@ def setup_camera(job, centre, radius):
         distance = job.get("distance") or fitted
         data.type = "PERSP"
         data.angle = 2 * half
-    data.sensor_fit = "VERTICAL"
     data.clip_start = max(1e-3, min(radius * 1e-3, distance * 1e-3))
     data.clip_end = distance + radius * 4.0 + 1.0
     cam.location = centre + view * distance

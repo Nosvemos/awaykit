@@ -87,9 +87,9 @@ applied on top of it.
 |-----------------------|---------|------------------------------------------------------|
 | `--camera-elevation`  | 30      | Degrees above the horizon (90 = top-down)            |
 | `--camera-azimuth`    | -90     | Degrees around the up axis (-90 = front)             |
-| `--fov`               | 35      | Field of view in degrees                             |
+| `--fov`               | 35      | Field of view in degrees, from the top of the frame to its bottom |
 | `--orthographic`      | off     | Orthographic projection, e.g. for isometric sprites  |
-| `--margin`            | 1.1     | Framing around the model (>1 zooms out)              |
+| `--margin`            | 1.1     | Framing around the model (>1 zooms out). At 1 the sphere around the model touches the edge of the frame |
 | `--distance`          | fit     | Fixed camera distance instead of fitting the model. Use it to keep the same scale across models. |
 
 **Light and colour**
