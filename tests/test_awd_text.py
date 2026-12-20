@@ -113,3 +113,66 @@ def test_rejects_broken_text_files(change, message):
 def test_an_unreadable_matrix_becomes_no_transform():
     raw = text_file().replace(b"0,1,0,0,0,0,1,0,0,0,0,1,0", b"0,1,0,0,x,0,1,0,0,0,0,1,0")
     np.testing.assert_allclose(awd.parse(raw).nodes[0].matrix, np.eye(4))
+
+
+# --- texture images, both sides and levels -----------------------------------
+
+def test_objects_name_their_texture_image(tmp_path):
+    from PIL import Image
+    Image.new("RGB", (2, 2), (10, 200, 30)).save(tmp_path / "hull.png")
+    quad = {"positions": QUAD_POSITIONS, "uvs": QUAD_UVS, "faces": QUAD_FACES}
+    raw = text_file([{"name": "hull", "image": "images/hull.png", **quad},
+                     {"name": "twin", "image": "images/hull.png", **quad},
+                     {"name": "leaf", "image": "", "both_sides": True, **quad},
+                     {"name": "bare", "image": "", **quad}])
+    scene = awd.parse(raw)
+    hull, twin, leaf, bare = scene.nodes
+    assert hull.material_ids == twin.material_ids and bare.material_ids == []
+    [material] = [scene.materials[i] for i in hull.material_ids]
+    assert (material.name, material.both_sides) == ("hull", False)
+    assert scene.textures[material.textures["diffuse"]].url == "images/hull.png"
+    [sheet] = [scene.materials[i] for i in leaf.material_ids]
+    assert sheet.both_sides and sheet.textures == {} and sheet.name == "material"
+    # ids of materials and textures stay clear of those of nodes and geometries
+    taken = {n.id for n in scene.nodes} | set(scene.geometries)
+    assert not taken & (set(scene.materials) | set(scene.textures))
+
+    path = tmp_path / "ship.awd"
+    path.write_bytes(raw)
+    model = build_model(awd.read(path), path, ConvertOptions())
+    by_name = {m.name: m for m in model.materials}
+    assert by_name["hull"].images["base_color"].getpixel((0, 0))[:3] == (10, 200, 30)
+    assert by_name["material"].double_sided and not by_name["hull"].double_sided
+
+
+def test_plain_files_do_not_read_a_texture_field():
+    """Without ``#f:2`` the thirteenth field is not a texture image."""
+    raw = text_file().replace(b"false,0,0,0\n", b"false,0,0,0,stray.png\n")
+    scene = awd.parse(raw)
+    assert b"stray.png" in raw
+    assert scene.materials == {} and scene.nodes[0].material_ids == []
+
+
+def test_a_level_gives_every_face_its_texture():
+    positions = QUAD_POSITIONS + [(x, y, 1) for x, y, _ in QUAD_POSITIONS]
+    faces = [*QUAD_FACES, (5, 4, 6, 1, 0, 2), (6, 4, 7, 2, 0, 3)]
+    level = {"name": "room", "positions": positions, "uvs": QUAD_UVS, "faces": faces}
+    scene = awd.parse(text_file([{**level, "materials": [1, 0, 0, 1]}],
+                                images=["wall.jpg", "textures/floor.jpg"]))
+    [room] = scene.nodes
+    subs = scene.geometries[room.geometry_id].subs
+    assert [sub.triangle_count for sub in subs] == [2, 2]
+    urls = [scene.textures[scene.materials[i].textures["diffuse"]].url for i in room.material_ids]
+    assert urls == ["wall.jpg", "textures/floor.jpg"]
+    assert [scene.materials[i].name for i in room.material_ids] == ["wall", "floor"]
+    # the first part holds the faces of image 0: the second and the third face
+    assert subs[0].vertex_count == 6
+
+    # a list that does not fit the faces is not used
+    scene = awd.parse(text_file([{**level, "materials": [0, 1]}], images=["wall.jpg"]))
+    assert len(scene.geometries[scene.nodes[0].geometry_id].subs) == 1
+    assert scene.nodes[0].material_ids == []
+    # an image the file does not list leaves its faces without a material of their own
+    scene = awd.parse(text_file([{**level, "materials": [0, 0, 5, 5]}], images=["wall.jpg"]))
+    wall, other = (scene.materials[i] for i in scene.nodes[0].material_ids)
+    assert "diffuse" in wall.textures and other.textures == {}
