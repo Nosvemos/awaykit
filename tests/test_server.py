@@ -685,8 +685,22 @@ def test_effect_preview_is_one_picture_of_its_frames(server, workspace):
     assert json.loads(response.getheader("X-Effect"))["warnings"] == ["texture not found: gone.png"]
     for query in ("path=fx/boom.zip&frames=0", "path=fx/boom.zip&frames=many",
                   "path=fx/boom.zip&resolution=4096", "path=fx/boom.zip&margin=nan",
-                  "path=models/quad.awd"):
+                  "path=fx/boom.zip&duration=0", "path=fx/boom.zip&duration=long",
+                  "path=fx/boom.zip&elevation=120", "path=models/quad.awd"):
         assert call(server, "GET", f"/api/effect?{query}")[0] == 400, query
+
+
+def test_effect_preview_of_a_part_and_from_another_height(server, workspace):
+    """The length and the camera a render takes are the preview's too."""
+    _effects(workspace)
+    base = "/api/effect?path=fx/boom.zip&frames=4&resolution=32"
+    whole, plain = call(server, "GET", base, raw=True)
+    part, short = call(server, "GET", base + "&duration=0.25", raw=True)
+    assert json.loads(part.getheader("X-Effect"))["duration"] == 0.25
+    assert json.loads(whole.getheader("X-Effect"))["duration"] != 0.25 and short != plain
+    above, top = call(server, "GET", base + "&elevation=90", raw=True)
+    assert above.status == 200 and top != plain
+    assert call(server, "GET", base + "&duration=&elevation=45", raw=True)[1] == plain
 
 
 def test_effect_frames_are_drawn_as_a_job(server, workspace):
@@ -725,6 +739,11 @@ def test_effect_frames_are_drawn_as_a_job(server, workspace):
     job = _finished(server, call(server, "POST", "/api/effect/render", {
         "path": "fx/lonely.awp", "frames": 1, "resolution": 32})[1])
     assert job["warnings"] == ["texture not found: gone.png"]
+    # Half a second of it, seen from above: an animated picture as long as that.
+    job = _finished(server, call(server, "POST", "/api/effect/render", {
+        "path": "fx/boom.zip", "frames": 4, "resolution": 32, "duration": 0.5,
+        "elevation": 90})[1])
+    assert job["state"] == "done" and job["result"]["fps"] == 8.0, job
 
 
 def test_effect_render_refuses(server, workspace):
@@ -733,6 +752,8 @@ def test_effect_render_refuses(server, workspace):
                  {"path": "fx/boom.zip", "resolution": 8}, {"path": "fx/boom.zip", "frames": 2.5},
                  {"path": "fx/boom.zip", "effect": 3}, {"path": "fx/boom.zip", "effect": "nope"},
                  {"path": "fx/boom.zip", "padding": -1}, {"path": "fx/boom.zip", "margin": "wide"},
+                 {"path": "fx/boom.zip", "duration": 0}, {"path": "fx/boom.zip", "duration": "all"},
+                 {"path": "fx/boom.zip", "elevation": 91}, {"path": "fx/boom.zip", "elevation": True},
                  {"path": "fx/boom.zip", "animated": "mp4"}, {"path": "fx/boom.zip", "animated": 1},
                  {"path": "fx/boom.zip", "fps": 0}, {"path": "fx/boom.zip", "fps": "quick"},
                  {"path": "fx/boom.zip", "loop": "yes"}, {"path": "fx/boom.zip", "matte": "red"}):

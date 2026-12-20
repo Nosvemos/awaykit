@@ -179,7 +179,8 @@ camera, light and output options; see [rendering.md](rendering.md).
 
 ```
 awd2gltf particles INPUT [INPUT ...] [-o DIR] [--frames N] [--resolution PX]
-                   [--margin M] [--crop] [--padding PX] [--sheet-columns N]
+                   [--margin M] [--duration SECONDS] [--elevation DEGREES]
+                   [--crop] [--padding PX] [--sheet-columns N]
                    [--animated {gif,apng,webp}] [--fps N] [--no-loop]
                    [--matte COLOUR] [--effect NAME] [-t DIR]
 ```
@@ -198,6 +199,8 @@ names it holds.
 | `--frames`         | 30      | Frames across the effect's duration             |
 | `--resolution`     | 256     | Frame width and height in pixels                |
 | `--margin`         | 1.2     | Framing around the effect (>1 zooms out)        |
+| `--duration`       | all of it | Draw only this many seconds from the effect's start |
+| `--elevation`      | 45      | Degrees the camera stands above the front view, -90 to 90: 0 is the front, 90 looks straight down |
 | `--crop`           | off     | Crop all frames to the same tight box           |
 | `--padding`        | 4       | Pixels kept around the cropped box              |
 | `--sheet-columns`  | —       | Also write a sprite sheet with this many columns |
@@ -223,9 +226,8 @@ layers last. Layers that are drawn differently from what the effect asks for
 are named in warnings: a mesh, sphere, box or cylinder drawn as a flat sprite
 of its size, a layer that is edge-on from the camera, particles smaller than a
 pixel, an effect longer than 20 seconds. [formats.md](formats.md#how-an-effect-is-drawn)
-says how each of these is drawn. Another elevation, and only the first
-seconds of a long effect, can be asked for through the
-[Python API](api.md#particle-effects).
+says how each of these is drawn. `--elevation` moves the camera, and
+`--duration` draws only the first seconds of a long effect.
 
 An option that cannot be used is refused before anything is written. Frames
 are written one at a time, so their number is not limited by memory; a sprite

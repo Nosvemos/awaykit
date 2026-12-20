@@ -412,7 +412,6 @@ class App:
         says how many there are, their size and how the grid is made.
         """
         from . import particles
-        from .particles.simulate import render_frames
         from .pictures import png_bytes
 
         if source.suffix.lower() not in EFFECT_SUFFIXES:
@@ -420,25 +419,26 @@ class App:
         frames = _whole(params, "frames", 32, 1, 120)
         resolution = _whole(params, "resolution", 256, 32, 512)
         margin = _number(params, "margin", 1.2)
+        duration, elevation = _effect_view(params, frames, resolution, margin)
         member = self._effect(source, params.get("effect", ""))
         stat = source.stat()
         dirs = self.search_dirs(source)
         key = (str(source), stat.st_mtime_ns, stat.st_size, member, frames, resolution, margin,
-               _pictures_stamp([source.parent, *dirs]))
+               duration, elevation, _pictures_stamp([source.parent, *dirs]))
         with self.preview_lock:
             if key in self._effects:
                 self._effects.move_to_end(key)
                 return self._effects[key]
         opened = particles.open_effect(source, member, dirs)
-        images, missing = render_frames(opened.effect, opened.find_texture, frames,
-                                        resolution, margin)
+        drawing = particles.Drawing(opened.effect, opened.find_texture, frames, resolution,
+                                    margin, duration=duration, elevation=elevation)
         columns = math.ceil(math.sqrt(frames))
         sheet = Image.new("RGBA", (columns * resolution, math.ceil(frames / columns) * resolution))
-        for index, image in enumerate(images):
+        for index, image in enumerate(drawing):         # one frame at a time, as they are drawn
             sheet.paste(image, (index % columns * resolution, index // columns * resolution))
         answer = {"frames": frames, "size": resolution, "columns": columns,
-                  "duration": opened.effect.duration,
-                  "warnings": [f"texture not found: {url}" for url in missing],
+                  "duration": drawing.duration,
+                  "warnings": particles.warnings_of(opened, drawing, duration),
                   "sheet": png_bytes(sheet)}
         with self.preview_lock:
             self._effects[key] = answer
@@ -456,6 +456,7 @@ class App:
         frames = _whole(params, "frames", 30, 1, 1000)
         resolution = _whole(params, "resolution", 256, 16, 4096)
         margin = _number(params, "margin", 1.2)
+        duration, elevation = _effect_view(params, frames, resolution, margin)
         padding = _whole(params, "padding", 4, 0, 4096)
         columns = _whole(params, "sheet_columns", 0, 0, 1000)
         crop = bool(params.get("crop", False))
@@ -477,6 +478,7 @@ class App:
             result = particles.render(source, folder, frames=frames, resolution=resolution,
                                       margin=margin, effect=member, texture_dirs=dirs, name=name,
                                       crop=crop, padding=padding, sheet_columns=columns or None,
+                                      duration=duration, elevation=elevation,
                                       cancel=job.cancel, progress=progress, **moving)
             job.warnings += result.warnings
             job.done = job.total = len(result.frames)
@@ -789,6 +791,17 @@ def _whole(params: dict, key: str, default: int, low: int, high: int) -> int:
     if int(value) != value or not low <= value <= high:
         raise OptionError(f"{key} must be a whole number from {low} to {high}")
     return int(value)
+
+
+def _effect_view(params: dict, frames: int, resolution: int,
+                 margin: float) -> tuple[float | None, float]:
+    """How many seconds of an effect a request draws (None: all of it), and from how high."""
+    from .particles.simulate import ELEVATION, check_options
+
+    duration = None if params.get("duration") in (None, "") else _number(params, "duration", 0.0)
+    elevation = _number(params, "elevation", ELEVATION)
+    check_options(frames, resolution, margin, duration, elevation)
+    return duration, elevation
 
 
 def _animated(params: dict) -> dict:

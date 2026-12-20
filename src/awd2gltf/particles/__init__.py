@@ -28,7 +28,7 @@ from . import awp
 from .simulate import ELEVATION, Drawing, check_options, render_frames
 
 __all__ = ["Drawing", "Effect", "EffectSource", "list_effects", "open_effect", "own_speed",
-           "render", "render_frames"]
+           "render", "render_frames", "warnings_of"]
 
 Effect = awp.Effect
 
@@ -255,6 +255,27 @@ def open_effect(path: str | os.PathLike, member: str | None = None,
     return source
 
 
+def warnings_of(source: EffectSource, drawing: Drawing,
+                duration: float | None = None) -> list[str]:
+    """What a drawing of ``source`` shows differently from what the effect asks for.
+
+    Complete once every frame of ``drawing`` has been drawn. ``duration`` is
+    the length that was asked for, None for the effect's own.
+    """
+    warnings = []
+    for url in drawing.missing:
+        why = source.unreadable.get(url)
+        warnings.append(f"texture cannot be read: {url} ({why})" if why
+                        else f"texture not found: {url}")
+    warnings.extend(drawing.warnings)
+    if duration is None and source.effect.duration_from == "layers" \
+            and source.effect.duration > LONG_EFFECT:
+        warnings.append(f"the effect names no end; its layers make it "
+                        f"{source.effect.duration:g} seconds long (set a duration to draw "
+                        "less of it)")
+    return warnings
+
+
 def render(path: str | os.PathLike, out_dir: str | os.PathLike, *, frames: int = 30,
            resolution: int = 256, margin: float = 1.2, effect: str | None = None,
            texture_dirs: list[Path] | None = None, name: str | None = None,
@@ -335,18 +356,7 @@ def render(path: str | os.PathLike, out_dir: str | os.PathLike, *, frames: int =
                 cropped.save(target)
             size = (box[2] - box[0], box[3] - box[1])
 
-    warnings = []
-    for url in drawing.missing:
-        why = source.unreadable.get(url)
-        warnings.append(f"texture cannot be read: {url} ({why})" if why
-                        else f"texture not found: {url}")
-    warnings.extend(drawing.warnings)
-    if duration is None and source.effect.duration_from == "layers" \
-            and source.effect.duration > LONG_EFFECT:
-        warnings.append(f"the effect names no end; its layers make it "
-                        f"{source.effect.duration:g} seconds long (set a duration to draw "
-                        "less of it)")
-    result = RenderResult(frames=paths, size=size, warnings=warnings,
+    result = RenderResult(frames=paths, size=size, warnings=warnings_of(source, drawing, duration),
                           fps=fps or own_speed(drawing.duration, len(paths)))
     if sheet_columns and paths:
         try:

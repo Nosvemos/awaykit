@@ -131,6 +131,9 @@ export interface EffectRenderRequest {
   frames: number
   resolution: number
   margin: number
+  elevation: number
+  /** Seconds from the start of the effect that are drawn; left out, all of it. */
+  duration?: number
   crop: boolean
   padding: number
   sheet_columns?: number
@@ -276,7 +279,7 @@ export const api = {
   info: (path: string, signal?: AbortSignal, effect?: string | null) =>
     fetch(`api/info?${query(effect ? { path, effect } : { path })}`, { signal }).then(read<Info>),
   /** The frames of an effect as one picture, with what the grid holds. */
-  effectFrames: async (path: string, options: { frames: number; resolution: number; margin: number; effect?: string | null }, signal?: AbortSignal) => {
+  effectFrames: async (path: string, options: { frames: number; resolution: number; margin: number; elevation: number; duration?: number; effect?: string | null }, signal?: AbortSignal) => {
     const { effect, ...rest } = options
     const response = await fetch(`api/effect?${query(effect ? { path, effect, ...rest } : { path, ...rest })}`, { signal })
     if (!response.ok) return read<never>(response)

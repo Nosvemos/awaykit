@@ -161,6 +161,27 @@ def test_particles_command(tmp_path, capsys):
     assert capsys.readouterr().err.startswith("error: fps")
 
 
+def test_particles_command_draws_a_part_from_another_height(tmp_path, capsys):
+    (tmp_path / "boom.awp").write_text(effect_json(velocity=(90, 0, 0)))
+    out = tmp_path / "frames"
+    base = ["particles", str(tmp_path / "boom.awp"), "-o", str(out), "--frames", "4",
+            "--resolution", "32", "--animated", "apng", "--json"]
+    assert main(base) == 0
+    capsys.readouterr()
+    front = (out / "boom_0004.png").read_bytes()
+    with Image.open(out / "boom_anim.png") as moving:
+        whole = moving.info["duration"]
+    assert main([*base, "--duration", "0.25", "--elevation", "0"]) == 0
+    capsys.readouterr()
+    assert (out / "boom_0004.png").read_bytes() != front
+    with Image.open(out / "boom_anim.png") as moving:
+        assert moving.info["duration"] < whole          # a quarter of a second in four frames
+    for wrong in (["--duration", "0"], ["--duration", "nan"], ["--elevation", "91"]):
+        with pytest.raises(SystemExit):
+            main([*base, *wrong])
+        assert "is not a number from" in capsys.readouterr().err
+
+
 def test_render_takes_the_animated_options():
     from awd2gltf.cli import _render_options, build_parser
 

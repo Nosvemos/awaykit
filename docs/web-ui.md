@@ -197,7 +197,9 @@ one plays it in the view, drawn by awd2gltf itself: no Blender is needed.
 The right panel has two tabs:
 
 - **Frames**: the number of frames one run of the effect is cut into, their
-  size, and the margin around the particles (above 1 leaves room, below 1
+  size, the height of the camera above the front of the effect (45 degrees;
+  90 looks straight down), whether the whole effect is drawn or only its
+  first seconds, and the margin around the particles (above 1 leaves room, below 1
   comes closer). **Crop to the effect** trims every frame to what the
   particles cover, with a padding; **Sprite sheet** also writes all frames
   into one picture, and **Animated picture** writes them as one GIF, APNG or
@@ -374,7 +376,9 @@ It answers at once with a job, which `GET /api/job?id=` reports on until its
 render while one runs answers with status 409, as does opening another folder.
 
 `GET /api/effect` takes `frames` (1-120, default 32), `resolution` (32-512,
-default 256), `margin` and, for an archive, `effect`. The answer is one PNG
+default 256), `margin`, `duration` (seconds from the effect's start; left
+out, all of it), `elevation` (degrees the camera stands above the front view,
+default 45) and, for an archive, `effect`. The answer is one PNG
 with the frames in rows, left to right. Its `X-Effect` header describes it:
 
 ```json
@@ -387,7 +391,7 @@ the one above (its `result` has `points` and `blend` set to `null`):
 
 ```json
 {"path": "fx/explosion.awp", "frames": 30, "resolution": 256, "margin": 1.2,
- "crop": true, "padding": 4, "sheet_columns": 6}
+ "duration": 2.0, "elevation": 45, "crop": true, "padding": 4, "sheet_columns": 6}
 ```
 
 `frames` goes up to 1000 and `resolution` up to 4096 here; `sheet_columns`

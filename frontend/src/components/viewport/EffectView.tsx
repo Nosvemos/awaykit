@@ -38,14 +38,19 @@ export function EffectView({ path }: { path: string }) {
   // The frames on screen are the ones a render writes, only smaller.
   const frames = Math.min(options.frames, MOST_FRAMES)
   const resolution = Math.max(32, Math.min(options.resolution, LARGEST))
-  const key = `${effect ?? ''}:${frames}:${resolution}:${options.margin}`
+  const duration = options.whole ? undefined : options.length
+  const key = `${effect ?? ''}:${frames}:${resolution}:${options.margin}:${options.elevation}:${duration ?? ''}`
 
   useEffect(() => {
     const request = new AbortController()
     // Dragging a number asks once, when the drag rests.
     const timer = setTimeout(() => {
       api
-        .effectFrames(path, { frames, resolution, margin: options.margin, effect }, request.signal)
+        .effectFrames(
+          path,
+          { frames, resolution, margin: options.margin, elevation: options.elevation, ...(duration === undefined ? {} : { duration }), effect },
+          request.signal,
+        )
         .then(async ({ sheet, ...facts }) => {
           const bitmap = await createImageBitmap(sheet)
           if (request.signal.aborted) return bitmap.close()
@@ -63,7 +68,7 @@ export function EffectView({ path }: { path: string }) {
       clearTimeout(timer)
       request.abort()
     }
-  }, [path, effect, frames, resolution, options.margin, key, patch])
+  }, [path, effect, frames, resolution, options.margin, options.elevation, duration, key, patch])
 
   // Play at the speed of the effect: all its frames in the time one run takes.
   useEffect(() => {

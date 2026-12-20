@@ -81,6 +81,11 @@ export interface EffectSettings extends AnimatedSettings {
   frames: number
   resolution: number
   margin: number
+  /** Degrees the camera stands above the front view of the effect. */
+  elevation: number
+  /** Draw the effect to its end; off, only its first `length` seconds. */
+  whole: boolean
+  length: number
   crop: boolean
   padding: number
   sheet: boolean
@@ -170,6 +175,9 @@ const defaults = {
     frames: 30,
     resolution: 256,
     margin: 1.2,
+    elevation: 45,
+    whole: true,
+    length: 1,
     crop: false,
     padding: 4,
     sheet: false,
@@ -1012,6 +1020,8 @@ function effectRequest(effect: EffectSettings) {
     frames: effect.frames,
     resolution: effect.resolution,
     margin: effect.margin,
+    elevation: effect.elevation,
+    ...(effect.whole ? {} : { duration: effect.length }),
     crop: effect.crop,
     padding: effect.padding,
     ...(effect.sheet ? { sheet_columns: effect.columns } : {}),

@@ -369,7 +369,7 @@ def cmd_particles(args: argparse.Namespace) -> int:
         result = particles.render(
             path, out_dir, frames=args.frames, resolution=args.resolution, margin=args.margin,
             effect=args.effect, texture_dirs=[Path(d) for d in args.textures_dir or ()],
-            crop=args.crop, padding=args.padding, sheet_columns=args.sheet_columns,
+            duration=args.duration, elevation=args.elevation, crop=args.crop, padding=args.padding, sheet_columns=args.sheet_columns,
             animated=args.animated, fps=args.fps, loop=args.loop, matte=args.matte)
         for warning in result.warnings:
             console.warn(f"{path.name}: {warning}")
@@ -742,6 +742,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="frame size in pixels, 16 to 4096 (default: 256)")
     p.add_argument("--margin", type=_number(0.05, 10), default=1.2, metavar="FACTOR",
                    help="framing margin, 0.05 to 10 (default: 1.2)")
+    p.add_argument("--duration", type=_number(0.001, 3600), metavar="SECONDS",
+                   help="draw only the first SECONDS of the effect (default: all of it)")
+    p.add_argument("--elevation", type=_number(-90, 90), default=45.0, metavar="DEGREES",
+                   help="how high the camera stands above the front view, -90 to 90 "
+                        "(default: 45; 90 looks straight down)")
     p.add_argument("--crop", action="store_true", help="crop all frames to the same tight box")
     p.add_argument("--padding", type=_whole(0, 4096), default=4, metavar="PIXELS",
                    help="pixels kept around a crop (default: 4)")
