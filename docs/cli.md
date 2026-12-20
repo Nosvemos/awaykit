@@ -49,7 +49,8 @@ Nothing that was read is written over, and no two results share a name:
   `hull`). One that would take the name of a source picture gets `_2`.
 - Two inputs of one name that go into one folder (`convert -r a b -o out`
   with a `ship.awd` in both) become `ship` and `ship_2`, with a warning.
-  `render`, `particles` and `textures` do the same.
+  `render`, `particles` and `textures` do the same, and so do the six
+  pictures a cube map is written as.
 
 **Texture options**
 
@@ -62,6 +63,11 @@ Nothing that was read is written over, and no two results share a name:
 Channels: `diffuse`, `normal`, `specular`, `emissive` (alias `glow`),
 `ambient` (alias `ao`), `alpha`, `metallic`, `roughness`. See the README for
 the file names that are recognised.
+
+A texture an AWD file links by an address is looked for in the model's folder
+and the texture folders, and nowhere else: an address with a drive, a leading
+slash or `..` (`C:\art\hull.png`, `../hull.png`) counts by its file name,
+`hull.png`. Name the folder it is in with `-t`.
 
 **Scene options**
 
