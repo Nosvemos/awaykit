@@ -75,6 +75,13 @@ scene.textures                         # id -> Texture (url or embedded data)
 scene.clips                            # VertexClip: name, frames, durations, looping
 scene.skeletons                        # id -> Skeleton with its joints
 scene.skeleton_clips                   # SkeletonClip: name, poses, durations, looping
+scene.lights                           # Light: kind, colour, strengths, radius, matrix
+scene.cameras                          # Camera: projection, fov or height, near, far, active
+scene.projectors                       # TextureProjector: texture, aspect ratio, fov
+scene.light_pickers                    # id -> LightPicker with the ids of its lights
+scene.cube_textures                    # id -> CubeTexture with six faces
+scene.sky_boxes                        # SkyBox: name and its cube texture
+scene.uv_clips                         # UVClip: name, frames, durations, the meshes it moves
 scene.skipped                          # block type -> count of blocks not read
 
 awd.sniff("ship.awd")                  # "awd", "prefab3d" (the AWD1 text format) or "unknown"
@@ -91,7 +98,12 @@ from awd2gltf import atf, textures
 
 image = atf.to_image(open("ship_diffuse.atf", "rb").read())   # PIL RGBA image
 atf.atf_to_png("ship_diffuse.atf", "ship_diffuse.png")
-atf.info(raw)      # {"format": ..., "width": ..., "height": ..., "mipmaps": ..., "cubemap": ...}
+atf.atf_to_png("ship_diffuse.atf", "small.png", mip=2)        # a quarter of the size
+atf.info(raw)      # {"format": ..., "width": ..., "height": ..., "mipmaps": ..., "cubemap": ..., "codecs": [...]}
+
+faces = atf.decode_faces(raw)          # a cube map: {"negx": RGBA array, "posx": ..., ...}
+atf.cross(faces)                       # the six faces as one unfolded picture
+atf.atf_to_face_pngs("sky.atf", "out/")   # sky_negx.png ... sky_posz.png
 
 textures.find_textures("ship", [Path("models"), Path("textures")])
 # {"diffuse": Path("textures/ship_diffuse_512.atf"), "normal": ...}
