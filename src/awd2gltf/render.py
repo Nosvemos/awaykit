@@ -27,6 +27,7 @@ from PIL import Image
 from . import animated, awd, blender
 from .build import ConvertOptions, Model, build_model
 from .errors import BlenderError, OptionError
+from .files import write_atomic
 from .gltf import write_glb
 
 SHADINGS = ("studio", "unlit", "away3d")
@@ -369,9 +370,7 @@ def write_sheet(frames: list[Path], path: Path, columns: int) -> Path:
 
 
 def _write_json(path: Path, data) -> None:
-    temp = path.with_name(f".{path.name}.tmp")
-    temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(temp, path)
+    write_atomic(path, json.dumps(data, indent=2))
 
 
 def clean_frames(out_dir: Path, name: str) -> None:

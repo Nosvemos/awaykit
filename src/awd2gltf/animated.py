@@ -9,6 +9,7 @@ file, beside the frames::
 """
 from __future__ import annotations
 
+import io
 import math
 import re
 from pathlib import Path
@@ -16,6 +17,7 @@ from pathlib import Path
 from PIL import Image
 
 from .errors import OptionError
+from .files import write_atomic
 from .pictures import check_quality
 
 #: the animated formats by name, and the suffix of the file each is written to
@@ -159,12 +161,9 @@ def write(frames: list[Path], path: str | Path, fmt: str | None = None, *, fps: 
         options.update(format="WEBP", loop=0 if loop else 1, quality=quality,
                        lossless=quality == 100, exact=True)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.tmp")
-    try:
-        first.save(temp, **options)
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
+    packed = io.BytesIO()
+    first.save(packed, **options)
+    write_atomic(path, packed.getvalue())
     return path
 
 
