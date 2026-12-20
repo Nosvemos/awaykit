@@ -89,6 +89,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- ATF: PVRTC packed with LZMA + JPEG-XR in a texture without alpha came out
+  as coloured noise. Such a file does not store which block colours are
+  opaque, since all of them are.
+- ATF: mip levels 4 pixels wide or narrower of a packed texture (DXT, ETC1 or
+  PVRTC) had wrong colours, different from one run to the next. Their block
+  colours are a picture one pixel wide, of which the JPEG-XR library returns
+  only the first row; `textures --mip N` showed it, the largest level did not.
+- ATF: PVRTC levels under 8 pixels took every other pixel of the 8×8 picture
+  they are stored in, where the level is its top left corner.
+- ATF: packed DXT textures were a little too dark, white coming out as 248
+  of 255: their 5-6-5 bit colours are now spread over the whole range.
 - AWD 2.0 files whose streams carry other element types than their data
   (16-bit triangle indices marked as 32-bit, floats marked as something
   else) no longer fail with "triangle indices outside its vertices".

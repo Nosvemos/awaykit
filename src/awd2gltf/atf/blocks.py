@@ -257,14 +257,15 @@ def decode_pvrtc(data: bytes, width: int, height: int) -> np.ndarray:
 
 
 def join_pvrtc(flags: bytes, blend: bytes, colours: np.ndarray, across: int,
-               down: int) -> bytes:
+               down: int, alpha: bool = True) -> bytes:
     """Put PVRTC blocks back together from the three parts ATF splits them into.
 
     ``flags`` holds three bits for every block (how it blends, and whether
     each of its two colours is opaque), ``blend`` the 32 blend bits, and
     ``colours`` is a picture of 5-bit values: the first colour of every block
     in its upper half and the second in its lower half, each at the block's
-    own place.
+    own place. A texture without ``alpha`` keeps only the first of the three
+    bits: its colours are all opaque.
     """
     count = across * down
     if len(flags) < count or len(blend) < count * 4:
@@ -277,6 +278,8 @@ def join_pvrtc(flags: bytes, blend: bytes, colours: np.ndarray, across: int,
     packed = colours.astype(np.int64)
     packed = packed[..., 0] << 10 | packed[..., 1] << 5 | packed[..., 2]
     bits = np.frombuffer(flags, np.uint8, count=count).astype(np.int64)
+    if not alpha:
+        bits = bits & 1 | 6
     one = np.zeros(count, np.int64)
     two = np.zeros(count, np.int64)
     one[order] = packed[:down, :across].reshape(-1)

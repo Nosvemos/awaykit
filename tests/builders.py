@@ -395,6 +395,34 @@ def lzma_raw_block(data: bytes) -> bytes:
     return bytes([props]) + struct.pack("<I", dict_size) + comp
 
 
+def jxr_packed(picture: np.ndarray, bits: int) -> bytes:
+    """A JPEG-XR picture that packs each pixel into 16 bits, as ATF keeps block colours.
+
+    ``picture`` holds red, green and blue as 5-bit values when ``bits`` is 555,
+    and as 5, 6 and 5 bits when it is 565. imagecodecs writes no such picture
+    itself, so an 8-bit one is relabelled: the stream is the same but for the
+    middle of the range (128 in 8 bits, 16 in 5, 32 in 6) and the channel order.
+    """
+    import imagecodecs
+    values = picture[..., ::-1].astype(np.int32)
+    if bits == 565:
+        values = values * (2, 1, 2) + 96
+        guid, depth = "24c3dd6f034efe4bb1853d77768dc90a", 10
+    else:
+        values = values + 112
+        guid, depth = "24c3dd6f034efe4bb1853d77768dc909", 8
+    out = bytearray(imagecodecs.jpegxr_encode(values.astype(np.uint8)))
+    at = struct.unpack_from("<I", out, 4)[0]
+    tags = {}
+    for entry in range(at + 2, at + 2 + 12 * struct.unpack_from("<H", out, at)[0], 12):
+        tag, _, _, value = struct.unpack_from("<HHII", out, entry)
+        tags[tag] = value
+    out[tags[0xBC01]:tags[0xBC01] + 16] = bytes.fromhex(guid)       # the pixel format
+    start = tags[0xBCC0]                                             # the picture itself
+    out[start + 11] = (out[start + 11] & 0xF0) | depth
+    return bytes(out)
+
+
 def atf_file(width: int, height: int, endpoints: np.ndarray,
              index_bytes: bytes, trailing_padding: int = 0) -> bytes:
     """Build a minimal new-header ATF (format 2 / DXT1) with the two blocks.

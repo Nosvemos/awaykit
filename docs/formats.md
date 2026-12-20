@@ -308,12 +308,14 @@ others empty. `awd2gltf` decodes whichever it finds, in that order.
 
 The packed formats split the blocks instead of storing them whole. For DXT
 the colour endpoints are a JPEG-XR image of two stacked planes (top: first
-colour of every 4×4 block, bottom: second colour), stored as full RGB888.
-`awd2gltf` interpolates those endpoints directly, without rounding them to
-RGB565, which gives slightly better quality than a GPU would. The LZMA
+colour of every 4×4 block, bottom: second colour), a pixel for a block, in
+5-6-5 bits; ETC1 and PVRTC keep theirs the same way in 5-5-5 bits. The LZMA
 blocks are raw LZMA streams. ETC1 has no alpha: a file with alpha stores a
 second ETC1 picture whose brightness is the alpha, and ETC2 pairs each
-colour block with an alpha block.
+colour block with an alpha block. PVRTC without alpha leaves out the bits
+that say whether a block's colours are opaque: they all are. A PVRTC level
+is never stored smaller than 8×8; a smaller one is the top left corner of
+that picture.
 
 **Mip levels.** A file holds its picture at several sizes, largest first,
 each half the size of the one before. The largest level that holds data is
@@ -327,9 +329,13 @@ picture of the unfolded cube.
 
 One form is not decoded: ETC2 packed with LZMA + JPEG-XR. It matters only
 for a file that carries nothing else; plain ETC2 blocks and every form of
-DXT, ETC1 and PVRTC are read. The packed ETC1 and PVRTC forms were written
-from the published source of Adobe's encoder and are tested with files made
-for the tests, since no sample of them was at hand.
+DXT, ETC1 and PVRTC are read.
+
+The decoder was checked against the sample files of the Starling and Away3D
+projects, which carry the same picture once for every codec: all levels of
+DXT1 and DXT5 (plain and packed), PVRTC and ETC1 (plain and packed, with and
+without alpha), plain ETC2 with alpha, and a cube map. The tests themselves
+use files made for them.
 
 ## AWP (`.awp`)
 

@@ -24,8 +24,7 @@ made for leaves its blocks empty. By format:
 
 The "LZMA + JPEG-XR" forms split every block in two: the per-pixel choices are
 packed with LZMA and the block colours are kept as a small picture, one pixel
-for a block. Adobe stores the DXT colours as full RGB888 rather than RGB565,
-so those are decoded straight to RGBA, without the RGB565 round trip.
+for a block: 5-6-5 bits for DXT, 5-5-5 for the others.
 """
 from __future__ import annotations
 
@@ -197,8 +196,68 @@ def _lzma_raw(block: bytes, max_out: int) -> bytes:
         raise AtfError(f"corrupt LZMA block: {exc}") from exc
 
 
-def _jxr_decode(block: bytes) -> np.ndarray:
+# The two JPEG-XR pixel formats that pack a pixel into 16 bits: 5 bits a channel,
+# and 5, 6 and 5. ATF keeps block colours in them.
+_JXR_555 = bytes.fromhex("24c3dd6f034efe4bb1853d77768dc909")
+_JXR_565 = bytes.fromhex("24c3dd6f034efe4bb1853d77768dc90a")
+_JXR_FORMAT, _JXR_WIDTH, _JXR_IMAGE = 0xBC01, 0xBC80, 0xBCC0
+
+
+def _jxr_tags(block: bytes) -> dict[int, tuple[int, int]]:
+    """The entries of a JPEG-XR container: tag -> (its value, where that is written)."""
+    if block[:4] != b"II\xbc\x01":
+        return {}
+    tags = {}
     try:
+        at = struct.unpack_from("<I", block, 4)[0]
+        count = struct.unpack_from("<H", block, at)[0]
+        for entry in range(at + 2, at + 2 + 12 * count, 12):
+            tag, kind, _, value = struct.unpack_from("<HHII", block, entry)
+            tags[tag] = (value & 0xFFFF if kind == 3 else value, entry + 8)
+    except struct.error:
+        return {}
+    return tags
+
+
+def _jxr_format(block: bytes) -> bytes:
+    """The pixel format a JPEG-XR container names, as its 16 bytes."""
+    at = _jxr_tags(block).get(_JXR_FORMAT, (0, 0))[0]
+    return block[at:at + 16] if at else b""
+
+
+def _jxr_widened(block: bytes) -> bytes | None:
+    """The same picture declared one pixel wider, where it takes that to read it.
+
+    The JPEG-XR library leaves every row but the first undefined when a
+    picture packs its pixels into 16 bits and is an odd number of them wide:
+    the block colours of a mip level one block wide. A picture is stored in
+    16x16 macroblocks whatever its size, so the next column is there to be
+    read, and `_jxr_decode` drops it again.
+    """
+    if _jxr_format(block) not in (_JXR_555, _JXR_565):
+        return None
+    tags = _jxr_tags(block)
+    width, where = tags.get(_JXR_WIDTH, (0, 0))
+    start = tags.get(_JXR_IMAGE, (0, 0))[0]
+    if width % 2 == 0 or block[start:start + 8] != b"WMPHOTO\0" or len(block) < start + 16:
+        return None
+    flags = block[start + 10]
+    if flags & 0x20:             # a picture cut out of a larger one: left as it is
+        return None
+    size = ">H" if flags & 0x80 else ">I"
+    if struct.unpack_from(size, block, start + 12)[0] != width - 1:
+        return None
+    out = bytearray(block)
+    struct.pack_into(size, out, start + 12, width)
+    struct.pack_into("<I", out, where, width + 1)
+    return bytes(out)
+
+
+def _jxr_decode(block: bytes) -> np.ndarray:
+    wider = _jxr_widened(block)
+    try:
+        if wider is not None:
+            return imagecodecs.jpegxr_decode(wider)[:, :-1]
         return imagecodecs.jpegxr_decode(block)
     except Exception as exc:  # imagecodecs raises its own JpegxrError hierarchy
         raise AtfError(f"corrupt JPEG-XR block: {exc}") from exc
@@ -249,10 +308,18 @@ def _decode_dxt1(endpoints: np.ndarray, index_bytes: bytes,
 
 
 def _color_endpoints(jxr_block: bytes) -> np.ndarray:
+    """The two colours of every DXT block, as 8-bit red, green and blue."""
     ep = _jxr_decode(jxr_block)
     if ep.ndim == 2:
         ep = np.repeat(ep[..., None], 3, axis=2)
-    return ep[..., :3]
+    ep = ep[..., :3]
+    if _jxr_format(jxr_block) != _JXR_565:
+        return ep
+    # A 5-6-5 picture comes back with its values shifted up, which leaves white
+    # at 248: spread them over the whole range, as a DXT decoder does.
+    ep = ep.astype(np.int32)
+    return np.stack([(ep[..., 0] >> 3) * 255 // 31, (ep[..., 1] >> 2) * 255 // 63,
+                     (ep[..., 2] >> 3) * 255 // 31], axis=-1)
 
 
 def _strip_index(raw_bytes: bytes, n: int) -> bytes:
@@ -411,8 +478,9 @@ def _pvrtc_size(width: int, height: int) -> tuple[int, int]:
 
 
 def _decode_pvrtc(data: bytes, width: int, height: int, alpha: bool) -> np.ndarray:
+    """A PVRTC level; one under 8 pixels sits in the top left corner of its 8x8 picture."""
     wide, high = _pvrtc_size(width, height)
-    rgba = mobile.decode_pvrtc(data, wide, high)[::high // height, ::wide // width]
+    rgba = mobile.decode_pvrtc(data, wide, high)[:height, :width]
     return rgba if alpha else _opaque(rgba)
 
 
@@ -480,7 +548,7 @@ def _decode_split(head: Header, parts: dict[str, list[bytes]], width: int,
         wide, high = _pvrtc_size(width, height)
         across, down = wide // 4, high // 4
         data = mobile.join_pvrtc(*_split_parts(parts["PVRTC"], across * down, "PVRTC"),
-                                 across, down)
+                                 across, down, head.alpha)
         return _decode_pvrtc(data, width, height, head.alpha)
     if any(parts["ETC2"]):
         raise AtfError("the file only holds ETC2 in its packed form, which is not supported "

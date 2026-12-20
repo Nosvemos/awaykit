@@ -392,6 +392,75 @@ def test_pvrtc_below_its_smallest_size():
     assert (rgba == (0, 255, 0, 255)).all()
 
 
+@pytest.mark.parametrize("size", [(4, 4), (2, 2), (1, 1), (4, 16)])
+def test_small_pvrtc_is_the_corner_of_its_picture(size):
+    """A level under 8 pixels is the top left of the 8x8 picture, not a smaller copy of it."""
+    width, height = size
+    wide, high = max(8, width), max(8, height)
+    data = _opaque(np.random.default_rng(23).integers(0, 256, (wide * high // 16, 8),
+                                                      dtype=np.uint8))
+    data[:, 4] &= 0xFE          # no punched holes: every pixel a blend of two colours
+    whole = blocks.decode_pvrtc(data.tobytes(), wide, high)
+    if width * height > 1:      # every other pixel would be another picture
+        assert not np.array_equal(whole[:height, :width],
+                                  whole[::high // height, ::wide // width])
+    rgba = decode(synth.atf_blocks_file(3, width, height, [[b"", data.tobytes(), b""]]))
+    assert np.array_equal(rgba, whole[:height, :width])
+
+
+# --- block colours as 16-bit JPEG-XR pictures --------------------------------
+
+@pytest.mark.parametrize("bits", [555, 565])
+@pytest.mark.parametrize("width", [1, 2, 3, 4])
+def test_packed_colour_pictures_of_any_width(bits, width):
+    """A 16-bit picture an odd number of pixels wide: the JPEG-XR library alone
+    returns whatever was in memory for every row but its first."""
+    limit = (32, 64 if bits == 565 else 32, 32)
+    picture = np.random.default_rng(width).integers(0, limit, (4, width, 3))
+    block = synth.jxr_packed(picture, bits)
+    assert (decoder._jxr_widened(block) is not None) == (width % 2 == 1)
+    shifts = (3, 2 if bits == 565 else 3, 3)
+    for _ in range(3):
+        assert np.array_equal(decoder._jxr_decode(block) >> shifts, picture)
+
+
+def test_other_pictures_are_read_as_they_are():
+    import imagecodecs
+    picture = np.random.default_rng(3).integers(0, 256, (4, 1, 3), dtype=np.uint8)
+    block = imagecodecs.jpegxr_encode(picture)
+    assert decoder._jxr_widened(block) is None
+    assert decoder._jxr_widened(b"not a picture") is None
+    assert decoder._jxr_widened(b"II\xbc\x01" + bytes(3)) is None
+    assert np.array_equal(decoder._jxr_decode(block), picture)
+
+
+def test_a_picture_cut_from_a_larger_one_is_left_alone():
+    block = bytearray(synth.jxr_packed(np.zeros((2, 1, 3), int), 555))
+    start = decoder._jxr_tags(bytes(block))[0xBCC0][0]
+    block[start + 10] |= 0x20
+    assert decoder._jxr_widened(bytes(block)) is None
+
+
+def test_packed_dxt_colours_reach_full_white():
+    """DXT colours are a 5-6-5 picture: its brightest value is white, not 248."""
+    ends = np.array([[[31, 63, 31]], [[0, 0, 0]]])
+    selectors = bytes([0b00000000, 0b01010101, 0b10101010, 0b11111111])
+    dxt = [synth.lzma_raw_block(selectors), synth.jxr_packed(ends, 565)]
+    rgba = decode(synth.atf_blocks_file(2, 4, 4, [dxt + [b""] * 6]))
+    assert rgba[:, 0].tolist() == [[255, 255, 255, 255], [0, 0, 0, 255],
+                                   [170, 170, 170, 255], [85, 85, 85, 255]]
+
+
+def test_smallest_levels_of_a_packed_file():
+    """The colours of a level one block wide are a picture one pixel wide."""
+    data = _legal_etc1(np.random.default_rng(29), 1)
+    etc1 = [synth.lzma_raw_block(data[:, 3].tobytes()), synth.lzma_raw_block(data[:, 4:].tobytes()),
+            synth.jxr_packed(_etc1_colour_picture(data, 1), 555)]
+    raw = synth.atf_blocks_file(2, 4, 4, [[b""] * 5 + etc1])
+    for _ in range(3):
+        assert np.array_equal(decode(raw), decoder._decode_etc(data, 4, 4, False))
+
+
 def _legal_etc1(rng, count: int) -> np.ndarray:
     """Random ETC1 blocks, without the ones whose second colour is out of range."""
     data = rng.integers(0, 256, (count, 8), dtype=np.uint8)
@@ -446,11 +515,17 @@ def test_packed_etc1_file(monkeypatch, alpha):
     assert (expected[..., 3] == 255).all() != alpha
 
 
-def _pvrtc_parts(data: np.ndarray, across: int, down: int):
-    """Split PVRTC blocks the way ATF stores them."""
+def _pvrtc_parts(data: np.ndarray, across: int, down: int, alpha: bool = True):
+    """Split PVRTC blocks the way ATF stores them.
+
+    Adobe's encoder keeps a flag for each colour being opaque only in a
+    texture with alpha; without it, the one flag left says how a block blends.
+    """
     words = data.view("<u2").reshape(-1, 4).astype(int)
     one, two = words[:, 2], words[:, 3]
-    flags = (one & 1) | (one >> 15) << 1 | (two >> 15) << 2
+    flags = one & 1
+    if alpha:
+        flags = flags | (one >> 15) << 1 | (two >> 15) << 2
     picture = np.zeros((down * 2, across, 3), np.int32)
     for y in range(down):
         for x in range(across):
@@ -466,6 +541,27 @@ def test_split_pvrtc_goes_back_together(size):
     data = np.random.default_rng(11).integers(0, 256, (across * down, 8), dtype=np.uint8)
     joined = blocks.join_pvrtc(*_pvrtc_parts(data, across, down), across, down)
     assert joined == data.tobytes()
+
+
+def _opaque(data: np.ndarray) -> np.ndarray:
+    """The same PVRTC blocks with both colours of each marked opaque."""
+    data = data.copy()
+    data[:, 5] |= 0x80
+    data[:, 7] |= 0x80
+    return data
+
+
+@pytest.mark.parametrize("size", [(4, 2), (2, 4), (2, 2)])
+def test_split_pvrtc_without_alpha_has_opaque_colours(size):
+    """A texture without alpha does not store which colours are opaque: all are."""
+    across, down = size
+    data = _opaque(np.random.default_rng(17).integers(0, 256, (across * down, 8),
+                                                      dtype=np.uint8))
+    parts = _pvrtc_parts(data, across, down, alpha=False)
+    assert max(parts[0]) <= 1
+    assert blocks.join_pvrtc(*parts, across, down, alpha=False) == data.tobytes()
+    # read as a texture with alpha, the missing flags would make every colour see-through
+    assert blocks.join_pvrtc(*parts, across, down) != data.tobytes()
 
 
 def test_split_pvrtc_checks_its_parts():
@@ -485,6 +581,19 @@ def test_packed_pvrtc_file(monkeypatch):
     raw = synth.atf_blocks_file(4, width, height, [[b""] * 4 + pvrtc + [b""] * 3])
     assert atf_api.info(raw)["codecs"] == ["PVRTC"]
     assert np.array_equal(decode(raw), blocks.decode_pvrtc(data.tobytes(), width, height))
+
+
+def test_packed_pvrtc_file_without_alpha(monkeypatch):
+    width, height = 16, 8
+    data = _opaque(np.random.default_rng(19).integers(0, 256, (8, 8), dtype=np.uint8))
+    flags, blend, picture = _pvrtc_parts(data, 4, 2, alpha=False)
+    monkeypatch.setattr(decoder, "_jxr_decode", lambda block: (picture << 3).astype(np.uint8))
+    pvrtc = [synth.lzma_raw_block(flags), synth.lzma_raw_block(blend), b"colours"]
+    raw = synth.atf_blocks_file(2, width, height, [[b""] * 2 + pvrtc + [b""] * 3])
+    assert atf_api.info(raw)["codecs"] == ["PVRTC"]
+    expected = blocks.decode_pvrtc(data.tobytes(), width, height)
+    expected[..., 3] = 255       # a texture without alpha shows no punched holes either
+    assert np.array_equal(decode(raw), expected)
 
 
 def test_packed_parts_too_short(monkeypatch):
