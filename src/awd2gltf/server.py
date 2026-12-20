@@ -16,13 +16,16 @@ page can follow and cancel, and a model can be opened in a Blender window.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import functools
 import ipaddress
 import json
 import math
 import mimetypes
 import os
 import re
+import socket
 import string
 import subprocess
 import sys
@@ -46,6 +49,7 @@ from . import textures as tex
 from .build import ConvertOptions
 from .convert import FORMATS
 from .errors import Awd2GltfError, BlenderError, OptionError
+from .files import input_files
 from .jobs import RUNNING, Busy, Job, Jobs
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -70,6 +74,12 @@ ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; chars
                ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png"}
 FILE_TYPES = {".glb": "model/gltf-binary", ".png": "image/png", ".gif": "image/gif",
               ".webp": "image/webp", ".json": "application/json"}
+#: What a file of the person's may be shown as inside the page's own address. Anything
+#: else, a web page or an SVG drawing with a script in it above all, is only downloaded.
+INLINE_TYPES = ("image/", "model/", "audio/", "video/")
+INLINE_EXACT = ("application/json", "text/plain")
+#: seconds a connection may stay silent before its thread is given up
+SOCKET_TIMEOUT = 60
 
 
 class RequestError(Exception):
@@ -96,7 +106,10 @@ class App:
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()
         self._listing: tuple[float, list[dict]] | None = None
-        self._previews: OrderedDict[tuple, bytes] = OrderedDict()
+        #: a preview, the files read for it and what those looked like then
+        self._previews: OrderedDict[tuple, tuple[bytes, list[str], tuple]] = OrderedDict()
+        #: conversions under way: the folder is not switched under them
+        self._active = 0
         self._effects: OrderedDict[tuple, dict] = OrderedDict()
         #: whether an archive holds an effect, by its path, with the file's size and date
         self._archives: dict[str, tuple[tuple[int, int], bool]] = {}
@@ -202,6 +215,9 @@ class App:
             select, target = target.name, target.parent
         root = _folder(str(target))
         with self.lock:
+            if self._active:
+                # its files would land in the new folder, named after the old one
+                raise RequestError(409, "a conversion is running; wait for it to finish first")
             self.root = root
             if not self.fixed_output:
                 self.output = root / "awd2gltf-out"
@@ -212,9 +228,20 @@ class App:
             self._effects.clear()
         return {**self.state(), "select": select}
 
+    @contextlib.contextmanager
+    def working(self):
+        """While this is open the shown folder stays: :meth:`open` refuses to switch it."""
+        with self.lock:
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self._active -= 1
+
     def search_dirs(self, source: Path) -> list[Path]:
         dirs = [*self.texture_dirs]
-        for candidate in (self.root / "textures", self.root):
+        for candidate in (self.root / "textures", self.root) if self.root is not None else ():
             if candidate.is_dir() and candidate not in dirs and candidate != source.parent:
                 dirs.append(candidate)
         return dirs
@@ -320,18 +347,24 @@ class App:
         stat = source.stat()
         chosen = tuple(sorted((channel, str(path), path.stat().st_mtime_ns if path else 0)
                               for channel, path in options.texture_overrides.items()))
+        # A texture found by its name is part of the picture too: one that appears in a
+        # searched folder, or changes after it was read, makes the kept preview old.
         key = (str(source), stat.st_mtime_ns, stat.st_size, chosen,
-               tuple(getattr(options, name) for name in PREVIEW_OPTIONS))
+               tuple(getattr(options, name) for name in PREVIEW_OPTIONS),
+               _pictures_stamp([source.parent, *options.texture_dirs]))
         with self.preview_lock:
-            if key in self._previews:
+            kept = self._previews.get(key)
+            if kept is not None and _stamps(kept[1]) == kept[2]:
                 self._previews.move_to_end(key)
-                return self._previews[key]
+                return kept[0]
             model = build_model(read(source), source, options)
+            used = [name for name in input_files(model) if Path(name) != source]
             with tempfile.TemporaryDirectory(prefix="awd2gltf-") as tmp:
                 data = write_glb(model, Path(tmp) / "preview.glb")[0].read_bytes()
-            self._previews[key] = data
+            self._previews[key] = (data, used, _stamps(used))
+            self._previews.move_to_end(key)
             while len(self._previews) > 1 and \
-                    sum(map(len, self._previews.values())) > PREVIEW_CACHE_BYTES:
+                    sum(len(kept[0]) for kept in self._previews.values()) > PREVIEW_CACHE_BYTES:
                 self._previews.popitem(last=False)
             return data
 
@@ -373,12 +406,14 @@ class App:
         margin = _number(params, "margin", 1.2)
         member = self._effect(source, params.get("effect", ""))
         stat = source.stat()
-        key = (str(source), stat.st_mtime_ns, stat.st_size, member, frames, resolution, margin)
+        dirs = self.search_dirs(source)
+        key = (str(source), stat.st_mtime_ns, stat.st_size, member, frames, resolution, margin,
+               _pictures_stamp([source.parent, *dirs]))
         with self.preview_lock:
             if key in self._effects:
                 self._effects.move_to_end(key)
                 return self._effects[key]
-        opened = particles.open_effect(source, member, self.search_dirs(source))
+        opened = particles.open_effect(source, member, dirs)
         images, missing = render_frames(opened.effect, opened.find_texture, frames,
                                         resolution, margin)
         columns = math.ceil(math.sqrt(frames))
@@ -645,6 +680,55 @@ class App:
 
 # --- HTTP -------------------------------------------------------------------
 
+def _stamps(paths: list[str]) -> tuple:
+    """The date and size of each file, to tell later whether one has changed."""
+    out = []
+    for path in paths:
+        try:
+            stat = os.stat(path)
+            out.append((stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def _pictures_stamp(folders: list[Path]) -> int:
+    """A number that changes when a picture right inside one of ``folders`` does.
+
+    Added, removed, renamed or written again: each gives another number.
+    """
+    seen = []
+    for folder in dict.fromkeys(str(f) for f in folders):
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if os.path.splitext(entry.name)[1].lower() not in tex.IMAGE_EXTENSIONS:
+                        continue
+                    try:
+                        stat = entry.stat()
+                    except OSError:
+                        continue
+                    seen.append((entry.path, stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            continue
+    return hash(tuple(sorted(seen)))
+
+
+def _disposition(name: str) -> str:
+    """A ``Content-Disposition`` header that offers a file under ``name``.
+
+    A header holds Latin-1 only, so a name beyond ASCII goes in twice: once
+    with its other letters replaced, once in full the way RFC 5987 writes it.
+    """
+    name = "".join(c for c in name if c.isprintable()).replace("\\", "_").replace('"', "_")
+    name = name or "download"
+    plain = "".join(c if c.isascii() else "_" for c in name)
+    value = f'attachment; filename="{plain}"'
+    if plain != name:
+        value += f"; filename*=UTF-8''{quote(name, safe='')}"
+    return value
+
+
 def _folder(path: str) -> Path:
     """An existing folder named by its full path."""
     folder = Path(path).expanduser()
@@ -722,7 +806,8 @@ def _options(params: dict, texture_dirs: list[Path],
 
     def number(key: str, default: float, kind: type = float):
         value = params.get(key, default)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
             raise OptionError(f"{key} must be a number")
         return kind(value)
 
@@ -835,15 +920,37 @@ def _preview_params(query: dict[str, str], lists: dict[str, list[str]] | None = 
     return params
 
 
+@functools.lru_cache(maxsize=1)
+def _own_names() -> frozenset[str]:
+    """What this machine is called on its network."""
+    name = socket.gethostname().lower()
+    return frozenset({name, f"{name}.local"} if name else ())
+
+
+def _everywhere(bound: str) -> bool:
+    """Whether a server bound to ``bound`` listens on every address of the machine."""
+    try:
+        return ipaddress.ip_address(bound).is_unspecified
+    except ValueError:
+        return False
+
+
 def _host_allowed(host: str, bound: str) -> bool:
+    """Whether a request's ``Host`` is a name this server answers to.
+
+    A page elsewhere can point a name of its own at this machine and so read
+    the answers; a name that is this machine's, or its address written out,
+    cannot be made to do that.
+    """
     name = host.rsplit(":", 1)[0] if not host.startswith("[") else host[1:host.find("]")]
     name = name.lower()
     if name in ("localhost", bound.lower()) or name.endswith(".localhost"):
         return True
     try:
-        return ipaddress.ip_address(name).is_loopback or name == bound
+        address = ipaddress.ip_address(name)
     except ValueError:
-        return False
+        return _everywhere(bound) and name in _own_names()
+    return address.is_loopback or _everywhere(bound)
 
 
 def _local_only(host: str) -> bool:
@@ -859,6 +966,7 @@ def _local_only(host: str) -> bool:
 class Handler(BaseHTTPRequestHandler):
     server_version = f"awd2gltf/{__version__}"
     app: App  # set on the subclass made by make_server
+    timeout = SOCKET_TIMEOUT    # a request that stops half way does not keep its thread
 
     def log_message(self, fmt, *args):  # quiet: the page shows what happened
         pass
@@ -875,23 +983,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         if download:
-            safe = download.replace("\\", "_").replace('"', "_")
-            self.send_header("Content-Disposition", f'attachment; filename="{safe}"')
+            self.send_header("Content-Disposition", _disposition(download))
         self.end_headers()
         if self.command != "HEAD":
             try:
                 self.wfile.write(data)
-            except ConnectionError:
+            except (ConnectionError, TimeoutError):
                 pass
 
     def _send_path(self, path: Path, content_type: str | None = None,
-                   download: bool = False) -> None:
+                   download: bool = False, own: bool = False) -> None:
+        """Send a file. ``own`` marks one of the person's files, not a part of the page."""
         if not path.is_file():
             raise RequestError(404, "not found")
         # The types of what a render leaves are fixed: the system's table can be wrong.
         ctype = content_type or FILE_TYPES.get(path.suffix.lower()) or \
             mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        self._send(200, path.read_bytes(), ctype, path.name if download else None)
+        headers = None
+        if own:
+            # Shown at this address a web page among the files could call the server as
+            # the page itself does. Such a file is only ever downloaded, and whatever is
+            # shown runs no script.
+            headers = {"Content-Security-Policy": "sandbox; default-src 'none'"}
+            kind = ctype.split(";", 1)[0].strip().lower()
+            if kind == "image/svg+xml" or not (kind.startswith(INLINE_TYPES)
+                                               or kind in INLINE_EXACT):
+                ctype, download = "application/octet-stream", True
+        self._send(200, path.read_bytes(), ctype, path.name if download else None, headers)
 
     def _fail(self, exc: BaseException) -> None:
         if isinstance(exc, RequestError):
@@ -910,14 +1028,36 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get("Host")
         if host is None or not _host_allowed(host, self.server.server_address[0]):
             raise RequestError(403, "request host is not allowed")
+        # A page of another site may not use the person's browser to read their files or
+        # to have this machine look a folder up: the browser says where a request is from.
+        calls = self.command == "POST" or urlsplit(self.path).path.startswith("/api/")
+        origin = self.headers.get("Origin")
+        if calls and origin is not None and urlsplit(origin).netloc.lower() != host.lower():
+            raise RequestError(403, "cross-origin requests are not allowed")
+        if calls and (self.headers.get("Sec-Fetch-Site") or "same-origin").lower() \
+                not in ("same-origin", "none"):
+            raise RequestError(403, "cross-origin requests are not allowed")
         if self.command != "POST":
             return
-        origin = self.headers.get("Origin")
-        if origin is not None and urlsplit(origin).netloc.lower() != host.lower():
-            raise RequestError(403, "cross-origin requests are not allowed")
         ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if ctype != "application/json":   # forces a CORS preflight for foreign pages
             raise RequestError(415, "Content-Type must be application/json")
+
+    def _drain(self) -> None:
+        """Take a refused request's body off the line before the answer goes out.
+
+        Closing a connection with unread data on it resets it, and the browser
+        then shows a broken connection where it should show the answer.
+        """
+        if self._taken:
+            return
+        self._taken = True
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if 0 < length <= MAX_BODY:
+                self.rfile.read(length)
+        except (ValueError, OSError):
+            pass
 
     def _body(self) -> dict:
         try:
@@ -926,9 +1066,19 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(400, "invalid Content-Length") from None
         if not 0 <= length <= MAX_BODY:
             raise RequestError(413, "request body too large")
+        self._taken = True
         try:
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except ValueError:
+            raw = self.rfile.read(length)
+        except (TimeoutError, OSError):
+            raise RequestError(408, "the request body did not arrive") from None
+        if len(raw) < length:
+            raise RequestError(400, "the request body is shorter than its Content-Length")
+
+        def no_number(name: str) -> float:      # NaN and Infinity are not JSON
+            raise ValueError(name)
+        try:
+            body = json.loads(raw or b"{}", parse_constant=no_number)
+        except (ValueError, RecursionError):
             raise RequestError(400, "invalid JSON") from None
         if not isinstance(body, dict):
             raise RequestError(400, "JSON body must be an object")
@@ -969,13 +1119,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, answer["sheet"], "image/png", headers={
                     "X-Effect": json.dumps({k: v for k, v in answer.items() if k != "sheet"})})
             if route == "/api/file":
-                return self._send_path(app.resolve(query.get("path", "")), download=download)
+                return self._send_path(app.resolve(query.get("path", "")), download=download,
+                                       own=True)
             if route == "/api/image":
                 return self._image(app.source(query.get("path", "")), download)
             if route == "/api/preview":
                 path = app.source(query.get("path", ""))
                 if path.suffix.lower() != ".awd":
-                    return self._send_path(path)
+                    return self._send_path(path, own=True)
                 return self._send(200, app.preview(path, _preview_params(query, lists)),
                                   "model/gltf-binary")
             if route == "/api/archive":
@@ -993,13 +1144,15 @@ class Handler(BaseHTTPRequestHandler):
             self._fail(exc)
 
     def do_POST(self):
+        self._taken = False
         try:
             self._check()
             body = self._body()
             route = urlsplit(self.path).path
             app = self.app
             if route == "/api/convert":
-                return self._send(200, app.convert(app.source(body.get("path", "")), body))
+                with app.working():
+                    return self._send(200, app.convert(app.source(body.get("path", "")), body))
             if route == "/api/open":
                 return self._send(200, app.open(body.get("path", "")))
             if route == "/api/render":
@@ -1019,6 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, app.reveal(body.get("path", "")))
             raise RequestError(404, "not found")
         except Exception as exc:
+            self._drain()
             self._fail(exc)
 
     # helpers ----------------------------------------------------------------
@@ -1032,7 +1186,7 @@ class Handler(BaseHTTPRequestHandler):
     def _image(self, path: Path, download: bool) -> None:
         """Any texture (ATF included) as PNG, for the browser."""
         if path.suffix.lower() in (".png", ".jpg", ".jpeg"):
-            return self._send_path(path, download=download)
+            return self._send_path(path, download=download, own=True)
         image = tex.load(tex.TextureSource(path=path))
         buffer = BytesIO()
         image.save(buffer, "PNG")
@@ -1042,9 +1196,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(app: App, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"app": app})
-    server = ThreadingHTTPServer((host, port), handler)
-    server.daemon_threads = True
-    return server
+    # an address with a colon in it is an IPv6 one, which needs a socket of its own kind
+    kind = type("Server", (ThreadingHTTPServer,), {
+        "address_family": socket.AF_INET6 if ":" in host else socket.AF_INET,
+        "daemon_threads": True})
+    return kind((host, port), handler)
 
 
 def show_in_file_manager(path: Path) -> None:
@@ -1102,7 +1258,8 @@ def serve(host: str = "127.0.0.1", port: int = 8765, root: Path | None = Path(".
         server = make_server(app, host, port)
     except OSError as exc:
         raise OptionError(f"cannot listen on {host}:{port}: {exc.strerror or exc}") from exc
-    name = host if embedded else "localhost" if host in ("127.0.0.1", "::1") else host
+    name = host if embedded else "localhost" \
+        if host in ("127.0.0.1", "::1") or _everywhere(host) else host
     name = f"[{name}]" if ":" in name else name
     url = f"http://{name}:{server.server_port}/" + (f"#{quote(select)}" if select else "")
     if embedded:
