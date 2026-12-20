@@ -430,7 +430,8 @@ def main():
 
     hidden = job.get("hide") or []
     for ob in sc.objects:
-        if any(h in ob.name for h in hidden):
+        # the renderer lights the model itself; the file's own lights stay out
+        if ob.type == "LIGHT" or any(h in ob.name for h in hidden):
             ob.hide_render = True
     apply_shading(job)
 

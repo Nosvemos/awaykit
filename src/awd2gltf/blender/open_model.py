@@ -4,6 +4,7 @@ Started by ``awd2gltf.blender.open_in_blender`` as
 ``blender --python open_model.py -- job.json``. The job names the GLB files
 and the temporary folder that holds them, which is removed once they are in.
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -17,6 +18,15 @@ def read_job():
     path = sys.argv[sys.argv.index("--") + 1]
     with open(path, encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def load_finish():
+    """The add-on's own finishing step, which lives beside its other code."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "importer", "finish.py")
+    spec = importlib.util.spec_from_file_location("awd2gltf_finish", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.finish
 
 
 def clear_startup_cube():
@@ -52,14 +62,20 @@ def main():
     job = read_job()
     try:
         clear_startup_cube()
+        finish = load_finish()
         for path in job["files"]:
+            before = set(bpy.data.objects)
             bpy.ops.import_scene.gltf(filepath=path)
+            finish(bpy.context.scene, [ob for ob in bpy.data.objects if ob not in before],
+                   take_camera=True)
     finally:
         if job.get("work"):
             remove_work_folder(job["work"])
     if not bpy.app.background:
         bpy.app.timers.register(frame_views, first_interval=0.5)
-    print(f"[awd2gltf] opened {len(job['files'])} model(s)", flush=True)
+    camera = bpy.context.scene.camera
+    print(f"[awd2gltf] opened {len(job['files'])} model(s)"
+          + (f", camera {camera.name!r}" if camera else ""), flush=True)
 
 
 main()

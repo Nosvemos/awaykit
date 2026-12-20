@@ -23,7 +23,8 @@ SOURCE = Path(__file__).resolve().parent / "importer"
 ADDON_ID = "awd2gltf_importer"
 #: the extension repository Blender installs local files into
 REPOSITORY = "user_default"
-FILES = ("__init__.py", "blender_manifest.toml")
+#: the add-on's own modules, packed as they are
+MODULES = ("__init__.py", "finish.py")
 
 
 def command() -> list[str]:
@@ -51,7 +52,8 @@ def build(target: str | os.PathLike) -> Path:
     manifest = (SOURCE / "blender_manifest.toml").read_text(encoding="utf-8")
     manifest = manifest.replace('version = "0.0.0"', f'version = "{__version__}"', 1)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("__init__.py", (SOURCE / "__init__.py").read_bytes())
+        for name in MODULES:
+            archive.writestr(name, (SOURCE / name).read_bytes())
         archive.writestr("blender_manifest.toml", manifest)
         archive.writestr("command.json", json.dumps(recorded(), indent=1))
     return target
