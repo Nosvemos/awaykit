@@ -1,11 +1,13 @@
 import { Check, CircleAlert, Download, Ellipsis, FolderOutput, Image, LoaderCircle, Plus, RotateCcw, TriangleAlert, Video } from 'lucide-react'
 import { useState } from 'react'
-import { api, type ModelInfo, type TextureInfo } from '@/lib/api'
-import { baseName, bytes, count, extension, num } from '@/lib/format'
-import { changedExportOptions, useApp, useSettings, type SideTab } from '@/lib/store'
+import { api, type ModelInfo, type PictureFormat, type TextureInfo } from '@/lib/api'
+import { baseName, bytes, count, extension, kindOf, num } from '@/lib/format'
+import { changedExportOptions, shownTab, useApp, useSettings, type SideTab } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { FolderButton } from '@/components/FolderButton'
-import { Fact, NumberField, Section, SwitchRow, Tip } from '@/components/kit'
+import { PICTURE_FORMATS } from '@/lib/choices'
+import { EffectFile, EffectTab } from '@/components/EffectPanel'
+import { Fact, NumberField, Section, Segmented, SwitchRow, Tip } from '@/components/kit'
 import { ExportOptionsForm, FormatPicker } from '@/components/ExportOptions'
 import { RenderBar, RenderTab } from '@/components/RenderPanel'
 import { Button } from '@/components/ui/button'
@@ -91,8 +93,9 @@ function ConvertBar() {
   const error = useApp((s) => s.convertError)
   const convert = useApp((s) => s.convert)
   const format = useSettings((s) => s.format)
-  if (!info || info.type === 'image') return null
-  const target = info.type === 'awd' ? format.toUpperCase().replace('GLTF', 'glTF') : 'PNG'
+  const picture = useSettings((s) => s.picture.format)
+  if (!info || info.type === 'image' || info.type === 'effect') return null
+  const target = info.type === 'awd' ? format.toUpperCase().replace('GLTF', 'glTF') : pictureLabel(picture)
   return (
     <div className="shrink-0 border-t border-seam bg-bar p-2.5">
       {result && (
@@ -146,6 +149,27 @@ function ConvertBar() {
         </p>
       )}
     </div>
+  )
+}
+
+const pictureLabel = (format: PictureFormat) => PICTURE_FORMATS.find((f) => f.value === format)?.label ?? format
+
+/** What an ATF texture is written as. */
+function PictureFormatPicker({ info }: { info: TextureInfo }) {
+  const picture = useSettings((s) => s.picture)
+  const setPicture = useSettings((s) => s.setPicture)
+  const lossy = picture.format === 'webp' || picture.format === 'jpeg'
+  return (
+    <Section title="Format">
+      <Segmented label="Format" value={picture.format} onChange={(format) => setPicture({ format })} options={PICTURE_FORMATS} />
+      <p className="text-[0.86rem] text-muted-foreground">
+        {PICTURE_FORMATS.find((f) => f.value === picture.format)?.note}
+        {info.cubemap ? (picture.format === 'dds' ? ' A cube map stays one file.' : ' A cube map is written as six images.') : ''}
+      </p>
+      {lossy && (
+        <NumberField label="Quality" value={picture.quality} min={1} max={100} step={1} digits={0} onChange={(quality) => setPicture({ quality })} />
+      )}
+    </Section>
   )
 }
 
@@ -261,16 +285,7 @@ function ExportTab({ info }: { info: ModelInfo | TextureInfo | null }) {
   if (info.type === 'image') {
     return <Empty>This is already an ordinary image, so there is nothing to convert. Models that use it pick it up on their own.</Empty>
   }
-  if (info.type !== 'awd') {
-    return (
-      <Section title="Format">
-        <p className="text-muted-foreground">
-          ATF textures are decoded to PNG at full size, with transparency kept.
-          {info.cubemap ? ' A cube map is written as six images.' : ''}
-        </p>
-      </Section>
-    )
-  }
+  if (info.type !== 'awd') return <PictureFormatPicker info={info} />
   return (
     <>
       <Section
@@ -511,14 +526,16 @@ export function Properties() {
   const info = useApp((s) => s.info)
   const infoError = useApp((s) => s.infoError)
   const selected = useApp((s) => s.selected)
-  const isModel = useApp((s) => s.selected !== null && extension(s.selected) === 'awd')
+  const kind = useApp((s) => (s.selected === null ? 'texture' : kindOf(s.selected)))
   const hasNode = useApp((s) => s.selectedNode !== null)
   const tab = useApp((s) => s.tab)
   const patch = useApp((s) => s.patch)
   const rendering = useApp((s) => s.job?.state === 'running')
   // A finished render puts its sprites at the top of the tab: show the tab from its top again.
   const finished = useApp((s) => (s.job?.state === 'done' && s.job.path === s.selected ? s.job.id : ''))
-  const setTab = (next: SideTab) => patch({ tab: next })
+  // The first tab of an effect stands where Export does, so that looking at an
+  // effect does not leave the next model open on its Render tab.
+  const setTab = (next: SideTab) => patch({ tab: kind === 'effect' && next === 'render' ? 'export' : next })
   const [seenNode, setSeenNode] = useState(false)
   // Picking an object brings its details forward; dropping the pick goes back.
   if (hasNode !== seenNode) {
@@ -526,18 +543,24 @@ export function Properties() {
     if (hasNode) setTab('object')
     else if (tab === 'object') setTab('export')
   }
-  const tabs: { value: SideTab; label: string }[] = isModel
-    ? [
-        { value: 'export', label: 'Export' },
-        { value: 'object', label: 'Object' },
-        { value: 'render', label: 'Render' },
-        { value: 'file', label: 'File' },
-      ]
-    : [
-        { value: 'export', label: 'Export' },
-        { value: 'file', label: 'File' },
-      ]
-  const shown = tabs.some((t) => t.value === tab) ? tab : 'export'
+  const tabs: { value: SideTab; label: string }[] =
+    kind === 'model'
+      ? [
+          { value: 'export', label: 'Export' },
+          { value: 'object', label: 'Object' },
+          { value: 'render', label: 'Render' },
+          { value: 'file', label: 'File' },
+        ]
+      : kind === 'effect'
+        ? [
+            { value: 'render', label: 'Frames' },
+            { value: 'file', label: 'File' },
+          ]
+        : [
+            { value: 'export', label: 'Export' },
+            { value: 'file', label: 'File' },
+          ]
+  const shown = shownTab(selected, tab)
   return (
     <section aria-label="Properties" className="flex size-full flex-col bg-card">
       <div role="tablist" className="flex h-8 shrink-0 items-stretch border-b border-seam bg-bar px-1">
@@ -573,15 +596,19 @@ export function Properties() {
             <span className="min-w-0 break-words">{infoError}</span>
           </div>
         ) : shown === 'export' ? (
-          <ExportTab info={info} />
+          <ExportTab info={info?.type === 'effect' ? null : info} />
         ) : shown === 'object' ? (
           <ObjectTab />
+        ) : shown === 'render' && kind === 'effect' ? (
+          <EffectTab info={info?.type === 'effect' ? info : null} />
         ) : shown === 'render' ? (
           <RenderTab info={info?.type === 'awd' ? info : null} />
         ) : !info ? (
           <Empty>Reading the file…</Empty>
         ) : info.type === 'awd' ? (
           <ModelFile info={info} />
+        ) : info.type === 'effect' ? (
+          <EffectFile info={info} />
         ) : (
           <TextureFile info={info} />
         )}

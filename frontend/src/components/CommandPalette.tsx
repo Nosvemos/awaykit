@@ -123,7 +123,7 @@ export function CommandPalette() {
             <CommandGroup heading={listing && listing.files.length > FILE_LIMIT ? `Files (first ${FILE_LIMIT})` : 'Files'}>
               {files.map((file) => (
                 <CommandItem key={file.path} value={file.path} onSelect={run(() => select(file.path))}>
-                  {file.kind === 'model' ? <Box /> : extension(file.path) === 'atf' ? <Layers /> : <Image />}
+                  {file.kind === 'model' ? <Box /> : file.kind === 'effect' ? <Sparkles /> : extension(file.path) === 'atf' ? <Layers /> : <Image />}
                   <span className="truncate">{baseName(file.path)}</span>
                   <span className="ml-auto truncate pl-4 text-[0.82rem] text-muted-foreground">{dirName(file.path)}</span>
                 </CommandItem>

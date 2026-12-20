@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import re
@@ -38,6 +39,8 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+from PIL import Image
+
 from . import __version__, blender
 from . import textures as tex
 from .build import ConvertOptions
@@ -56,7 +59,10 @@ FRAME_LINE = re.compile(r"\[awd2gltf\] frame (\d+)/(\d+)")
 LISTING_TTL = 10.0
 PREVIEW_CACHE_BYTES = 256 << 20
 LISTED = {".awd": "model", ".atf": "texture", ".png": "texture", ".jpg": "texture",
-          ".jpeg": "texture"}
+          ".jpeg": "texture", ".awp": "effect", ".zip": "effect"}
+KINDS = ("model", "texture", "effect")
+EFFECT_SUFFIXES = (".awp", ".zip")
+EFFECT_CACHE_BYTES = 64 << 20
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv"}
 PLACES = ("Desktop", "Documents", "Downloads")
 OUT_PREFIX = "@out/"
@@ -89,6 +95,9 @@ class App:
         self.preview_lock = threading.Lock()
         self._listing: tuple[float, list[dict]] | None = None
         self._previews: OrderedDict[tuple, bytes] = OrderedDict()
+        self._effects: OrderedDict[tuple, dict] = OrderedDict()
+        #: whether an archive holds an effect, by its path, with the file's size and date
+        self._archives: dict[str, tuple[tuple[int, int], bool]] = {}
         #: the Blender to use, or ``None`` to look for one
         self.blender_exe = blender_exe
         self._blender: dict | None = None
@@ -195,8 +204,10 @@ class App:
             if not self.fixed_output:
                 self.output = root / "awd2gltf-out"
             self._listing = None
+            self._archives.clear()
         with self.preview_lock:
             self._previews.clear()
+            self._effects.clear()
         return {**self.state(), "select": select}
 
     def search_dirs(self, source: Path) -> list[Path]:
@@ -233,35 +244,58 @@ class App:
                         continue
                     subdirs.append((entry.path, f"{rel}{entry.name}/"))
                     continue
-                kind = LISTED.get(os.path.splitext(entry.name)[1].lower())
+                suffix = os.path.splitext(entry.name)[1].lower()
+                kind = LISTED.get(suffix)
                 if kind is None:
                     continue
                 try:
-                    size = entry.stat().st_size
+                    stat = entry.stat()
                 except OSError:
                     continue
-                out.append({"path": rel + entry.name, "kind": kind, "size": size})
+                if suffix == ".zip" and not self._holds_effect(entry.path, stat):
+                    continue             # an archive of something else
+                out.append({"path": rel + entry.name, "kind": kind, "size": stat.st_size})
             stack.extend(reversed(subdirs))
         with self.lock:
             if root == self.root:   # the folder may have been switched meanwhile
                 self._listing = (time.monotonic(), out)
         return out
 
+    def _holds_effect(self, path: str, stat: os.stat_result) -> bool:
+        """Whether a zip archive has an ``.awp`` file in it; remembered while it is unchanged."""
+        key = (stat.st_size, stat.st_mtime_ns)
+        known = self._archives.get(path)
+        if known is None or known[0] != key:
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    found = any(name.lower().endswith(".awp") for name in archive.namelist())
+            except (OSError, zipfile.BadZipFile):
+                found = False
+            known = self._archives[path] = (key, found)
+        return known[1]
+
     def files(self, kind: str = "", query: str = "", limit: int = 500) -> dict:
         """Listed files of one kind whose path contains every word of ``query``."""
         words = query.lower().split()
         found = [f for f in self._walk() if all(w in f["path"].lower() for w in words)]
-        counts = {name: sum(f["kind"] == name for f in found) for name in ("model", "texture")}
+        counts = {name: sum(f["kind"] == name for f in found) for name in KINDS}
         counts["atf"] = sum(f["path"].lower().endswith(".atf") for f in found)
         matches = [f for f in found if not kind or f["kind"] == kind]
         return {"files": matches[:limit], "total": len(matches), "counts": counts}
 
     # work -------------------------------------------------------------------
-    def info(self, source: Path) -> dict:
-        """``awd2gltf info`` of a file, with texture paths the page can load."""
-        from .describe import describe
+    def info(self, source: Path, effect: str = "") -> dict:
+        """``awd2gltf info`` of a file, with texture paths the page can load.
 
-        info = describe(source, self.search_dirs(source))
+        ``effect`` names one of the effects of an archive that holds several.
+        """
+        from .describe import describe, describe_effect
+
+        if source.suffix.lower() in EFFECT_SUFFIXES:
+            info = describe_effect(source, self._effect(source, effect),
+                                   self.search_dirs(source))
+        else:
+            info = describe(source, self.search_dirs(source))
         if info.get("type") == "awd":
             info["textures"] = [
                 {"channel": channel, "name": Path(path).name, "path": self.ref(Path(path))}
@@ -298,6 +332,107 @@ class App:
                     sum(map(len, self._previews.values())) > PREVIEW_CACHE_BYTES:
                 self._previews.popitem(last=False)
             return data
+
+    def _effect(self, source: Path, wanted: object = "") -> str | None:
+        """The effect of an archive to use: the one asked for, or one the page can start with.
+
+        An archive with several effects and none named like itself has no
+        effect of its own; the page shows its first one until another is picked.
+        """
+        from . import particles
+
+        if wanted:
+            if not isinstance(wanted, str):
+                raise OptionError("effect must be the name of an effect in the archive")
+            return wanted
+        if source.suffix.lower() != ".zip":
+            return None
+        members = particles.list_effects(source)
+        stems = {os.path.splitext(m.replace("\\", "/").rsplit("/", 1)[-1])[0].casefold()
+                 for m in members}
+        if len(members) > 1 and source.stem.casefold() not in stems:
+            return members[0]
+        return None
+
+    def effect_preview(self, source: Path, params: dict) -> dict:
+        """The frames of an effect as one picture, for the page to play.
+
+        The frames are small and laid out in a grid, row after row; the answer
+        says how many there are, their size and how the grid is made.
+        """
+        from . import particles
+        from .particles.simulate import render_frames
+        from .pictures import png_bytes
+
+        if source.suffix.lower() not in EFFECT_SUFFIXES:
+            raise OptionError("only particle effects have frames to play")
+        frames = _whole(params, "frames", 32, 1, 120)
+        resolution = _whole(params, "resolution", 256, 32, 512)
+        margin = _number(params, "margin", 1.2)
+        member = self._effect(source, params.get("effect", ""))
+        stat = source.stat()
+        key = (str(source), stat.st_mtime_ns, stat.st_size, member, frames, resolution, margin)
+        with self.preview_lock:
+            if key in self._effects:
+                self._effects.move_to_end(key)
+                return self._effects[key]
+        opened = particles.open_effect(source, member, self.search_dirs(source))
+        images, missing = render_frames(opened.effect, opened.find_texture, frames,
+                                        resolution, margin)
+        columns = math.ceil(math.sqrt(frames))
+        sheet = Image.new("RGBA", (columns * resolution, math.ceil(frames / columns) * resolution))
+        for index, image in enumerate(images):
+            sheet.paste(image, (index % columns * resolution, index // columns * resolution))
+        answer = {"frames": frames, "size": resolution, "columns": columns,
+                  "duration": opened.effect.duration,
+                  "warnings": [f"texture not found: {url}" for url in missing],
+                  "sheet": png_bytes(sheet)}
+        with self.preview_lock:
+            self._effects[key] = answer
+            while len(self._effects) > 1 and \
+                    sum(len(kept["sheet"]) for kept in self._effects.values()) > EFFECT_CACHE_BYTES:
+                self._effects.popitem(last=False)
+        return answer
+
+    def render_effect(self, source: Path, params: dict) -> Job:
+        """Start drawing the frames of a particle effect as a job. No Blender is needed."""
+        from . import particles
+
+        if source.suffix.lower() not in EFFECT_SUFFIXES:
+            raise OptionError("only particle effects are drawn here: models render with Blender")
+        frames = _whole(params, "frames", 30, 1, 1000)
+        resolution = _whole(params, "resolution", 256, 16, 4096)
+        margin = _number(params, "margin", 1.2)
+        padding = _whole(params, "padding", 4, 0, 4096)
+        columns = _whole(params, "sheet_columns", 0, 0, 1000)
+        crop = bool(params.get("crop", False))
+        member = self._effect(source, params.get("effect", ""))
+        dirs = self.search_dirs(source)
+        name = particles.open_effect(source, member, dirs).effect.name    # fail now, not later
+        folder = self.target(source, "glb").parent / f"{name}_frames"
+
+        def work(job: Job) -> dict:
+            def progress(done: int, total: int) -> None:
+                job.done, job.total = done, total
+                job.message = f"frame {done} of {total}"
+
+            job.message = "simulating the particles"
+            result = particles.render(source, folder, frames=frames, resolution=resolution,
+                                      margin=margin, effect=member, texture_dirs=dirs, name=name,
+                                      crop=crop, padding=padding, sheet_columns=columns or None,
+                                      cancel=job.cancel, progress=progress)
+            job.warnings += result.warnings
+            job.done = job.total = len(result.frames)
+            return {"folder": str(folder), "ref": self.ref(folder), "name": name,
+                    "frames": [self.ref(f) for f in result.frames], "size": list(result.size),
+                    "points": None, "sheet": self.ref(result.sheet) if result.sheet else None,
+                    "blend": None}
+
+        try:
+            # The same kind as a Blender render: one set of frames is made at a time.
+            return self.jobs.start("render", self.ref(source) or source.name, work, total=frames)
+        except Busy:
+            raise RequestError(409, "a render is already running") from None
 
     def target(self, source: Path, fmt: str) -> Path:
         """Where a conversion is written: the source's place in the root, under the output.
@@ -528,6 +663,26 @@ def _places() -> list[dict]:
     return places
 
 
+def _number(params: dict, key: str, default: float) -> float:
+    """A number of a request, which may have come as text in a URL."""
+    value = params.get(key, default)
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            value = None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise OptionError(f"{key} must be a number")
+    return float(value)
+
+
+def _whole(params: dict, key: str, default: int, low: int, high: int) -> int:
+    value = _number(params, key, default)
+    if int(value) != value or not low <= value <= high:
+        raise OptionError(f"{key} must be a whole number from {low} to {high}")
+    return int(value)
+
+
 def _options(params: dict, texture_dirs: list[Path],
              texture: Callable[[str], Path] = Path) -> ConvertOptions:
     """The conversion options of a request body, checked for type.
@@ -686,10 +841,12 @@ class Handler(BaseHTTPRequestHandler):
 
     # responses --------------------------------------------------------------
     def _send(self, status: int, body, content_type: str = "application/json",
-              download: str | None = None) -> None:
+              download: str | None = None, headers: dict[str, str] | None = None) -> None:
         data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -781,7 +938,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise RequestError(400, "limit must be a number") from None
                 return self._send(200, app.files(query.get("kind", ""), query.get("q", ""), limit))
             if route == "/api/info":
-                return self._send(200, app.info(app.source(query.get("path", ""))))
+                return self._send(200, app.info(app.source(query.get("path", "")),
+                                                query.get("effect", "")))
+            if route == "/api/effect":
+                answer = app.effect_preview(app.source(query.get("path", "")), query)
+                return self._send(200, answer["sheet"], "image/png", headers={
+                    "X-Effect": json.dumps({k: v for k, v in answer.items() if k != "sheet"})})
             if route == "/api/file":
                 return self._send_path(app.resolve(query.get("path", "")), download=download)
             if route == "/api/image":
@@ -819,6 +981,9 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/api/render":
                 return self._send(200, app.render(app.source(body.get("path", "")),
                                                   body).public())
+            if route == "/api/effect/render":
+                return self._send(200, app.render_effect(app.source(body.get("path", "")),
+                                                         body).public())
             if route == "/api/job/cancel":
                 return self._send(200, app.cancel(body.get("id", "")))
             if route == "/api/blender/open":

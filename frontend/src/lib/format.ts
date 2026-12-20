@@ -30,6 +30,12 @@ export function stem(path: string): string {
   return dot > 0 ? name.slice(0, dot) : name
 }
 
+/** Which of the three lists a file belongs to. */
+export function kindOf(path: string): 'model' | 'texture' | 'effect' {
+  const suffix = extension(path)
+  return suffix === 'awd' ? 'model' : suffix === 'awp' || suffix === 'zip' ? 'effect' : 'texture'
+}
+
 export function extension(path: string): string {
   const name = baseName(path)
   const dot = name.lastIndexOf('.')

@@ -38,8 +38,8 @@ comes with a command line tool, a Python API and a local web interface.
   engine's shading.
 - **Particle effects.** Away3D `.awp` effects simulated and drawn to PNG
   frames, no Blender needed.
-- **Web interface.** Browse a folder, preview models in 3D, and queue
-  conversions and renders from the browser.
+- **Web interface.** Browse a folder, preview models in 3D, watch particle
+  effects play, and queue conversions and renders from the browser.
 - **Desktop application.** The same interface in a window of its own, with
   everything it needs inside: no Python to install.
 

@@ -134,14 +134,16 @@ def describe_atf(path: str | os.PathLike) -> dict:
     return {"file": str(path), "type": "atf", **meta}
 
 
-def describe_effect(path: str | os.PathLike, effect: str | None = None) -> dict:
+def describe_effect(path: str | os.PathLike, effect: str | None = None,
+                    texture_dirs: list[Path] | None = None) -> dict:
     from . import particles
 
     path = Path(path)
     out: dict = {"file": str(path), "type": "effect"}
+    source = particles.open_effect(path, effect, texture_dirs)
     if path.suffix.lower() == ".zip":
         out["effects"] = particles.list_effects(path)
-    source = particles.open_effect(path, effect)
+        out["effect"] = source.member
     out.update({
         "name": source.effect.name,
         "duration": source.effect.duration,
@@ -160,7 +162,7 @@ def describe(path: str | os.PathLike, texture_dirs: list[Path] | None = None) ->
     if kind == "atf":
         return describe_atf(path)
     if kind == "effect":
-        return describe_effect(path)
+        return describe_effect(path, texture_dirs=texture_dirs)
     if kind == "image":
         from PIL import Image
         with Image.open(path) as image:

@@ -27,9 +27,10 @@ The path of a file opens its folder and shows the file. Converted files then
 go to `awd2gltf-out/` inside the new folder, unless the command named an
 output folder with `-o`.
 
-**Files** (left). The `.awd` models and the textures (`.atf`, `.png`, `.jpg`)
-under the folder, on two tabs and grouped by subfolder. Search matches every
-word against the path; <kbd>/</kbd> jumps to the search box and the arrow keys
+**Files** (left). The `.awd` models, the textures (`.atf`, `.png`, `.jpg`)
+and the particle effects (`.awp`, or a `.zip` that holds one) under the
+folder, on three tabs and grouped by subfolder. Search matches every word
+against the path; <kbd>/</kbd> jumps to the search box and the arrow keys
 open the previous or next file. The button at the bottom converts every listed
 model (or every ATF texture), or only the ones that match the search.
 
@@ -61,6 +62,10 @@ view: pick a clip, play it, drag through its frames, change the speed, loop.
 A texture opens in a viewer with zoom and pan, a switch for the channels (RGBA,
 RGB, or red, green, blue and alpha on their own), 3 × 3 tiling to check seams
 and a choice of backdrop.
+
+A particle effect plays in the view as it is simulated: pause it, drag
+through its frames, and choose a dark, light or checkered backdrop. See
+[Particle effects](#particle-effects) below.
 
 **Outliner and properties** (right). The outliner is the tree of objects in the
 model: meshes, groups, markers, lights, cameras and the joints of a skeleton,
@@ -104,6 +109,8 @@ what is written.
 | Double-sided              | off      | Mark every material as double-sided. glTF only.           |
 | Unlit                     | off      | Write shadeless materials (`KHR_materials_unlit`). glTF only. |
 | Texture size              | Original | Shrink textures whose longer side is above the limit.     |
+| Texture format            | PNG      | PNG, WebP (much smaller; needs a viewer that knows `EXT_texture_webp`, as Blender, three.js and Babylon.js do) or JPEG (opaque textures only; a transparent one stays PNG). OBJ takes PNG or JPEG. |
+| Texture quality           | 90       | Quality of WebP and JPEG textures, 1 to 100. WebP at 100 is lossless. |
 | Textures                  | found    | The image of each channel (diffuse, normal, specular, emissive, ambient, alpha, metallic, roughness). Choose another file from the folder, or no texture at all, for the open model. |
 | Animations                | all      | Leave all animations out, or untick single clips.         |
 
@@ -111,8 +118,11 @@ The view is rebuilt as you change these, so it shows what will be written.
 Texture choices belong to the open model and are forgotten when you open
 another file.
 
-ATF textures convert to PNG at full size, with transparency kept. A cube map
-converts to six PNG files, one for each face.
+ATF textures convert at full size to PNG, WebP, JPEG, TGA or DDS: choose
+the format on the texture's **Export** tab, with a quality for WebP and JPEG.
+PNG, WebP and TGA keep transparency; JPEG does not. A cube map converts to
+six files, one for each face, or to one DDS file. See
+[`awd2gltf textures`](cli.md#textures) for what each format holds.
 
 Converted files are saved in `awd2gltf-out/` inside the folder (change it with
 `-o`), in the same subfolders as their sources: `models/ship.awd` becomes
@@ -176,6 +186,30 @@ but refuses both. The same goes for **Show in folder** on converted files and
 rendered sprites, which opens the file manager; such a server offers **Copy
 folder path** instead.
 
+## Particle effects
+
+The **Effects** tab of the file list holds Away3D particle effects. Opening
+one plays it in the view, drawn by awd2gltf itself: no Blender is needed.
+The right panel has two tabs:
+
+- **Frames**: the number of frames one run of the effect is cut into, their
+  size, and the margin around the particles (above 1 leaves room, below 1
+  comes closer). **Crop to the effect** trims every frame to what the
+  particles cover, with a padding; **Sprite sheet** also writes all frames
+  into one picture. **Render** draws the frames as PNG files with a clear
+  background into `<effect>_frames/` in the output folder. The bar shows the
+  frame being drawn and can cancel it; the frames then play at the top of the
+  tab, with a download of everything as a zip.
+- **File**: how long the effect runs, and its layers with their particle
+  count, blend mode and texture. A texture that was not found is named
+  (its particles are drawn as soft white dots), and so is anything in the
+  effect that the simulation does not know.
+
+An archive with more than one effect shows a list to choose from. Textures
+are looked for as [`awd2gltf particles`](cli.md#particles) does, by file
+name: in the archive, next to the effect, in the shown folder and its
+`textures/`, and in the `-t` folders.
+
 ## Command options
 
 | Option          | Default             | Meaning                               |
@@ -219,8 +253,8 @@ The page talks to a small JSON API, which scripts can use too:
 | `GET /api/state`                   | Version, the two folders, the output formats, the texture channels and whether another folder can be opened |
 | `GET /api/browse?path=`            | The folders inside a folder of this machine (the shown folder when `path` is empty), with its parent and a few starting places |
 | `POST /api/open`                   | Show another folder: `{"path": "/absolute/folder"}`. The path of a file opens its folder and returns the file in `select` |
-| `GET /api/files?kind=&q=&limit=`   | Listed files (`kind`: `model`, `texture` or empty for both) and counts |
-| `GET /api/info?path=`              | The `awd2gltf info --json` report of a file            |
+| `GET /api/files?kind=&q=&limit=`   | Listed files (`kind`: `model`, `texture`, `effect` or empty for all) and counts |
+| `GET /api/info?path=[&effect=]`    | The `awd2gltf info --json` report of a file; `effect` names one effect of an archive |
 | `GET /api/preview?path=[&options]` | A GLB of a model, for previews                         |
 | `GET /api/image?path=`             | A texture as PNG                                       |
 | `GET /api/file?path=[&download=1]` | A file from the shown folder or the output folder      |
@@ -229,6 +263,8 @@ The page talks to a small JSON API, which scripts can use too:
 | `POST /api/convert`                | Convert a file and return what was written             |
 | `GET /api/blender[?refresh=1]`     | Whether Blender was found, its version, whether the add-on is installed, and the render presets with their values |
 | `POST /api/render`                 | Start a sprite render and return its job               |
+| `GET /api/effect?path=[&options]`  | The frames of a particle effect as one PNG, for previews |
+| `POST /api/effect/render`          | Draw the frames of a particle effect and return the job |
 | `GET /api/jobs`                    | The latest jobs, oldest first                          |
 | `GET /api/job?id=`                 | One job: its state, progress and result                |
 | `POST /api/job/cancel`             | Stop a running job: `{"id": "..."}`                    |
@@ -311,6 +347,26 @@ It answers at once with a job, which `GET /api/job?id=` reports on until its
 
 `state` is `running`, `done`, `failed` (with `error`) or `cancelled`. A second
 render while one runs answers with status 409, as does opening another folder.
+
+`GET /api/effect` takes `frames` (1-120, default 32), `resolution` (32-512,
+default 256), `margin` and, for an archive, `effect`. The answer is one PNG
+with the frames in rows, left to right. Its `X-Effect` header describes it:
+
+```json
+{"frames": 32, "size": 256, "columns": 6, "duration": 1.0, "warnings": []}
+```
+
+`POST /api/effect/render` writes the frames as files, as
+[`awd2gltf particles`](cli.md#particles) does, and answers with a job like
+the one above (its `result` has `points` and `blend` set to `null`):
+
+```json
+{"path": "fx/explosion.awp", "frames": 30, "resolution": 256, "margin": 1.2,
+ "crop": true, "padding": 4, "sheet_columns": 6}
+```
+
+`frames` goes up to 1000 and `resolution` up to 4096 here; `sheet_columns`
+of 0 writes no sprite sheet, and `effect` names one effect of an archive.
 
 ## Working on the page
 

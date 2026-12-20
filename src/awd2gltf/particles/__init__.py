@@ -34,6 +34,7 @@ class EffectSource:
     path: Path
     archive: Path | None = None
     texture_dirs: list[Path] = field(default_factory=list)
+    member: str | None = None      # the effect's name inside the archive
 
     def find_texture(self, url: str) -> Image.Image | None:
         stem = os.path.splitext(url.replace("\\", "/").rsplit("/", 1)[-1])[0].lower()
@@ -98,15 +99,18 @@ def open_effect(path: str | os.PathLike, member: str | None = None,
                        f"({', '.join(members)})")
     with zipfile.ZipFile(path) as zf:
         effect = awp.loads(zf.read(chosen), base(chosen) if member else path.stem)
-    return EffectSource(effect=effect, path=path, archive=path, texture_dirs=dirs)
+    return EffectSource(effect=effect, path=path, archive=path, texture_dirs=dirs, member=chosen)
 
 
 def render(path: str | os.PathLike, out_dir: str | os.PathLike, *, frames: int = 30,
            resolution: int = 256, margin: float = 1.2, effect: str | None = None,
            texture_dirs: list[Path] | None = None, name: str | None = None,
            crop: bool = False, padding: int = 4, sheet_columns: int | None = None,
-           cancel: threading.Event | None = None) -> RenderResult:
-    """Render an effect to ``<name>_0001.png ...`` in ``out_dir``."""
+           cancel: threading.Event | None = None, progress=None) -> RenderResult:
+    """Render an effect to ``<name>_0001.png ...`` in ``out_dir``.
+
+    ``progress(done, frames)`` is called as the frames are drawn.
+    """
     from ..render import clean_frames, frame_name
 
     source = open_effect(path, effect, texture_dirs)
@@ -118,7 +122,7 @@ def render(path: str | os.PathLike, out_dir: str | os.PathLike, *, frames: int =
             raise Cancelled("cancelled")
 
     images, missing = render_frames(source.effect, source.find_texture, frames, resolution,
-                                    margin, cancel_check=check)
+                                    margin, cancel_check=check, progress=progress)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     clean_frames(out, name)

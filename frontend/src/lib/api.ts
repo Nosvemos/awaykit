@@ -1,7 +1,11 @@
 // The JSON API of `awd2gltf ui` (see docs/web-ui.md).
 
-export type Kind = 'model' | 'texture'
+export type Kind = 'model' | 'texture' | 'effect'
 export type Format = 'glb' | 'gltf' | 'obj'
+/** What an ATF texture can be written as. */
+export type PictureFormat = 'png' | 'webp' | 'jpeg' | 'tga' | 'dds'
+/** How the textures of a model can be stored. */
+export type TextureFormat = 'png' | 'webp' | 'jpeg'
 export type Origin = 'keep' | 'center' | 'base'
 
 export interface FileEntry {
@@ -13,7 +17,7 @@ export interface FileEntry {
 export interface Listing {
   files: FileEntry[]
   total: number
-  counts: { model: number; texture: number; atf: number }
+  counts: { model: number; texture: number; effect: number; atf: number }
 }
 
 export interface ServerState {
@@ -83,11 +87,50 @@ export interface TextureInfo {
   mode?: string
 }
 
-export type Info = ModelInfo | TextureInfo
+/** A particle effect: an .awp file, or a .zip archive that holds one or more. */
+export interface EffectInfo {
+  type: 'effect'
+  file: string
+  bytes: number
+  name: string
+  /** Seconds one run of the effect takes. */
+  duration: number
+  layers: { name: string; particles: number; texture: string; blend: string; found: boolean; unknown_nodes: string[] }[]
+  /** The effects of an archive, and the one these facts are of. */
+  effects?: string[]
+  effect?: string | null
+}
+
+export type Info = ModelInfo | TextureInfo | EffectInfo
+
+/** What the frames of an effect preview are: one picture, a grid filled row after row. */
+export interface EffectFrames {
+  frames: number
+  /** Width and height of one frame in pixels. */
+  size: number
+  columns: number
+  duration: number
+  warnings: string[]
+}
+
+export interface EffectRenderRequest {
+  path: string
+  effect?: string
+  frames: number
+  resolution: number
+  margin: number
+  crop: boolean
+  padding: number
+  sheet_columns?: number
+}
 
 export interface ConvertRequest {
   path: string
-  format: Format | 'png'
+  format: Format | PictureFormat
+  /** Quality of a WebP or JPEG picture made from an ATF texture, 1 to 100. */
+  quality?: number
+  texture_format?: TextureFormat
+  texture_quality?: number
   animations?: boolean
   clips?: string[]
   skip_nodes?: string[]
@@ -202,8 +245,17 @@ export const api = {
   /** Files of one kind, or of every kind when `kind` is empty. */
   files: (kind: Kind | '', q: string, limit = 2000) =>
     fetch(`api/files?${query({ kind, q, limit })}`).then(read<Listing>),
-  info: (path: string, signal?: AbortSignal) =>
-    fetch(`api/info?${query({ path })}`, { signal }).then(read<Info>),
+  info: (path: string, signal?: AbortSignal, effect?: string | null) =>
+    fetch(`api/info?${query(effect ? { path, effect } : { path })}`, { signal }).then(read<Info>),
+  /** The frames of an effect as one picture, with what the grid holds. */
+  effectFrames: async (path: string, options: { frames: number; resolution: number; margin: number; effect?: string | null }, signal?: AbortSignal) => {
+    const { effect, ...rest } = options
+    const response = await fetch(`api/effect?${query(effect ? { path, effect, ...rest } : { path, ...rest })}`, { signal })
+    if (!response.ok) return read<never>(response)
+    const facts = JSON.parse(response.headers.get('X-Effect') ?? '{}') as EffectFrames
+    return { ...facts, sheet: await response.blob() }
+  },
+  renderEffect: (body: EffectRenderRequest) => post<Job>('api/effect/render', body),
   convert: (body: ConvertRequest) => post<ConvertResult>('api/convert', body),
   /** The model as a GLB, built with the given conversion options. */
   previewUrl: (path: string, options: Partial<ConvertRequest> = {}) => {

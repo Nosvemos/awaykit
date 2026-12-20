@@ -1,19 +1,28 @@
-import { ArrowDownAZ, ArrowDownWideNarrow, Box, FolderClosed, Image, Layers, RefreshCw, Search, X } from 'lucide-react'
+import { ArrowDownAZ, ArrowDownWideNarrow, Box, FolderClosed, Image, Layers, RefreshCw, Search, Sparkles, X } from 'lucide-react'
 import { useEffect, useMemo, useRef } from 'react'
 import { baseName, bytes, count, dirName, extension } from '@/lib/format'
+import type { Kind } from '@/lib/api'
+import { PICTURE_FORMATS } from '@/lib/choices'
 import { sortedFiles, useApp, useSettings } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { PanelBar, Tip } from '@/components/kit'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 
-function KindTab({ kind, label, total }: { kind: 'model' | 'texture'; label: string; total?: number }) {
+const NAMES: Record<Kind, { many: string; none: string }> = {
+  model: { many: 'models', none: 'This folder has no .awd models.' },
+  texture: { many: 'textures', none: 'This folder has no .atf, .png or .jpg textures.' },
+  effect: { many: 'effects', none: 'This folder has no .awp particle effects, loose or in a .zip archive.' },
+}
+
+function KindTab({ kind, label, total }: { kind: Kind; label: string; total?: number }) {
   const active = useApp((s) => s.kind === kind)
   const setKind = useApp((s) => s.setKind)
   return (
     <button
       role="tab"
       aria-selected={active}
+      title={total === undefined ? undefined : `${count(total)} ${NAMES[kind].many}`}
       onClick={() => setKind(kind)}
       className={cn(
         'relative flex h-8 items-center gap-1.5 px-2 font-heading text-[0.9rem] font-semibold outline-none transition-colors focus-visible:bg-accent',
@@ -21,7 +30,6 @@ function KindTab({ kind, label, total }: { kind: 'model' | 'texture'; label: str
       )}
     >
       {label}
-      {total !== undefined && <span className="font-sans text-[0.78rem] font-normal text-muted-foreground">{count(total)}</span>}
       <span
         aria-hidden
         className={cn(
@@ -66,12 +74,16 @@ export function FileBrowser() {
 
   const convertible = kind === 'model' ? (listing?.counts.model ?? 0) : (listing?.counts.atf ?? 0)
   const noun = kind === 'model' ? 'model' : 'ATF texture'
+  const picture = useSettings((s) => s.picture.format)
+  const target = kind === 'texture' && picture !== 'png' ? ` to ${PICTURE_FORMATS.find((f) => f.value === picture)?.label}` : ''
+  const held = listing?.counts[kind]
   return (
     <section aria-label="Files" className="flex size-full flex-col bg-card">
       <PanelBar className="gap-0 px-1">
         <div role="tablist" className="flex">
           <KindTab kind="model" label="Models" total={listing?.counts.model} />
           <KindTab kind="texture" label="Textures" total={listing?.counts.texture} />
+          <KindTab kind="effect" label="Effects" total={listing?.counts.effect} />
         </div>
         <div className="ml-auto flex">
           <Tip label={sort === 'name' ? 'Sorted by name: sort by size' : 'Sorted by size: sort by name'}>
@@ -101,7 +113,7 @@ export function FileBrowser() {
             }
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') e.currentTarget.blur()
           }}
-          placeholder={kind === 'model' ? 'Search models' : 'Search textures'}
+          placeholder={held ? `Search ${count(held)} ${NAMES[kind].many}` : `Search ${NAMES[kind].many}`}
           aria-label="Search files"
           className="h-7 w-full rounded-[5px] border border-input/70 bg-field pr-8 pl-7 outline-none placeholder:text-muted-foreground/70 focus:border-ring focus:ring-2 focus:ring-ring/30 [&::-webkit-search-cancel-button]:hidden"
         />
@@ -114,16 +126,14 @@ export function FileBrowser() {
         )}
       </div>
 
-      <div ref={list} role="listbox" aria-label={kind === 'model' ? 'Models' : 'Textures'} className="min-h-0 flex-1 overflow-y-auto py-1">
+      <div ref={list} role="listbox" aria-label={NAMES[kind].many} className="min-h-0 flex-1 overflow-y-auto py-1">
         {listing && files.length === 0 && (
           <p className="px-4 py-6 text-center text-muted-foreground">
             {folderless
               ? 'No folder is open yet.'
               : query
                 ? `Nothing matches “${query}”.`
-                : kind === 'model'
-                  ? 'This folder has no .awd models.'
-                  : 'This folder has no .atf, .png or .jpg textures.'}
+                : NAMES[kind].none}
           </p>
         )}
         {groups.map((group) => (
@@ -138,7 +148,7 @@ export function FileBrowser() {
             )}
             {group.files.map((file) => {
               const active = file.path === selected
-              const Icon = file.kind === 'model' ? Box : extension(file.path) === 'atf' ? Layers : Image
+              const Icon = file.kind === 'model' ? Box : file.kind === 'effect' ? Sparkles : extension(file.path) === 'atf' ? Layers : Image
               return (
                 <button
                   key={file.path}
@@ -167,11 +177,13 @@ export function FileBrowser() {
         )}
       </div>
 
-      <div className="border-t border-seam p-1.5">
-        <Button variant="secondary" size="sm" className="w-full" disabled={!convertible} onClick={() => open('batch')}>
-          {!convertible && !query ? `Convert all ${noun}s…` : query ? `Convert the ${count(convertible)} matching ${noun}${convertible === 1 ? '' : 's'}…` : `Convert all ${count(convertible)} ${noun}${convertible === 1 ? '' : 's'}…`}
-        </Button>
-      </div>
+      {kind !== 'effect' && (
+        <div className="border-t border-seam p-1.5">
+          <Button variant="secondary" size="sm" className="w-full" disabled={!convertible} onClick={() => open('batch')}>
+            {!convertible && !query ? `Convert all ${noun}s${target}…` : query ? `Convert the ${count(convertible)} matching ${noun}${convertible === 1 ? '' : 's'}${target}…` : `Convert all ${count(convertible)} ${noun}${convertible === 1 ? '' : 's'}${target}…`}
+          </Button>
+        </div>
+      )}
     </section>
   )
 }
