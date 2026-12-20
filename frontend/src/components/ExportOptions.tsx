@@ -1,5 +1,6 @@
 import type { Origin } from '@/lib/api'
-import { FORMATS } from '@/lib/choices'
+import type { TextureFormat } from '@/lib/api'
+import { FORMATS, TEXTURE_FORMATS } from '@/lib/choices'
 import { useSettings } from '@/lib/store'
 import { NumberField, Row, Section, Segmented, SwitchRow, TextField } from '@/components/kit'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -29,6 +30,8 @@ export function ExportOptionsForm({ hiddenCount }: { hiddenCount?: number }) {
   const format = useSettings((s) => s.format)
   const setExport = useSettings((s) => s.setExport)
   const obj = format === 'obj'
+  // An OBJ material cannot name a WebP picture, so those textures stay PNG.
+  const stored = obj && options.textureFormat === 'webp' ? 'png' : options.textureFormat
   return (
     <>
       <Section title="Transform">
@@ -111,6 +114,40 @@ export function ExportOptionsForm({ hiddenCount }: { hiddenCount?: number }) {
             </SelectContent>
           </Select>
         </Row>
+        <Row label="Texture format" hint="What the textures of the model are stored as">
+          <Select value={stored} onValueChange={(v) => setExport({ textureFormat: v as TextureFormat })}>
+            <SelectTrigger size="sm" aria-label="Texture format" className="w-full bg-field px-2 text-[0.86rem] data-[size=sm]:h-6 dark:bg-field">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {TEXTURE_FORMATS.map((choice) => (
+                <SelectItem key={choice.value} value={choice.value} disabled={obj && choice.value === 'webp'}>
+                  {choice.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Row>
+        {stored !== 'png' && (
+          <NumberField
+            label="Texture quality"
+            value={options.textureQuality}
+            min={1}
+            max={100}
+            step={1}
+            digits={0}
+            onChange={(textureQuality) => setExport({ textureQuality })}
+          />
+        )}
+        {stored === 'webp' && (
+          <p className="text-[0.86rem] text-muted-foreground">
+            WebP textures make a much smaller file, which needs a viewer that knows EXT_texture_webp: Blender, three.js and Babylon.js do.
+          </p>
+        )}
+        {stored === 'jpeg' && <p className="text-[0.86rem] text-muted-foreground">Textures with transparent pixels stay PNG, so nothing is lost.</p>}
+        {obj && options.textureFormat === 'webp' && (
+          <p className="text-[0.86rem] text-muted-foreground">An OBJ material cannot name WebP textures: they are written as PNG.</p>
+        )}
       </Section>
     </>
   )

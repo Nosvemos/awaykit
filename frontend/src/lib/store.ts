@@ -12,10 +12,12 @@ import {
   type Kind,
   type Listing,
   type Origin,
+  type PictureFormat,
   type ServerState,
+  type TextureFormat,
 } from './api'
 import { listenToDesktop } from './desktop'
-import { baseName, bytes, extension } from './format'
+import { baseName, bytes, extension, kindOf } from './format'
 
 // --- settings: everything the page remembers between visits ----------------
 
@@ -38,6 +40,27 @@ export interface ExportOptions {
   markers: string
   /** Name patterns of the objects left out, separated by commas. */
   exclude: string
+  /** How the textures of the model are stored. */
+  textureFormat: TextureFormat
+  textureQuality: number
+}
+
+/** What an ATF texture is written as. */
+export interface PictureSettings {
+  format: PictureFormat
+  quality: number
+}
+
+/** How the frames of a particle effect are drawn. */
+export interface EffectSettings {
+  frames: number
+  resolution: number
+  margin: number
+  crop: boolean
+  padding: number
+  sheet: boolean
+  columns: number
+  backdrop: Backdrop
 }
 
 /** How Blender renders the sprites of a model. */
@@ -112,7 +135,20 @@ const defaults = {
     skipHidden: true,
     markers: '',
     exclude: '',
+    textureFormat: 'png',
+    textureQuality: 90,
   } as ExportOptions,
+  picture: { format: 'png', quality: 90 } as PictureSettings,
+  effect: {
+    frames: 30,
+    resolution: 256,
+    margin: 1.2,
+    crop: false,
+    padding: 4,
+    sheet: false,
+    columns: 6,
+    backdrop: 'dark',
+  } as EffectSettings,
   render: {
     preset: 'studio',
     frames: 36,
@@ -160,8 +196,10 @@ interface SettingsStore extends SettingsData {
   setRender: (patch: Partial<RenderSettings>) => void
   setView: (patch: Partial<ViewOptions>) => void
   setTexture: (patch: Partial<TextureOptions>) => void
+  setPicture: (patch: Partial<PictureSettings>) => void
+  setEffect: (patch: Partial<EffectSettings>) => void
   togglePanel: (panel: keyof Panels) => void
-  reset: (part?: 'export' | 'view' | 'render') => void
+  reset: (part?: 'export' | 'view' | 'render' | 'effect') => void
 }
 
 export const useSettings = create<SettingsStore>()(
@@ -173,9 +211,18 @@ export const useSettings = create<SettingsStore>()(
       setRender: (patch) => set((s) => ({ render: { ...s.render, ...patch } })),
       setView: (patch) => set((s) => ({ view: { ...s.view, ...patch } })),
       setTexture: (patch) => set((s) => ({ texture: { ...s.texture, ...patch } })),
+      setPicture: (patch) => set((s) => ({ picture: { ...s.picture, ...patch } })),
+      setEffect: (patch) => set((s) => ({ effect: { ...s.effect, ...patch } })),
       togglePanel: (panel) => set((s) => ({ panels: { ...s.panels, [panel]: !s.panels[panel] } })),
       // The recent folders are not a preference: a reset keeps them.
-      reset: (part) => set((s) => (part ? { [part]: defaults[part] } : { ...defaults, recent: s.recent })),
+      reset: (part) =>
+        set((s) =>
+          part === 'effect'
+            ? { effect: { ...defaults.effect, backdrop: s.effect.backdrop } } // the backdrop is how it is shown, not drawn
+            : part
+              ? { [part]: defaults[part] }
+              : { ...defaults, recent: s.recent },
+        ),
     }),
     {
       name: 'awd2gltf.settings',
@@ -190,6 +237,8 @@ export const useSettings = create<SettingsStore>()(
           render: { ...current.render, ...old.render },
           view: { ...current.view, ...old.view },
           texture: { ...current.texture, ...old.texture },
+          picture: { ...current.picture, ...old.picture },
+          effect: { ...current.effect, ...old.effect },
           panels: { ...current.panels, ...old.panels },
         }
       },
@@ -199,6 +248,14 @@ export const useSettings = create<SettingsStore>()(
 
 export const exportDefaults = defaults.export
 export const renderDefaults = defaults.render
+export const effectDefaults = defaults.effect
+
+/** How many options of an effect's frames differ from their defaults; the backdrop is not one. */
+export function changedEffectOptions(options: EffectSettings): number {
+  return (Object.keys(defaults.effect) as (keyof EffectSettings)[]).filter(
+    (key) => key !== 'backdrop' && options[key] !== defaults.effect[key],
+  ).length
+}
 
 /** How many render options differ from their defaults. */
 export function changedRenderOptions(options: RenderSettings): number {
@@ -248,7 +305,7 @@ export interface ViewerApi {
 
 export interface BatchState {
   kind: Kind
-  format: Format | 'png'
+  format: Format | PictureFormat
   total: number
   done: number
   converted: number
@@ -304,6 +361,8 @@ interface AppStore {
   renderError: string | null
   /** The clip the sprites play, or null for a still model. */
   renderClip: string | null
+  /** The effect shown of an archive that holds several; null for the one the server starts with. */
+  effectName: string | null
   /** What is being asked of Blender right now. */
   asking: 'open' | 'addon' | 'find' | null
 
@@ -316,6 +375,8 @@ interface AppStore {
   setKind: (kind: Kind) => void
   setQuery: (query: string) => void
   select: (path: string | null) => void
+  /** Show another effect of the open archive. */
+  setEffectName: (name: string) => void
   step: (delta: number) => void
   patch: (patch: Partial<AppStore>) => void
   toggleHidden: (id: string) => void
@@ -332,6 +393,8 @@ interface AppStore {
   loadBlender: (refresh?: boolean) => Promise<void>
   showRender: () => void
   render: () => Promise<void>
+  /** Draw the frames of the open particle effect. */
+  renderEffect: () => Promise<void>
   cancelRender: () => Promise<void>
   openInBlender: () => Promise<void>
   installAddon: () => Promise<void>
@@ -359,6 +422,7 @@ const sceneReset = {
   time: 0,
   renderClip: null,
   renderError: null,
+  effectName: null,
 }
 
 /** The export options that change how the model looks, as the server names them. */
@@ -366,7 +430,8 @@ export function previewOptions(
   options: ExportOptions,
   textures: Record<string, string | null> = {},
 ): Partial<ConvertRequest> {
-  const { animations: _animations, ...rest } = optionsOf(options)
+  // The view shows the model the same whatever its textures are stored as.
+  const { animations: _animations, texture_format: _format, texture_quality: _quality, ...rest } = optionsOf(options)
   return Object.keys(textures).length ? { ...rest, texture_overrides: textures } : rest
 }
 
@@ -377,12 +442,15 @@ export const nameList = (text: string) =>
     .map((name) => name.trim())
     .filter(Boolean)
 
-function optionsOf(options: ExportOptions): Partial<ConvertRequest> {
+/** `format` is the file the model goes into: an OBJ material cannot name WebP textures. */
+function optionsOf(options: ExportOptions, format?: Format): Partial<ConvertRequest> {
   const markers = nameList(options.markers)
   const exclude = nameList(options.exclude)
+  const stored = format === 'obj' && options.textureFormat === 'webp' ? 'png' : options.textureFormat
   return {
     ...(markers.length ? { markers } : {}),
     ...(exclude.length ? { exclude } : {}),
+    ...(stored === 'png' ? {} : { texture_format: stored, texture_quality: options.textureQuality }),
     animations: options.animations,
     textures: options.findTextures,
     scale: options.scale,
@@ -448,7 +516,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       })
       .catch(() => {})
     const wanted = hashPath()
-    if (wanted) set({ kind: extension(wanted) === 'awd' ? 'model' : 'texture' })
+    if (wanted) set({ kind: kindOf(wanted) })
     await get().loadFiles()
     if (wanted) get().select(wanted)
     // A link to another file, or the back button, opens that file.
@@ -485,14 +553,15 @@ export const useApp = create<AppStore>()((set, get) => ({
     history.replaceState(null, '', path ? `#${encodeURIComponent(path)}` : location.pathname)
     if (!path) return
     // A file opened from elsewhere brings the list to its own tab.
-    get().setKind(extension(path) === 'awd' ? 'model' : 'texture')
-    const request = (infoRequest = new AbortController())
-    api
-      .info(path, request.signal)
-      .then((info) => get().selected === path && set({ info }))
-      .catch((error: Error) => {
-        if (error.name !== 'AbortError' && get().selected === path) set({ infoError: error.message })
-      })
+    get().setKind(kindOf(path))
+    loadInfo(path, null)
+  },
+
+  setEffectName: (name) => {
+    const { selected, effectName } = get()
+    if (!selected || name === effectName) return
+    set({ effectName: name, infoError: null })
+    loadInfo(selected, name)
   },
 
   step: (delta) => {
@@ -542,7 +611,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       })
       history.replaceState(null, '', location.pathname)
       if (server.root) remember(server.root)
-      if (select) set({ kind: extension(select) === 'awd' ? 'model' : 'texture' })
+      if (select) set({ kind: kindOf(select) })
       await get().loadFiles()
       if (select) get().select(select)
       return true
@@ -566,9 +635,9 @@ export const useApp = create<AppStore>()((set, get) => ({
     const settings = useSettings.getState()
     let request: ConvertRequest
     if (info.type === 'awd') {
-      request = { ...modelRequest(selected), format: settings.format }
+      request = { ...modelRequest(selected, settings.format), format: settings.format }
     } else if (info.type === 'atf') {
-      request = { path: selected, format: 'png' }
+      request = { path: selected, ...pictureRequest(settings.picture) }
     } else {
       return
     }
@@ -599,9 +668,9 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   runBatch: async () => {
     const { kind, query } = get()
-    if (get().batch?.running) return
+    if (get().batch?.running || kind === 'effect') return
     const settings = useSettings.getState()
-    const format = kind === 'model' ? settings.format : 'png'
+    const format = kind === 'model' ? settings.format : settings.picture.format
     batchStopped = false
     const blank: BatchState = {
       kind, format, total: 0, done: 0, converted: 0, failed: [], running: true, current: '',
@@ -618,7 +687,7 @@ export const useApp = create<AppStore>()((set, get) => ({
       return
     }
     set({ batch: { ...blank, total: files.length } })
-    const options = kind === 'model' ? optionsOf(settings.export) : {}
+    const options = kind === 'model' ? optionsOf(settings.export, settings.format) : pictureRequest(settings.picture)
     for (const path of files) {
       if (batchStopped) break
       set((s) => ({ batch: s.batch && { ...s.batch, current: path } }))
@@ -694,6 +763,29 @@ export const useApp = create<AppStore>()((set, get) => ({
     }
   },
 
+  renderEffect: async () => {
+    const { selected, info, job, effectName } = get()
+    if (!selected || info?.type !== 'effect' || job?.state === 'running') return
+    const { effect } = useSettings.getState()
+    set({ renderError: null })
+    try {
+      const started = await api.renderEffect({
+        path: selected,
+        ...(effectName ? { effect: effectName } : {}),
+        frames: effect.frames,
+        resolution: effect.resolution,
+        margin: effect.margin,
+        crop: effect.crop,
+        padding: effect.padding,
+        ...(effect.sheet ? { sheet_columns: effect.columns } : {}),
+      })
+      set({ job: started })
+      void watch(started.id)
+    } catch (error) {
+      set({ renderError: (error as Error).message })
+    }
+  },
+
   cancelRender: async () => {
     const job = get().job
     if (job?.state !== 'running') return
@@ -739,11 +831,39 @@ export const useApp = create<AppStore>()((set, get) => ({
   open: (dialog) => set({ dialog }),
 }))
 
+/** Read what is inside a file; `effect` names one effect of an archive. */
+function loadInfo(path: string, effect: string | null) {
+  infoRequest?.abort()
+  const request = (infoRequest = new AbortController())
+  const current = () => useApp.getState().selected === path && useApp.getState().effectName === effect
+  api
+    .info(path, request.signal, effect)
+    .then((info) => current() && useApp.setState({ info }))
+    .catch((error: Error) => {
+      if (error.name !== 'AbortError' && current()) useApp.setState({ infoError: error.message })
+    })
+}
+
+/** The format an ATF texture is written as, with a quality where the format has one. */
+function pictureRequest(picture: PictureSettings): { format: PictureFormat; quality?: number } {
+  const lossy = picture.format === 'webp' || picture.format === 'jpeg'
+  return lossy ? { format: picture.format, quality: picture.quality } : { format: picture.format }
+}
+
+/** The tab of the properties panel that is on screen: an effect has no Export or Object tab. */
+export function shownTab(selected: string | null, tab: SideTab): SideTab {
+  if (!selected) return tab
+  const kind = kindOf(selected)
+  if (kind === 'effect') return tab === 'file' ? 'file' : 'render'
+  if (kind === 'texture') return tab === 'file' ? 'file' : 'export'
+  return tab
+}
+
 /** The open model with the options and choices an export of it would use. */
-function modelRequest(path: string): Omit<ConvertRequest, 'format'> {
+function modelRequest(path: string, format?: Format): Omit<ConvertRequest, 'format'> {
   const { info, nodes, hidden, textures, skippedClips } = useApp.getState()
   const settings = useSettings.getState()
-  const request: Omit<ConvertRequest, 'format'> = { path, ...optionsOf(settings.export) }
+  const request: Omit<ConvertRequest, 'format'> = { path, ...optionsOf(settings.export, format) }
   const clips = info?.type === 'awd' ? info.animations.map((a) => a.name) : []
   const kept = clips.filter((name) => !skippedClips[name])
   if (settings.export.animations && kept.length < clips.length) {
@@ -776,7 +896,7 @@ async function watch(id: string) {
     useApp.setState({ job })
     if (job.state === 'running') continue
     const app = useApp.getState()
-    const seen = useSettings.getState().panels.side && app.tab === 'render' && app.selected === job.path
+    const seen = useSettings.getState().panels.side && shownTab(app.selected, app.tab) === 'render' && app.selected === job.path
     if (!seen) {
       const name = baseName(job.path)
       const look = { label: 'Show', onClick: () => (app.select(job.path), app.showRender()) }

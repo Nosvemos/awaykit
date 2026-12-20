@@ -150,8 +150,8 @@ function Program({ blender }: { blender: BlenderState }) {
   )
 }
 
-/** The sprites of the last render of the open model. */
-function Sprites() {
+/** The frames of the last render of the open model or effect. */
+export function Sprites() {
   const job = useApp((s) => (s.job?.state === 'done' && s.job.path === s.selected ? s.job : null))
   const result = job?.result
   if (!job || !result) return null
@@ -311,16 +311,22 @@ export function RenderTab({ info }: { info: ModelInfo | null }) {
 /** The foot of the Render tab: the button, the progress of a running render and its result. */
 export function RenderBar() {
   const selected = useApp((s) => s.selected)
-  const isModel = useApp((s) => s.info?.type === 'awd')
+  const kind = useApp((s) => s.info?.type)
   const found = useApp((s) => s.blender?.found ?? false)
   const job = useApp((s) => s.job)
   const error = useApp((s) => s.renderError)
-  const render = useApp((s) => s.render)
+  const renderModel = useApp((s) => s.render)
+  const renderEffect = useApp((s) => s.renderEffect)
   const cancel = useApp((s) => s.cancelRender)
   const select = useApp((s) => s.select)
-  const frames = useSettings((s) => s.render.frames)
+  const modelFrames = useSettings((s) => s.render.frames)
+  const effectFrames = useSettings((s) => s.effect.frames)
   const output = useApp((s) => s.server?.output)
-  if (!isModel || !found) return null
+  // A model is rendered by Blender; the frames of an effect are drawn by awd2gltf itself.
+  const effect = kind === 'effect'
+  if (!effect && (kind !== 'awd' || !found)) return null
+  const frames = effect ? effectFrames : modelFrames
+  const render = effect ? renderEffect : renderModel
   const running = job?.state === 'running'
   const mine = job?.path === selected
   const again = mine && job?.state === 'done'

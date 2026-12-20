@@ -17,6 +17,15 @@ All notable changes to this project are documented here. The format follows
   transparent pixels stays PNG when JPEG is asked for.
 - Blender: a file's sky box becomes the world of the scene, in the import
   add-on (an option) and in `awd2gltf open`.
+- Web interface: particle effects. A third tab lists the `.awp` effects of
+  the folder and the archives that hold one. An effect plays in the view,
+  shows its layers and textures, and its frames are drawn as PNG files or a
+  sprite sheet from the page, with progress and a download.
+- Web interface: the format of converted ATF textures (PNG, WebP, JPEG, TGA
+  or DDS) and of the textures inside converted models (PNG, WebP or JPEG),
+  each with a quality.
+- Desktop application: it is offered for `.atf` and `.awp` files as well as
+  `.awd` files.
 - Skeletons and skeleton animations: joint indices and weights, skeleton,
   pose, skeleton animation, animation set and animator blocks. A skeleton
   becomes a glTF skin under an armature node, and every skeleton clip one

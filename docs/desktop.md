@@ -29,10 +29,10 @@ issue](https://github.com/Nosvemos/awd2gltf/issues) if one misbehaves.
   that was open last.
 - **File › Open a folder** (<kbd>Ctrl</kbd> <kbd>O</kbd>) shows the system's
   folder dialog.
-- A folder or a file dropped on the window is opened. So is an `.awd` file
-  opened with the application: the installer offers awd2gltf for that file
-  type, and a second start hands its file to the window that is already
-  open.
+- A folder or a file dropped on the window is opened. So is a model
+  (`.awd`), a texture (`.atf`) or a particle effect (`.awp`) opened with the
+  application: the installer offers awd2gltf for these file types, and a
+  second start hands its file to the window that is already open.
 - **Show in folder** on converted files and rendered sprites opens the file
   manager there.
 - Links to other sites open in the system's browser.

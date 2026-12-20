@@ -53,6 +53,19 @@ def test_the_page_is_trusted_on_this_machine_only():
     assert config["app"]["security"]["capabilities"] == ["main"]
 
 
+def test_the_application_is_offered_for_files_the_page_can_show():
+    from awd2gltf.server import LISTED
+
+    config = json.loads(read(TAURI / "tauri.conf.json"))
+    offered = [ext for kind in config["bundle"]["fileAssociations"] for ext in kind["ext"]]
+    assert sorted(offered) == ["atf", "awd", "awp"]
+    assert all(f".{ext}" in LISTED for ext in offered)
+    # a file opened with the application reaches the page as a path it accepts
+    pickers = read(DESKTOP.parent / "frontend/src/components/Pickers.tsx")
+    openable = re.search(r"OPENABLE = \[([^\]]+)\]", pickers).group(1)
+    assert all(f"'{ext}'" in openable for ext in offered)
+
+
 def test_the_packed_backend_carries_the_files_read_at_run_time():
     spec = read(DESKTOP / "backend" / "awd2gltf-backend.spec")
     assert 'data("web", "**/*")' in spec

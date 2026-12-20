@@ -26,7 +26,7 @@
     ],
     "category": "GraphicsAndDesign",
     "shortDescription": "Convert Away3D AWD models to glTF",
-    "longDescription": "Browse a folder of Away3D models, look at them in 3D, convert them to glTF, GLB or OBJ, render sprites with Blender and decode ATF textures.",
+    "longDescription": "Browse a folder of Away3D models, look at them in 3D, convert them to glTF, GLB or OBJ, render sprites with Blender, decode ATF textures and play Away3D particle effects.",
     "copyright": "Copyright (c) Nosvemos",
     "license": "MIT",
     "homepage": "https://github.com/Nosvemos/awd2gltf",
@@ -35,6 +35,18 @@
         "ext": ["awd"],
         "name": "Away3D model",
         "description": "Away3D model",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["atf"],
+        "name": "ATF texture",
+        "description": "Adobe Texture Format picture",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["awp"],
+        "name": "Away3D particle effect",
+        "description": "Away3D particle effect",
         "role": "Viewer"
       }
     ]

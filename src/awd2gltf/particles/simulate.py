@@ -508,11 +508,13 @@ def _to_rgba8(canvas):
 
 
 def render_frames(effect: awp.Effect, find_texture, frames: int = 30, resolution: int = 256,
-                  margin: float = 1.2, cancel_check=None) -> tuple[list[Image.Image], list[str]]:
+                  margin: float = 1.2, cancel_check=None,
+                  progress=None) -> tuple[list[Image.Image], list[str]]:
     """Simulate ``effect`` and draw ``frames`` evenly spaced RGBA frames.
 
     ``find_texture(url)`` returns a layer's texture as a PIL image, or None
     (a white square is used instead and the URL is reported as missing).
+    ``progress(done, frames)`` is called after each frame.
     Returns the frames and the missing texture URLs.
     """
     if not isinstance(frames, int) or not 1 <= frames <= 1000:
@@ -586,4 +588,6 @@ def render_frames(effect: awp.Effect, find_texture, frames: int = 30, resolution
                 arr = np.asarray(spr, np.float32) / 255.0
                 _composite(canvas, arr, half + x * scale, half - y * scale, additive)
         images.append(Image.fromarray(_to_rgba8(canvas), "RGBA"))
+        if progress:
+            progress(len(images), frames)
     return images, list(tex.missing)

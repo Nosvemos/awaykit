@@ -140,6 +140,12 @@ result = particles.render("explosion.awp", "frames/", frames=30, resolution=256,
                           crop=True, sheet_columns=6)
 ```
 
+`result.frames` are the written files, `result.sheet` the sprite sheet and
+`result.warnings` the textures that were not found. `effect=` names
+one effect of an archive, `progress=` is called with the number of frames
+drawn and the total after each frame, and a `threading.Event` passed as
+`cancel=` stops the drawing.
+
 ## Describing files
 
 ```python

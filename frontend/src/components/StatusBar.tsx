@@ -1,6 +1,6 @@
 import { Folder, LoaderCircle } from 'lucide-react'
 import { actions } from '@/lib/actions'
-import { baseName, bytes, count } from '@/lib/format'
+import { baseName, bytes, count, num } from '@/lib/format'
 import { useApp } from '@/lib/store'
 import { cn } from '@/lib/utils'
 
@@ -31,6 +31,7 @@ export function StatusBar() {
       {listing && (
         <span className="hidden shrink-0 sm:inline">
           {count(listing.counts.model)} models, {count(listing.counts.texture)} textures
+          {listing.counts.effect > 0 && `, ${count(listing.counts.effect)} effects`}
         </span>
       )}
       {selected && info && (
@@ -38,7 +39,9 @@ export function StatusBar() {
           <span className="mr-2 text-foreground">{baseName(selected)}</span>
           {info.type === 'awd'
             ? `AWD ${info.version}, ${count(info.triangles)} triangles, ${bytes(info.bytes)}`
-            : `${info.format}, ${info.width} × ${info.height}, ${bytes(info.bytes)}`}
+            : info.type === 'effect'
+              ? `Particle effect, ${count(info.layers.length)} layer${info.layers.length === 1 ? '' : 's'}, ${num(info.duration, 2)} s, ${bytes(info.bytes)}`
+              : `${info.format}, ${info.width} × ${info.height}, ${bytes(info.bytes)}`}
         </span>
       )}
       <span className="ml-auto flex shrink-0 items-center gap-4">

@@ -10,7 +10,7 @@ import { Tip } from '@/components/kit'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
-const OPENABLE = ['awd', 'atf', 'png', 'jpg', 'jpeg']
+const OPENABLE = ['awd', 'atf', 'png', 'jpg', 'jpeg', 'awp', 'zip']
 const field =
   'h-7 w-full rounded-[5px] border border-input/70 bg-field px-2 outline-none placeholder:text-muted-foreground/70 focus:border-ring focus:ring-2 focus:ring-ring/30'
 const row =

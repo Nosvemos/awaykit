@@ -3,6 +3,7 @@ import http.client
 import io
 import json
 import struct
+import time
 import zipfile
 from urllib.parse import quote
 
@@ -63,7 +64,7 @@ def test_files_lists_models_and_textures_with_counts(workspace):
     app = App(workspace)
     listing = app.files("model")
     assert [f["path"] for f in listing["files"]] == ["models/broken.awd", "models/quad.awd"]
-    assert listing["counts"] == {"model": 2, "texture": 2, "atf": 1}
+    assert listing["counts"] == {"model": 2, "texture": 2, "effect": 0, "atf": 1}
     textures = app.files("texture")
     assert {f["path"] for f in textures["files"]} == {"models/quad_diffuse.png", "textures/panel.atf"}
     assert app.files("model", "QUAD")["total"] == 1
@@ -565,3 +566,114 @@ def test_convert_takes_a_texture_format(server, workspace):
     assert convert(server, "models/quad.awd", texture_format="gif")[0] == 400
     assert convert(server, "models/quad.awd", texture_quality="high")[0] == 400
     assert convert(server, "models/quad.awd", format="obj", texture_format="webp")[0] == 400
+
+
+# --- particle effects ----------------------------------------------------------
+
+def _effects(workspace):
+    """A loose effect, an archive of one with its texture, one of two, and a plain archive."""
+    from tests.builders import effect_json
+
+    def archive(name, files):
+        with zipfile.ZipFile(workspace / "fx" / name, "w") as zf:
+            for member, data in files.items():
+                zf.writestr(member, data)
+
+    spark = io.BytesIO()
+    Image.new("RGBA", (8, 8), (255, 200, 40, 255)).save(spark, "PNG")
+    (workspace / "fx").mkdir()
+    (workspace / "fx" / "lonely.awp").write_text(effect_json("gone.png"))
+    archive("boom.zip", {"boom.awp": effect_json("spark.png"), "spark.png": spark.getvalue()})
+    archive("pack.zip", {"a.awp": effect_json(), "more/b.awp": effect_json()})
+    archive("photos.zip", {"readme.txt": "no effect in here"})
+    (workspace / "fx" / "torn.zip").write_bytes(b"PK not an archive")
+
+
+def _finished(server, job):
+    for _ in range(200):
+        job = call(server, "GET", f"/api/job?id={job['id']}")[1]
+        if job["state"] != "running":
+            return job
+        time.sleep(0.05)
+    raise AssertionError("the job did not end")
+
+
+def test_effects_are_listed(server, workspace):
+    _effects(workspace)
+    listing = call(server, "GET", "/api/files?kind=effect")[1]
+    assert [f["path"] for f in listing["files"]] == ["fx/boom.zip", "fx/lonely.awp", "fx/pack.zip"]
+    assert listing["counts"]["effect"] == 3
+    # An archive that gets an effect later is seen again.
+    with zipfile.ZipFile(workspace / "fx" / "photos.zip", "a") as zf:
+        zf.writestr("late.awp", "{}")
+    server.RequestHandlerClass.app._listing = None
+    assert call(server, "GET", "/api/files?kind=effect")[1]["total"] == 4
+
+
+def test_info_of_an_effect(server, workspace):
+    _effects(workspace)
+    info = call(server, "GET", "/api/info?path=fx/boom.zip")[1]
+    assert info["type"] == "effect" and info["effect"] == "boom.awp" and info["duration"] > 0
+    assert info["layers"][0]["found"] is True and info["file"] == "fx/boom.zip"
+    assert call(server, "GET", "/api/info?path=fx/lonely.awp")[1]["layers"][0]["found"] is False
+    # Of several effects the first is shown until another is asked for.
+    pack = call(server, "GET", "/api/info?path=fx/pack.zip")[1]
+    assert pack["effects"] == ["a.awp", "more/b.awp"] and pack["effect"] == "a.awp"
+    assert call(server, "GET", "/api/info?path=fx/pack.zip&effect=more/b.awp")[1]["name"] == "b"
+    assert call(server, "GET", "/api/info?path=fx/pack.zip&effect=c")[0] == 400
+
+
+def test_effect_preview_is_one_picture_of_its_frames(server, workspace):
+    _effects(workspace)
+    response, body = call(server, "GET", "/api/effect?path=fx/boom.zip&frames=5&resolution=32",
+                          raw=True)
+    facts = json.loads(response.getheader("X-Effect"))
+    assert response.status == 200 and response.getheader("Content-Type") == "image/png"
+    assert facts == {"frames": 5, "size": 32, "columns": 3, "duration": facts["duration"],
+                     "warnings": []}
+    sheet = Image.open(io.BytesIO(body))
+    assert sheet.size == (96, 64) and sheet.getbbox() is not None
+    assert sheet.crop((64, 32, 96, 64)).getbbox() is None       # the sixth place is empty
+    again = call(server, "GET", "/api/effect?path=fx/boom.zip&frames=5&resolution=32", raw=True)
+    assert again[1] == body
+    response, _ = call(server, "GET", "/api/effect?path=fx/lonely.awp&frames=2&resolution=32",
+                       raw=True)
+    assert json.loads(response.getheader("X-Effect"))["warnings"] == ["texture not found: gone.png"]
+    for query in ("path=fx/boom.zip&frames=0", "path=fx/boom.zip&frames=many",
+                  "path=fx/boom.zip&resolution=4096", "path=fx/boom.zip&margin=nan",
+                  "path=models/quad.awd"):
+        assert call(server, "GET", f"/api/effect?{query}")[0] == 400, query
+
+
+def test_effect_frames_are_drawn_as_a_job(server, workspace):
+    _effects(workspace)
+    status, job = call(server, "POST", "/api/effect/render", {
+        "path": "fx/boom.zip", "frames": 4, "resolution": 48, "sheet_columns": 2, "crop": True})
+    assert status == 200 and job["kind"] == "render" and job["path"] == "fx/boom.zip"
+    job = _finished(server, job)
+    assert job["state"] == "done" and job["done"] == job["total"] == 4, job
+    result = job["result"]
+    out = workspace / "awd2gltf-out" / "fx" / "boom_frames"
+    assert result["ref"] == "@out/fx/boom_frames" and result["name"] == "boom"
+    assert result["frames"][0] == "@out/fx/boom_frames/boom_0001.png" and len(result["frames"]) == 4
+    assert result["sheet"] == "@out/fx/boom_frames/boom_sheet.png" and (out / "boom_sheet.png").is_file()
+    assert result["size"] == list(Image.open(out / "boom_0001.png").size)
+    assert result["size"][0] <= 48 and result["points"] is None and result["blend"] is None
+    # One effect of an archive that holds several, with a texture that is missing.
+    job = _finished(server, call(server, "POST", "/api/effect/render", {
+        "path": "fx/pack.zip", "effect": "more/b.awp", "frames": 1, "resolution": 32})[1])
+    assert job["result"]["name"] == "b" and job["result"]["sheet"] is None
+    assert (workspace / "awd2gltf-out" / "fx" / "b_frames" / "b_0001.png").is_file()
+    job = _finished(server, call(server, "POST", "/api/effect/render", {
+        "path": "fx/lonely.awp", "frames": 1, "resolution": 32})[1])
+    assert job["warnings"] == ["texture not found: gone.png"]
+
+
+def test_effect_render_refuses(server, workspace):
+    _effects(workspace)
+    for body in ({"path": "models/quad.awd"}, {"path": "fx/boom.zip", "frames": 0},
+                 {"path": "fx/boom.zip", "resolution": 8}, {"path": "fx/boom.zip", "frames": 2.5},
+                 {"path": "fx/boom.zip", "effect": 3}, {"path": "fx/boom.zip", "effect": "nope"},
+                 {"path": "fx/boom.zip", "padding": -1}, {"path": "fx/boom.zip", "margin": "wide"}):
+        assert call(server, "POST", "/api/effect/render", body)[0] == 400, body
+    assert call(server, "POST", "/api/effect/render", {"path": "fx/none.awp"})[0] == 404

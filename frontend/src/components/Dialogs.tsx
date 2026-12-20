@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { REPOSITORY } from '@/lib/actions'
 import { count } from '@/lib/format'
 import { SHORTCUTS } from '@/lib/shortcuts'
-import { FORMATS } from '@/lib/choices'
+import { FORMATS, PICTURE_FORMATS } from '@/lib/choices'
 import { changedExportOptions, useApp, useSettings } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { NumberField, Row, Section, Segmented, SwitchRow } from '@/components/kit'
@@ -341,7 +341,11 @@ export function BatchDialog() {
   const changed = changedExportOptions(options)
   const total = kind === 'model' ? (listing?.counts.model ?? 0) : (listing?.counts.atf ?? 0)
   const noun = kind === 'model' ? 'model' : 'ATF texture'
-  const target = kind === 'model' ? (FORMATS.find((f) => f.value === format)?.label ?? format) : 'PNG'
+  const picture = useSettings((s) => s.picture.format)
+  const target =
+    kind === 'model'
+      ? (FORMATS.find((f) => f.value === format)?.label ?? format)
+      : (PICTURE_FORMATS.find((f) => f.value === picture)?.label ?? picture)
 
   // With the question turned off, opening the dialog starts the work.
   useEffect(() => {

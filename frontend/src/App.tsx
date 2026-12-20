@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { usePanelRef } from 'react-resizable-panels'
 import { actions } from '@/lib/actions'
 import { desktop } from '@/lib/desktop'
-import { baseName, count, extension } from '@/lib/format'
+import { baseName, count, kindOf } from '@/lib/format'
 import { useApp, useSettings, type Panels, type ViewDirection } from '@/lib/store'
 import { useThemeClass } from '@/lib/theme'
 import { CommandPalette } from '@/components/CommandPalette'
@@ -21,6 +21,7 @@ import { Kbd } from '@/components/ui/kbd'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { EffectView } from '@/components/viewport/EffectView'
 import { TextureView } from '@/components/viewport/TextureView'
 import { Viewport } from '@/components/viewport/Viewport'
 
@@ -130,11 +131,24 @@ function usePanel(panel: keyof Panels) {
   return { panelRef: ref, onResize, collapsible: true, collapsedSize: 0 }
 }
 
+/** "12 models, 40 textures and 3 effects are", leaving out what the folder has none of. */
+function contents(counts: { model: number; texture: number; effect: number }): string {
+  const parts = [
+    [counts.model, 'model'],
+    [counts.texture, 'texture'],
+    [counts.effect, 'particle effect'],
+  ]
+    .filter(([total]) => total)
+    .map(([total, noun]) => `${count(total as number)} ${noun}${total === 1 ? '' : 's'}`)
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]
+  return `${list} ${parts.length === 1 && list.startsWith('1 ') ? 'is' : 'are'}`
+}
+
 function Welcome() {
   const offline = useApp((s) => s.offline)
   const listing = useApp((s) => s.listing)
   const server = useApp((s) => s.server)
-  const empty = listing !== null && listing.counts.model + listing.counts.texture === 0
+  const empty = listing !== null && listing.counts.model + listing.counts.texture + listing.counts.effect === 0
   const recent = useSettings((s) => s.recent).filter((path) => path !== server?.root)
   const openFolder = useApp((s) => s.openFolder)
   const folders = server?.switchable && (
@@ -188,9 +202,9 @@ function Welcome() {
           </>
         ) : empty ? (
           <>
-            <h1 className="mt-4 font-heading text-xl font-semibold">No models or textures here</h1>
+            <h1 className="mt-4 font-heading text-xl font-semibold">Nothing to open here</h1>
             <p className="mt-1.5 text-white/65">
-              <span className="break-all">{server?.root}</span> holds no .awd, .atf, .png or .jpg files.{' '}
+              <span className="break-all">{server?.root}</span> holds no models (.awd), textures (.atf, .png, .jpg) or particle effects (.awp).{' '}
               {server?.switchable ? (
                 'Open the folder that holds your models.'
               ) : (
@@ -206,7 +220,7 @@ function Welcome() {
             <h1 className="mt-4 font-heading text-xl font-semibold">Choose a file to open</h1>
             <p className="mt-1.5 text-white/65">
               {listing
-                ? `${count(listing.counts.model)} models and ${count(listing.counts.texture)} textures are in this folder. Pick one from the list to look at it and convert it.`
+                ? `${contents(listing.counts)} in this folder. Pick one from the list to look at it and convert it.`
                 : 'Reading the folder…'}
             </p>
             <p className="mt-5 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-white/55">
@@ -233,10 +247,19 @@ function Stage() {
   const selected = useApp((s) => s.selected)
   const showTimeline = useSettings((s) => s.panels.timeline)
   if (!selected) return <Welcome />
-  const model = extension(selected) === 'awd'
+  const kind = kindOf(selected)
+  const model = kind === 'model'
   return (
     <div className="flex size-full flex-col">
-      <div className="min-h-0 flex-1">{model ? <Viewport path={selected} /> : <TextureView key={selected} path={selected} />}</div>
+      <div className="min-h-0 flex-1">
+        {model ? (
+          <Viewport path={selected} />
+        ) : kind === 'effect' ? (
+          <EffectView key={selected} path={selected} />
+        ) : (
+          <TextureView key={selected} path={selected} />
+        )}
+      </div>
       {model && showTimeline && <Timeline />}
     </div>
   )
@@ -251,7 +274,7 @@ function Side() {
       </div>
     )
   }
-  if (extension(selected) !== 'awd') return <Properties />
+  if (kindOf(selected) !== 'model') return <Properties />
   return (
     <ResizablePanelGroup orientation="vertical">
       <ResizablePanel id="outliner" defaultSize="34%" minSize={90}>
@@ -324,7 +347,7 @@ export default function App() {
   useThemeClass()
   const compact = useSyncExternalStore(watchNarrow, () => narrow.matches)
   const selected = useApp((s) => s.selected)
-  const isModel = selected !== null && extension(selected) === 'awd'
+  const isModel = selected !== null && kindOf(selected) === 'model'
 
   useEffect(() => {
     void useApp.getState().boot()

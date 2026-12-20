@@ -1,5 +1,6 @@
 // Things the menus, the command palette and the keyboard all do.
 import { desktop } from './desktop'
+import { kindOf } from './format'
 import { useApp, useSettings, type Shading } from './store'
 
 export const SHADINGS: Shading[] = ['textured', 'solid', 'wireframe', 'normals']
@@ -7,7 +8,10 @@ export const REPOSITORY = 'https://github.com/Nosvemos/awd2gltf'
 
 export const actions = {
   convert: () => void useApp.getState().convert(),
-  batch: () => useApp.getState().open('batch'),
+  batch: () => {
+    // Effects are drawn one at a time: there is no batch of them.
+    if (useApp.getState().kind !== 'effect') useApp.getState().open('batch')
+  },
   refresh: () => void useApp.getState().loadFiles(),
   showRender: () => useApp.getState().showRender(),
   openInBlender: () => void useApp.getState().openInBlender(),
@@ -41,7 +45,8 @@ export const actions = {
   showAll: () => useApp.getState().patch({ hidden: {} }),
   togglePlay: () => {
     const state = useApp.getState()
-    if (state.clips.length) state.patch({ playing: !state.playing })
+    const effect = state.selected !== null && kindOf(state.selected) === 'effect'
+    if (state.clips.length || effect) state.patch({ playing: !state.playing })
   },
   rewind: () => {
     const state = useApp.getState()
