@@ -26,15 +26,47 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
 
       - name: Install ruff
         run: python -m pip install "ruff==0.17.6"
 
-      # Blocking gate: the full rule set configured in pyproject.toml.
       - name: Ruff
         run: ruff check --output-format=github .
+
+  frontend:
+    name: Web UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      # Type-checks and builds into src/awd2gltf/web/.
+      - name: Build
+        run: npm run build
+
+      - name: Check the page has every file it asks for
+        working-directory: src/awd2gltf/web
+        run: |
+          for file in $(grep -o 'assets/[^"]*' index.html); do
+            test -s "$file" || { echo "::error::index.html asks for $file, which is missing"; exit 1; }
+          done
 
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
@@ -43,15 +75,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows is the primary platform (Steam Blender path, msvcrt locking);
-        # Linux keeps the POSIX (fcntl) code path covered.
-        os: [windows-latest]
-        python-version: ["3.10", "3.12", "3.14"]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.14"]
         include:
           - os: ubuntu-latest
-            python-version: "3.10"
-          - os: ubuntu-latest
-            python-version: "3.14"
+            python-version: "3.12"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,20 +91,51 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
+          cache-dependency-path: pyproject.toml
 
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-dev.txt
+      - name: Install the package
+        run: python -m pip install ".[dev]"
 
-      - name: Byte-compile Blender scripts (bpy is not importable outside Blender)
-        run: python -m compileall -q do3d/blender
+      # The Blender scripts run inside Blender, where `bpy` exists; here they
+      # are only byte-compiled to catch syntax errors.
+      - name: Byte-compile the Blender scripts
+        run: python -m compileall -q src/awd2gltf/blender
 
-      - name: CLI smoke test
-        run: python -m do3d --help
+      - name: Command line smoke test
+        run: awd2gltf --version
 
       - name: Run tests
-        run: python -m pytest
+        run: python -m pytest --cov --cov-report=term
+
+  package:
+    name: Build the package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build the sdist and wheel
+        run: |
+          python -m pip install build
+          python -m build
+
+      - name: Check the wheel holds the web UI and the Blender script
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          for needed in ("awd2gltf/web/index.html", "awd2gltf/web/assets/app.js",
+                         "awd2gltf/web/assets/index.css", "awd2gltf/blender/render_turntable.py"):
+              assert needed in names, needed
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
