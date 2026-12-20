@@ -18,10 +18,13 @@ Each block is ``u32 id, u8 namespace, u8 type, u8 flags, u32 length`` followed b
 properties to float64; 0x8 marks a compressed block (0x10: LZMA, else zlib).
 
 Supported block types: 1 TriangleGeometry, 11 Primitive, 22 Container,
-23 MeshInstance, 81 Material, 82 BitmapTexture, 101/102/103 skeleton, pose and
-skeleton animation, 111/112 vertex pose/animation clips, 113 AnimationSet,
-122 Animator and 255 Metadata. Everything else (lights, cameras, ...) is read
-past and counted in :attr:`Scene.skipped`.
+23 MeshInstance, 31 SkyBox, 41 Light, 42 Camera, 43 TextureProjector,
+51 LightPicker, 81 Material, 82 BitmapTexture, 83 CubeTexture, 91 effect
+method, 92 shadow method, 101/102/103 skeleton, pose and skeleton animation,
+111/112 vertex pose/animation clips, 113 AnimationSet, 121 UV animation,
+122 Animator, 253 Command and 255 Metadata. Anything else, and any block of
+the scene's extras (lights, cameras, sky boxes, methods, UV animations) that
+cannot be read, is passed over and counted in :attr:`Scene.skipped`.
 """
 from __future__ import annotations
 
@@ -36,15 +39,25 @@ import numpy as np
 from ..errors import AwdError
 from . import primitives
 from .model import (
+    BLEND_MODES,
+    CUBE_FACES,
+    Camera,
+    CubeTexture,
     Geometry,
     Joint,
+    Light,
+    LightPicker,
     Material,
+    Method,
     Node,
     Scene,
     Skeleton,
     SkeletonClip,
+    SkyBox,
     SubGeometry,
     Texture,
+    TextureProjector,
+    UVClip,
     VertexClip,
 )
 
@@ -59,15 +72,25 @@ T_GEOMETRY = 1
 T_PRIMITIVE = 11
 T_CONTAINER = 22
 T_MESH = 23
+T_SKYBOX = 31
+T_LIGHT = 41
+T_CAMERA = 42
+T_PROJECTOR = 43
+T_LIGHT_PICKER = 51
 T_MATERIAL = 81
 T_TEXTURE = 82
+T_CUBE_TEXTURE = 83
+T_METHOD = 91
+T_SHADOW_METHOD = 92
 T_SKELETON = 101
 T_SKELETON_POSE = 102
 T_SKELETON_CLIP = 103
 T_POSE = 111
 T_CLIP = 112
 T_ANIMATION_SET = 113
+T_UV_CLIP = 121
 T_ANIMATOR = 122
+T_COMMAND = 253
 T_NAMESPACE = 254
 T_METADATA = 255
 
@@ -77,6 +100,19 @@ S_JOINT_INDICES, S_JOINT_WEIGHTS = 6, 7
 
 #: animator types
 ANIMATOR_SKELETON, ANIMATOR_VERTEX = 1, 2
+
+#: camera lens types
+LENS_PERSPECTIVE, LENS_ORTHOGRAPHIC, LENS_OFF_CENTRE = 5001, 5002, 5003
+
+#: method types that stand for a shared block, and those this library uses
+METHOD_SHARED, METHOD_SHARED_SHADOW = 999, 998
+METHOD_LIGHT_MAP_DIFFUSE, METHOD_LIGHT_MAP = 54, 404
+METHOD_COLOR_TRANSFORM, METHOD_ALPHA_MASK = 402, 407
+BLEND_MULTIPLY = 10
+
+#: blocks a scene can do without: one that cannot be read is passed over
+OPTIONAL = frozenset({T_SKYBOX, T_LIGHT, T_CAMERA, T_PROJECTOR, T_LIGHT_PICKER,
+                      T_CUBE_TEXTURE, T_METHOD, T_SHADOW_METHOD, T_UV_CLIP, T_COMMAND})
 
 # stream element types -> numpy dtype
 _DTYPES = {1: "<i1", 2: "<i2", 3: "<i4", 4: "<u1", 5: "<u2", 6: "<u4",
@@ -506,11 +542,43 @@ def _parse_node(block_id: int, data: bytes, wide: bool, mesh: bool) -> Node:
     return node
 
 
+def _method_values(props: dict[int, bytes]) -> dict[int, float | int | bool]:
+    """The properties of a method: block ids, numbers, counts, colours, switches."""
+    values: dict[int, float | int | bool] = {}
+    for key in props:
+        if 100 < key < 200:
+            values[key] = _prop_float(props, key, 0.0)
+        elif 700 < key < 800:
+            values[key] = _prop_bool(props, key, False)
+        elif key < 700 and (number := _prop_uint(props, key)) is not None:
+            values[key] = number
+    return values
+
+
+def _parse_methods(r: _Reader, count: int) -> list[Method]:
+    """``u16 type, properties, attributes`` for each method of a material."""
+    methods = []
+    for _ in range(count):
+        kind = r.u16()
+        methods.append(Method(kind=kind, values=_method_values(r.properties())))
+        r.skip_properties()
+    return methods
+
+
+def _parse_shared_method(data: bytes, shadow: bool) -> Method:
+    """``name, [u32 light,] u16 type, properties``: an effect or shadow method block."""
+    r = _Reader(data)
+    name = r.string()
+    light = r.u32() if shadow else None
+    kind = r.u16()
+    return Method(kind=kind, name=name, values=_method_values(r.properties()), light_id=light)
+
+
 def _parse_material(block_id: int, data: bytes) -> Material:
     r = _Reader(data)
     name = r.string()
     kind = r.u8()
-    r.u8()  # shading-method count; methods follow the property list
+    method_count = r.u8()
     p = r.properties()
     mat = Material(id=block_id, name=name, kind=kind)
     if kind == 1:
@@ -529,7 +597,38 @@ def _parse_material(block_id: int, data: bytes) -> Material:
         tex = _prop_uint(p, key)
         if tex:
             mat.textures[channel] = tex
+    blend = _prop_uint(p, 9, 0)
+    mat.blend_mode = BLEND_MODES[blend] if blend < len(BLEND_MODES) else "normal"
+    mat.light_picker_id = _prop_uint(p, 22) or None
+    try:
+        mat.methods = _parse_methods(r, method_count)
+    except AwdError:  # the material itself is whole without its methods
+        mat.methods = []
     return mat
+
+
+def _apply_methods(scene: Scene) -> None:
+    """Use what a PBR material can show of each material's methods: a light
+    map, an alpha mask and a colour transform. Shared methods are resolved."""
+    for mat in scene.materials.values():
+        resolved = []
+        for method in mat.methods:
+            if method.kind in (METHOD_SHARED, METHOD_SHARED_SHADOW):
+                method = scene.methods.get(int(method.values.get(1, 0)), method)
+            resolved.append(method)
+            texture = int(method.values.get(1, 0))
+            if method.kind in (METHOD_LIGHT_MAP, METHOD_LIGHT_MAP_DIFFUSE):
+                if (texture in scene.textures
+                        and method.values.get(401, BLEND_MULTIPLY) == BLEND_MULTIPLY):
+                    mat.textures.setdefault("ambient", texture)
+            elif method.kind == METHOD_ALPHA_MASK:
+                if texture in scene.textures:
+                    mat.textures.setdefault("alpha", texture)
+            elif method.kind == METHOD_COLOR_TRANSFORM:
+                tint = tuple(float(method.values.get(key, 1.0)) for key in (102, 103, 104, 101))
+                if all(np.isfinite(tint)):
+                    mat.tint = tint
+        mat.methods = resolved
 
 
 def _parse_texture(block_id: int, data: bytes) -> Texture:
@@ -541,6 +640,164 @@ def _parse_texture(block_id: int, data: bytes) -> Texture:
         return Texture(id=block_id, name=name,
                        url=payload.decode("utf-8", "replace").rstrip("\x00"))
     return Texture(id=block_id, name=name, data=payload)
+
+
+def _parse_cube_texture(block_id: int, data: bytes) -> CubeTexture:
+    """``u8 kind, name`` and six times ``u32 length`` + a URL or an image."""
+    r = _Reader(data)
+    kind = r.u8()
+    cube = CubeTexture(id=block_id, name=r.string())
+    for face in CUBE_FACES:
+        payload = r.bytes(r.u32())
+        label = f"{cube.name}_{face}" if cube.name else face
+        if kind == 0:
+            cube.faces.append(Texture(id=block_id, name=label,
+                                      url=payload.decode("utf-8", "replace").rstrip("\x00")))
+        else:
+            cube.faces.append(Texture(id=block_id, name=label, data=payload))
+    return cube
+
+
+def _parse_sky_box(block_id: int, data: bytes) -> SkyBox:
+    r = _Reader(data)
+    name = r.string()
+    return SkyBox(id=block_id, name=name, cube_texture_id=r.u32())
+
+
+def _aim(direction: tuple[float, float, float], position: np.ndarray) -> np.ndarray:
+    """A transform at ``position`` whose +Z axis points along ``direction``."""
+    forward = np.asarray(direction, dtype=np.float64)
+    length = np.linalg.norm(forward)
+    if not np.isfinite(length) or length < 1e-12:
+        forward, length = np.array([0.0, -1.0, 1.0]), np.sqrt(2.0)
+    forward = forward / length
+    up = np.array([0.0, 1.0, 0.0]) if abs(forward[1]) < 0.999 else np.array([0.0, 0.0, -1.0])
+    right = np.cross(up, forward)
+    right /= np.linalg.norm(right)
+    m = np.eye(4, dtype=np.float64)
+    m[:3, 0], m[:3, 1], m[:3, 2] = right, np.cross(forward, right), forward
+    m[:3, 3] = position
+    return m
+
+
+def _parse_light(block_id: int, data: bytes, wide: bool) -> Light | None:
+    """``u32 parent, matrix, name, u8 kind, properties``."""
+    r = _Reader(data)
+    parent = r.u32()
+    matrix = _matrix(r.floats(12, wide))
+    name = r.string()
+    kind = r.u8()
+    if kind not in (1, 2):
+        return None
+    p = r.properties()
+    light = Light(id=block_id, name=name, parent_id=parent, matrix=matrix,
+                  kind="point" if kind == 1 else "directional",
+                  radius=_prop_float(p, 1, 90000.0), fall_off=_prop_float(p, 2, 100000.0),
+                  color=_prop_uint(p, 3, 0xFFFFFF) & 0xFFFFFF,
+                  specular=_prop_float(p, 4, 1.0), diffuse=_prop_float(p, 5, 1.0),
+                  ambient_color=_prop_uint(p, 7, 0xFFFFFF) & 0xFFFFFF,
+                  ambient=_prop_float(p, 8, 0.0),
+                  casts_shadows=bool(_prop_uint(p, 9, 0)))
+    if light.kind == "directional":
+        # Away3D aims a directional light by its direction, not by its matrix
+        light.direction = (_prop_float(p, 21, 0.0), _prop_float(p, 22, -1.0),
+                           _prop_float(p, 23, 1.0))
+        light.matrix = _aim(light.direction, matrix[:3, 3])
+    return light
+
+
+def _parse_camera(block_id: int, data: bytes, wide: bool) -> Camera | None:
+    """``u32 parent, matrix, name, u8 active, u16 lenses, u16 lens type``, then
+    the properties of the lens and those of the camera."""
+    r = _Reader(data)
+    parent = r.u32()
+    matrix = _matrix(r.floats(12, wide))
+    name = r.string()
+    active = bool(r.u8())
+    r.u16()
+    lens = r.u16()
+    p = r.properties()
+    camera = Camera(id=block_id, name=name, parent_id=parent, matrix=matrix, active=active)
+    if lens == LENS_PERSPECTIVE:
+        camera.fov = _prop_float(p, 101, 60.0)
+    elif lens == LENS_ORTHOGRAPHIC:
+        camera.projection = "orthographic"
+        camera.height = _prop_float(p, 101, 500.0)
+    elif lens == LENS_OFF_CENTRE:
+        camera.projection = "orthographic"
+        camera.bounds = (_prop_float(p, 101, -400.0), _prop_float(p, 102, 400.0),
+                         _prop_float(p, 103, -300.0), _prop_float(p, 104, 300.0))
+        camera.height = camera.bounds[3] - camera.bounds[2]
+    else:
+        return None
+    p = r.properties()
+    camera.near = _prop_float(p, 101, 20.0)
+    camera.far = _prop_float(p, 102, 3000.0)
+    return camera
+
+
+def _parse_projector(block_id: int, data: bytes, wide: bool) -> TextureProjector:
+    """``u32 parent, matrix, name, u32 texture, f32 aspect ratio, f32 field of view``."""
+    r = _Reader(data)
+    parent = r.u32()
+    matrix = _matrix(r.floats(12, wide))
+    name = r.string()
+    texture = r.u32()
+    aspect, fov = r.floats(2, False)
+    return TextureProjector(id=block_id, name=name, parent_id=parent, matrix=matrix,
+                            texture_id=texture, aspect_ratio=aspect, fov=fov)
+
+
+def _parse_light_picker(block_id: int, data: bytes) -> LightPicker:
+    r = _Reader(data)
+    name = r.string()
+    return LightPicker(id=block_id, name=name, light_ids=[r.u32() for _ in range(r.u16())])
+
+
+def _parse_uv_clip(block_id: int, data: bytes) -> UVClip | None:
+    """``name, u16 frames, properties`` and then, for each frame, six float32
+    (a 2D matrix: a, b, c, d, tx, ty) and ``u16 duration``."""
+    r = _Reader(data)
+    clip = UVClip(id=block_id, name=r.string())
+    count = r.u16()
+    r.skip_properties()
+    for _ in range(count):
+        frame = r.floats(6, False)
+        duration = r.u16()
+        if all(np.isfinite(frame)):
+            clip.frames.append(tuple(frame))
+            clip.durations.append(duration)
+    return clip if clip.frames else None
+
+
+def _parse_command(data: bytes, wide: bool) -> tuple[int, int, np.ndarray] | None:
+    """``u8 flag, u32 parent, matrix, name, u16 commands, u16 type, properties``.
+
+    Command 1 puts an object (a light or a projector) under a parent, at a
+    place. Returns the object, the parent and the matrix.
+    """
+    r = _Reader(data)
+    r.u8()
+    parent = r.u32()
+    matrix = _matrix(r.floats(12, wide))
+    r.string()
+    r.u16()
+    kind = r.u16()
+    target = _prop_uint(r.properties(), 1, 0)
+    return (target, parent, matrix) if kind == 1 and target else None
+
+
+def _run_commands(scene: Scene, commands: list[tuple[int, int, np.ndarray]]) -> None:
+    placed = {obj.id: obj for obj in (*scene.lights, *scene.projectors)}
+    for target, parent, matrix in commands:
+        obj = placed.get(target)
+        if obj is None:
+            continue
+        obj.parent_id = parent
+        if isinstance(obj, Light) and obj.kind == "directional":
+            obj.matrix = _aim(obj.direction, matrix[:3, 3])
+        else:
+            obj.matrix = matrix
 
 
 def _clip_frames(data: bytes, pos: int, frames: int, subs: list[SubGeometry],
@@ -651,6 +908,42 @@ def _adopt_orphans(scene: Scene) -> None:
                                 material_ids=materials))
 
 
+def _parse_extra(scene: Scene, block_id: int, btype: int, data: bytes, wide: _Precision,
+                 commands: list[tuple[int, int, np.ndarray]]) -> bool:
+    """Read one block of :data:`OPTIONAL`; ``False`` when it holds nothing usable."""
+    if btype == T_LIGHT:
+        light = _parse_light(block_id, data, wide.matrix)
+        if light is None:
+            return False
+        scene.lights.append(light)
+    elif btype == T_CAMERA:
+        camera = _parse_camera(block_id, data, wide.matrix)
+        if camera is None:
+            return False
+        scene.cameras.append(camera)
+    elif btype == T_PROJECTOR:
+        scene.projectors.append(_parse_projector(block_id, data, wide.matrix))
+    elif btype == T_LIGHT_PICKER:
+        scene.light_pickers[block_id] = _parse_light_picker(block_id, data)
+    elif btype == T_CUBE_TEXTURE:
+        scene.cube_textures[block_id] = _parse_cube_texture(block_id, data)
+    elif btype == T_SKYBOX:
+        scene.sky_boxes.append(_parse_sky_box(block_id, data))
+    elif btype in (T_METHOD, T_SHADOW_METHOD):
+        scene.methods[block_id] = _parse_shared_method(data, btype == T_SHADOW_METHOD)
+    elif btype == T_UV_CLIP:
+        clip = _parse_uv_clip(block_id, data)
+        if clip is None:
+            return False
+        scene.uv_clips.append(clip)
+    elif btype == T_COMMAND:
+        command = _parse_command(data, wide.matrix)
+        if command is None:
+            return False
+        commands.append(command)
+    return True
+
+
 def parse(raw: bytes, source: str = "<memory>", *, adopt_orphans: bool = True) -> Scene:
     """Parse the bytes of an AWD file, binary (AWD2) or text (AWD1).
 
@@ -671,6 +964,7 @@ def parse(raw: bytes, source: str = "<memory>", *, adopt_orphans: bool = True) -
     skeleton_clips: list[tuple[int, bytes]] = []
     animation_sets: dict[int, list[int]] = {}
     animators: list[tuple[int, int | None, int, list[int]]] = []
+    commands: list[tuple[int, int, np.ndarray]] = []
     for block_id, btype, bflags, data in _blocks(body):
         wide = _Precision(file_wide.matrix or bool(bflags & 0x1),
                           file_wide.geometry or bool(bflags & 0x2),
@@ -704,9 +998,15 @@ def parse(raw: bytes, source: str = "<memory>", *, adopt_orphans: bool = True) -
                 animators.append(_parse_animator(data))
             elif btype == T_METADATA:
                 scene.metadata.update(_parse_metadata(data))
+            elif btype in OPTIONAL:
+                if not _parse_extra(scene, block_id, btype, data, wide, commands):
+                    scene.skipped[btype] = scene.skipped.get(btype, 0) + 1
             elif btype != T_NAMESPACE:
                 scene.skipped[btype] = scene.skipped.get(btype, 0) + 1
         except (AwdError, struct.error, ValueError, IndexError) as exc:
+            if btype in OPTIONAL:  # the rest of the scene is still worth having
+                scene.skipped[btype] = scene.skipped.get(btype, 0) + 1
+                continue
             raise AwdError(f"{source}: block {block_id} (type {btype}): {exc}") from exc
 
     for block_id, btype, data in clips:
@@ -730,6 +1030,15 @@ def parse(raw: bytes, source: str = "<memory>", *, adopt_orphans: bool = True) -
         if node.is_mesh and node.geometry_id not in scene.geometries:
             node.geometry_id = None
     _link_skeletons(scene, animation_sets, animators)
+    _run_commands(scene, commands)
+    _apply_methods(scene)
+    uv_clips = {clip.id: clip for clip in scene.uv_clips}
+    for _kind, _skeleton, animation_set, meshes in animators:
+        for clip_id in animation_sets.get(animation_set, ()):
+            if clip_id in uv_clips:
+                # each mesh once, in the order the file names them
+                uv_clips[clip_id].mesh_ids = list(dict.fromkeys(
+                    [*uv_clips[clip_id].mesh_ids, *meshes]))
     if adopt_orphans:
         _adopt_orphans(scene)
     return scene

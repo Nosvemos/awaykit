@@ -11,7 +11,7 @@ import numpy as np
 
 from . import __version__
 from . import textures as tex
-from .build import Model, decompose
+from .build import Model, OutCamera, OutLight, decompose
 
 # glTF constants
 ARRAY_BUFFER = 34962
@@ -22,6 +22,19 @@ UNSIGNED_INT = 5125
 LINEAR = 9729
 LINEAR_MIPMAP_LINEAR = 9987
 REPEAT = 10497
+CLAMP_TO_EDGE = 33071
+
+#: scene ``extras`` key of a sky box: its six textures, +X -X +Y -Y +Z -Z
+SKYBOX_KEY = "awd2gltf_skybox"
+#: where each texture of a material sits in the glTF JSON, by role
+_TEXTURE_PATHS = {
+    "base_color": "pbrMetallicRoughness/baseColorTexture",
+    "metallic_roughness": "pbrMetallicRoughness/metallicRoughnessTexture",
+    "normal": "normalTexture",
+    "occlusion": "occlusionTexture",
+    "emissive": "emissiveTexture",
+    "specular": "extensions/KHR_materials_specular/specularTexture",
+}
 
 _GLB_MAGIC = 0x46546C67
 _JSON_CHUNK = 0x4E4F534A
@@ -94,31 +107,42 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
     j = doc.json
 
     # materials and textures
+    j["textures"], j["images"] = [], []
+    j["samplers"] = [{"magFilter": LINEAR, "minFilter": LINEAR_MIPMAP_LINEAR,
+                      "wrapS": REPEAT, "wrapT": REPEAT}]
+    image_index: dict[int, int] = {}
+
+    def add_texture(image, name: str, sampler: int = 0) -> int:
+        key = id(image)
+        if key not in image_index:
+            data = tex.png_bytes(image)
+            if external_images is None:
+                j["images"].append({"name": name, "mimeType": "image/png",
+                                    "bufferView": doc.view(data)})
+            else:
+                image_path = external_images.parent / f"{name}.png"
+                image_path.write_bytes(data)
+                doc.files.append(image_path)
+                j["images"].append({"name": name, "uri": f"{name}.png"})
+            j["textures"].append({"sampler": sampler, "source": len(j["images"]) - 1})
+            image_index[key] = len(j["textures"]) - 1
+        return image_index[key]
+
     if model.materials:
-        j["materials"], j["textures"], j["images"] = [], [], []
-        j["samplers"] = [{"magFilter": LINEAR, "minFilter": LINEAR_MIPMAP_LINEAR,
-                          "wrapS": REPEAT, "wrapT": REPEAT}]
-        image_index: dict[int, int] = {}
+        j["materials"] = []
 
         def texture(mat_index: int, role: str) -> dict | None:
-            image = model.materials[mat_index].images.get(role)
+            material = model.materials[mat_index]
+            image = material.images.get(role)
             if image is None:
                 return None
-            key = id(image)
-            if key not in image_index:
-                data = tex.png_bytes(image)
-                name = _image_name(model, mat_index, role)
-                if external_images is None:
-                    j["images"].append({"name": name, "mimeType": "image/png",
-                                        "bufferView": doc.view(data)})
-                else:
-                    image_path = external_images.parent / f"{name}.png"
-                    image_path.write_bytes(data)
-                    doc.files.append(image_path)
-                    j["images"].append({"name": name, "uri": f"{name}.png"})
-                j["textures"].append({"sampler": 0, "source": len(j["images"]) - 1})
-                image_index[key] = len(j["textures"]) - 1
-            return {"index": image_index[key]}
+            info: dict = {"index": add_texture(image, _image_name(model, mat_index, role))}
+            if material.uv_animated:
+                # the transform an animation moves; at rest it changes nothing
+                info["extensions"] = {"KHR_texture_transform": {
+                    "offset": [0.0, 0.0], "rotation": 0.0, "scale": [1.0, 1.0]}}
+                doc.extensions.add("KHR_texture_transform")
+            return info
 
         for i, mat in enumerate(model.materials):
             pbr: dict = {"baseColorFactor": [round(float(c), 6) for c in mat.base_color],
@@ -152,12 +176,28 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
                     out["alphaCutoff"] = round(float(mat.alpha_cutoff), 6)
             if mat.double_sided:
                 out["doubleSided"] = True
+            extras: dict = {}
             if tag:
-                out["extras"] = {"awd2gltf_material": i}
+                extras["awd2gltf_material"] = i
+            if mat.blend != "normal":
+                extras["awd2gltf_blend"] = mat.blend
+            if mat.lights is not None:
+                extras["awd2gltf_lights"] = list(mat.lights)
+            if extras:
+                out["extras"] = extras
             j["materials"].append(out)
-        if not j["images"]:
-            for key in ("images", "textures", "samplers"):
-                del j[key]
+
+    if model.skybox is not None:
+        j["samplers"].append({"magFilter": LINEAR, "minFilter": LINEAR,
+                              "wrapS": CLAMP_TO_EDGE, "wrapT": CLAMP_TO_EDGE})
+        prefix = _SAFE.sub("_", f"{model.name}_sky").strip("_") or "sky"
+        j["scenes"][0]["extras"] = {SKYBOX_KEY: {
+            "name": model.skybox.name,
+            "textures": [add_texture(face, f"{prefix}_{side}", sampler=1)
+                         for face, side in zip(model.skybox.faces, _SKY_SIDES)]}}
+    if not j["images"]:
+        for key in ("images", "textures", "samplers"):
+            del j[key]
 
     # meshes
     if model.meshes:
@@ -213,10 +253,24 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
                 out["skin"] = node.skin
         if node.children:
             out["children"] = list(node.children)
+        extras = dict(node.extras)
         if node.marker:
-            out["extras"] = {"marker": True}
+            extras["marker"] = True
+        if node.camera is not None:
+            out["camera"] = node.camera
+        if node.light is not None:
+            out["extensions"] = {"KHR_lights_punctual": {"light": node.light}}
+            extras["awd2gltf_light"] = _light_extras(model.lights[node.light])
+        if extras:
+            out["extras"] = extras
         j["nodes"].append(out)
     j["scenes"][0]["nodes"] = list(model.roots)
+
+    if model.lights:
+        j["extensions"] = {"KHR_lights_punctual": {"lights": [_light(light) for light in model.lights]}}
+        doc.extensions.add("KHR_lights_punctual")
+    if model.cameras:
+        j["cameras"] = [_camera(c) for c in model.cameras]
 
     if model.skins:
         j["skins"] = [{
@@ -231,6 +285,11 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
     if model.animations:
         j["animations"] = []
     for anim in model.animations:
+        if anim.uv is not None:
+            moving = _uv_animation(doc, anim)
+            if moving is not None:
+                j["animations"].append(moving)
+            continue
         if anim.tracks:
             times = doc.accessor(anim.times.astype(np.float32), "SCALAR", bounds=True)
             samplers, channels = [], []
@@ -271,6 +330,69 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
         if not j[key]:
             del j[key]
     return doc
+
+
+_SKY_SIDES = ("posx", "negx", "posy", "negy", "posz", "negz")
+
+
+def _light(light: OutLight) -> dict:
+    out: dict = {"name": light.name, "type": light.kind,
+                 "color": [round(float(c), 6) for c in light.color],
+                 "intensity": round(float(light.intensity), 6)}
+    if light.kind == "point" and light.fall_off > 0:
+        out["range"] = float(light.fall_off)
+    return out
+
+
+def _light_extras(light: OutLight) -> dict:
+    """What glTF has no place for: Away3D's own numbers for a light."""
+    out: dict = {"diffuse": round(float(light.intensity), 6),
+                 "specular": round(float(light.specular), 6),
+                 "ambient": round(float(light.ambient), 6),
+                 "ambientColor": [round(float(c), 6) for c in light.ambient_color],
+                 "castsShadows": light.casts_shadows}
+    if light.kind == "point":
+        out["radius"] = float(light.radius)
+        out["fallOff"] = float(light.fall_off)
+    return out
+
+
+def _camera(camera: OutCamera) -> dict:
+    out: dict = {"name": camera.name, "type": camera.projection}
+    if camera.projection == "perspective":
+        out["perspective"] = {"yfov": round(float(camera.yfov), 6),
+                              "znear": float(camera.znear), "zfar": float(camera.zfar)}
+    else:
+        out["orthographic"] = {"xmag": float(camera.xmag) or 1.0,
+                               "ymag": float(camera.ymag) or 1.0,
+                               "znear": float(camera.znear), "zfar": float(camera.zfar)}
+    if camera.active:
+        out["extras"] = {"awd2gltf_active": True}
+    return out
+
+
+def _uv_animation(doc: _Document, anim) -> dict | None:
+    """An animation of texture transforms: every texture of every material it
+    names follows the same offset, rotation and scale."""
+    model = doc.model
+    pointers = [f"/materials/{index}/{path}/extensions/KHR_texture_transform"
+                for index in anim.materials
+                for role, path in _TEXTURE_PATHS.items()
+                if model.materials[index].images.get(role) is not None]
+    if not pointers or anim.uv is None or not len(anim.uv):
+        return None
+    keys = anim.uv.astype(np.float32)
+    times = doc.accessor(anim.times.astype(np.float32), "SCALAR", bounds=True)
+    samplers = [{"input": times, "interpolation": "LINEAR", "output": output} for output in (
+        doc.accessor(keys[:, 0:2], "VEC2"),
+        doc.accessor(keys[:, 2], "SCALAR"),
+        doc.accessor(keys[:, 3:5], "VEC2"))]
+    channels = [{"sampler": sampler, "target": {"path": "pointer", "extensions": {
+        "KHR_animation_pointer": {"pointer": f"{pointer}/{part}"}}}}
+        for pointer in pointers
+        for sampler, part in enumerate(("offset", "rotation", "scale"))]
+    doc.extensions.update(("KHR_animation_pointer", "KHR_texture_transform"))
+    return {"name": anim.name, "samplers": samplers, "channels": channels}
 
 
 def write_glb(model: Model, path: str | os.PathLike, tag_materials: bool = False) -> list[Path]:

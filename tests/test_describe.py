@@ -57,8 +57,8 @@ def test_describe_awd(tmp_path):
     assert [(n["name"], n["depth"], n["mesh"], n["vertices"]) for n in info["nodes"]] == \
         [("group", 0, False, 0), ("tri", 1, True, 3)]
     assert info["nodes"][1]["materials"] == ["paint"]
-    assert info["materials"] == [{"name": "paint", "type": "texture",
-                                  "linked_textures": {"diffuse": "skin.png"}}]
+    assert info["materials"] == [{"name": "paint", "type": "texture", "blend": "normal",
+                                  "methods": [], "linked_textures": {"diffuse": "skin.png"}}]
     assert info["textures"] == {"diffuse": str(tmp_path / "ship.png")}
     assert info["skipped_blocks"] == {"light": 1}
     assert info["skeletons"] == [] and not info["nodes"][1]["skinned"]
@@ -118,7 +118,7 @@ def test_describe_effect_and_archive(tmp_path):
     info = describe(awp_path)
     assert info["type"] == "effect" and info["name"] == "boom"
     assert info["layers"] == [{"name": "sparks", "particles": 5, "texture": "spark.png",
-                               "blend": "add", "found": True}]
+                               "blend": "add", "found": True, "unknown_nodes": []}]
 
     archive = tmp_path / "pack.zip"
     with zipfile.ZipFile(archive, "w") as zf:

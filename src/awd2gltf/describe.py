@@ -59,6 +59,12 @@ def describe_awd(path: str | os.PathLike, texture_dirs: list[Path] | None = None
             level += 1
         return level
 
+    def hexa(rgb: int) -> str:
+        return f"#{rgb & 0xFFFFFF:06x}"
+
+    def face(texture) -> str:
+        return texture.url or "embedded"
+
     lo_hi = scene.bounds()
     found = tex.find_textures(path.stem, [path.parent, *(Path(d) for d in texture_dirs or ())])
     return {
@@ -82,6 +88,8 @@ def describe_awd(path: str | os.PathLike, texture_dirs: list[Path] | None = None
         "skeletons": [{"name": s.label or f"skeleton {s.id}", "joints": len(s.joints)}
                       for s in scene.skeletons.values()],
         "materials": [{"name": m.name, "type": "color" if m.kind == 1 else "texture",
+                       "blend": m.blend_mode,
+                       "methods": [method.label for method in m.methods],
                        "linked_textures": {ch: scene.textures[t].url or scene.textures[t].name
                                            for ch, t in m.textures.items()
                                            if t in scene.textures}}
@@ -91,7 +99,26 @@ def describe_awd(path: str | os.PathLike, texture_dirs: list[Path] | None = None
                        for c in scene.clips]
         + [{"name": c.name, "type": "skeleton", "frames": len(c.frames),
             "duration_ms": c.duration_ms, "looping": c.looping}
-           for c in scene.skeleton_clips],
+           for c in scene.skeleton_clips]
+        + [{"name": c.name, "type": "uv", "frames": len(c.frames),
+            "duration_ms": sum(c.durations), "looping": True}
+           for c in scene.uv_clips],
+        "lights": [{"name": light.name, "type": light.kind, "color": hexa(light.color),
+                    "strength": float(light.diffuse), "casts_shadows": light.casts_shadows,
+                    **({"radius": float(light.radius), "fall_off": float(light.fall_off)}
+                       if light.kind == "point" else {})}
+                   for light in scene.lights],
+        "cameras": [{"name": c.name, "projection": c.projection, "active": c.active,
+                     "near": float(c.near), "far": float(c.far),
+                     **({"fov": float(c.fov)} if c.projection == "perspective"
+                        else {"height": float(c.height)} if c.bounds is None
+                        else {"bounds": [float(b) for b in c.bounds]})}
+                    for c in scene.cameras],
+        "sky_boxes": [{"name": s.name,
+                       "faces": [face(f) for f in scene.cube_textures[s.cube_texture_id].faces]
+                       if s.cube_texture_id in scene.cube_textures else []}
+                      for s in scene.sky_boxes],
+        "projectors": [p.name for p in scene.projectors],
         "textures": {ch: str(p) for ch, p in found.items()},
         "skipped_blocks": {BLOCK_NAMES.get(k, f"type {k}"): v for k, v in scene.skipped.items()},
     }
@@ -120,7 +147,7 @@ def describe_effect(path: str | os.PathLike, effect: str | None = None) -> dict:
         "duration": source.effect.duration,
         "layers": [{"name": layer.name, "particles": layer.num, "texture": layer.texture_url,
                     "blend": layer.blend_mode, "found": source.find_texture(layer.texture_url)
-                    is not None}
+                    is not None, "unknown_nodes": layer.unknown_nodes}
                    for layer in source.effect.layers],
     })
     return out

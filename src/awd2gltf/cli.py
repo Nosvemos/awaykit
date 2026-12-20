@@ -383,6 +383,27 @@ def _print_info(info: dict) -> None:
                 loop = ", loops" if clip["looping"] else ""
                 print(f"    {clip['name']}: {clip['type']}, {clip['frames']} frames, "
                       f"{clip['duration_ms'] / 1000:.2f}s{loop}")
+        for light in info["lights"]:
+            reach = (f", full to {light['radius']:g}, gone at {light['fall_off']:g}"
+                     if light["type"] == "point" else "")
+            shadows = ", casts shadows" if light["casts_shadows"] else ""
+            print(f"  light {light['name']}: {light['type']}, {light['color']}, "
+                  f"strength {light['strength']:g}{reach}{shadows}")
+        for camera in info["cameras"]:
+            lens = (f"{camera['fov']:g} degrees" if "fov" in camera
+                    else f"{camera['height']:g} high" if "height" in camera
+                    else "off-centre " + " ".join(f"{b:g}" for b in camera["bounds"]))
+            print(f"  camera {camera['name']}: {camera['projection']}, {lens}, "
+                  f"{camera['near']:g} to {camera['far']:g}{', active' if camera['active'] else ''}")
+        for sky in info["sky_boxes"]:
+            print(f"  sky box {sky['name']}: {', '.join(sky['faces']) or 'no cube texture'}")
+        for name in info["projectors"]:
+            print(f"  texture projector {name}")
+        for material in info["materials"]:
+            extra = ([] if material["blend"] == "normal" else [f"{material['blend']} blend"])
+            extra += material["methods"]
+            if extra:
+                print(f"  material {material['name']}: {', '.join(extra)}")
         print("  textures found:" if info["textures"] else "  no textures found by name")
         for channel, path in info["textures"].items():
             print(f"    {channel}: {path}")
@@ -400,6 +421,8 @@ def _print_info(info: dict) -> None:
             found = "" if layer["found"] else "  (texture missing)"
             print(f"    {layer['name']}: {layer['particles']} particles, {layer['blend']} "
                   f"blend, {layer['texture'] or 'no texture'}{found}")
+            if layer.get("unknown_nodes"):
+                print("      not simulated: " + ", ".join(layer["unknown_nodes"]))
     else:
         skip = {"file", "type"}
         for key, value in info.items():

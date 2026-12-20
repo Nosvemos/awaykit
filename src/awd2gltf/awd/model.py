@@ -13,6 +13,28 @@ import numpy as np
 #: Texture channels a material can reference, in the order writers use them.
 CHANNELS = ("diffuse", "normal", "specular", "emissive", "ambient", "alpha")
 
+#: The six faces of a cube texture, in the order a file stores them.
+CUBE_FACES = ("posx", "negx", "posy", "negy", "posz", "negz")
+
+#: Away3D blend modes, by the number a material stores.
+BLEND_MODES = ("normal", "add", "alpha", "darken", "difference", "erase", "hardlight",
+               "invert", "layer", "lighten", "multiply", "normal", "overlay", "screen",
+               "shader", "overlay")
+
+#: Shading and effect methods, by the number a file stores.
+METHOD_NAMES = {
+    1: "environment map ambient", 51: "depth diffuse", 52: "gradient diffuse",
+    53: "wrap diffuse", 54: "light map diffuse", 55: "cel diffuse",
+    56: "subsurface scattering", 101: "anisotropic specular", 102: "Phong specular",
+    103: "cel specular", 104: "Fresnel specular", 152: "simple water normal",
+    401: "colour matrix", 402: "colour transform", 403: "environment map",
+    404: "light map", 405: "projective texture", 406: "rim light", 407: "alpha mask",
+    408: "refraction environment map", 409: "outline", 410: "Fresnel environment map",
+    411: "fog", 998: "shadow", 999: "shared effect",
+    1001: "cascade shadow", 1002: "near shadow", 1101: "filtered shadow",
+    1102: "dithered shadow", 1103: "soft shadow", 1104: "hard shadow",
+}
+
 
 def identity() -> np.ndarray:
     return np.eye(4, dtype=np.float64)
@@ -69,6 +91,24 @@ class Texture:
 
 
 @dataclass
+class Method:
+    """A shading or effect method: part of a material, or a block of its own
+    (91 effect method, 92 shadow method) that materials share."""
+
+    kind: int
+    name: str = ""
+    #: property number -> value: 1-3 are block ids, 101-107 numbers, 401-402
+    #: small whole numbers, 601-602 colours, 701-702 switches
+    values: dict[int, float | int | bool] = field(default_factory=dict)
+    #: the light a shadow method belongs to
+    light_id: int | None = None
+
+    @property
+    def label(self) -> str:
+        return METHOD_NAMES.get(self.kind, f"method {self.kind}")
+
+
+@dataclass
 class Material:
     """A material block (type 81), reduced to what a PBR exporter can use."""
 
@@ -88,6 +128,14 @@ class Material:
     specular_color: int = 0xFFFFFF
     #: channel -> Texture block id, for textures the file links explicitly
     textures: dict[str, int] = field(default_factory=dict)
+    #: how the material is drawn over what is behind it; see :data:`BLEND_MODES`
+    blend_mode: str = "normal"
+    #: the LightPicker block that says which lights reach this material
+    light_picker_id: int | None = None
+    #: shading and effect methods, with shared ones resolved
+    methods: list[Method] = field(default_factory=list)
+    #: red, green, blue and alpha multipliers of a colour transform method
+    tint: tuple[float, float, float, float] | None = None
 
 
 @dataclass
@@ -107,6 +155,111 @@ class Node:
     @property
     def is_mesh(self) -> bool:
         return self.geometry_id is not None
+
+
+@dataclass
+class Light:
+    """A Light block (41): a point light or a directional light."""
+
+    id: int
+    name: str
+    parent_id: int = 0
+    #: local transform, as for a :class:`Node`. A light shines along its +Z
+    #: axis; for a directional light the matrix is built from its direction.
+    matrix: np.ndarray = field(default_factory=identity)
+    kind: str = "point"                 # "point" or "directional"
+    color: int = 0xFFFFFF
+    #: strength of the diffuse and specular light; Away3D has no unit for it
+    diffuse: float = 1.0
+    specular: float = 1.0
+    ambient: float = 0.0
+    ambient_color: int = 0xFFFFFF
+    #: a point light is at full strength up to ``radius`` and gone at ``fall_off``
+    radius: float = 90000.0
+    fall_off: float = 100000.0
+    #: where a directional light shines, in its parent's space
+    direction: tuple[float, float, float] = (0.0, -1.0, 1.0)
+    casts_shadows: bool = False
+
+
+@dataclass
+class Camera:
+    """A Camera block (42). A camera looks along its +Z axis, +Y up."""
+
+    id: int
+    name: str
+    parent_id: int = 0
+    matrix: np.ndarray = field(default_factory=identity)
+    projection: str = "perspective"     # "perspective" or "orthographic"
+    #: vertical field of view in degrees (perspective)
+    fov: float = 60.0
+    #: height of the view (orthographic)
+    height: float = 500.0
+    #: min x, max x, min y, max y of an off-centre orthographic view
+    bounds: tuple[float, float, float, float] | None = None
+    near: float = 20.0
+    far: float = 3000.0
+    #: the file marks this camera as the one to look through
+    active: bool = False
+
+
+@dataclass
+class TextureProjector:
+    """A TextureProjector block (43): projects a texture like a slide projector."""
+
+    id: int
+    name: str
+    parent_id: int = 0
+    matrix: np.ndarray = field(default_factory=identity)
+    texture_id: int = 0
+    aspect_ratio: float = 1.0
+    fov: float = 60.0
+
+
+@dataclass
+class LightPicker:
+    """A LightPicker block (51): the lights that reach the materials using it."""
+
+    id: int
+    name: str
+    light_ids: list[int] = field(default_factory=list)
+
+
+@dataclass
+class CubeTexture:
+    """A CubeTexture block (83): six images, in the order of :data:`CUBE_FACES`."""
+
+    id: int
+    name: str
+    faces: list[Texture] = field(default_factory=list)
+
+
+@dataclass
+class SkyBox:
+    """A SkyBox block (31): a cube texture drawn behind everything."""
+
+    id: int
+    name: str
+    cube_texture_id: int = 0
+
+
+@dataclass
+class UVClip:
+    """A UV animation (block 121): the texture slides, turns and stretches.
+
+    A frame is the 2D matrix ``a, b, c, d, tx, ty``. Away3D reads it as an
+    offset ``(tx, ty)``, a scale (the lengths of ``(a, b)`` and ``(c, d)``)
+    and a rotation (the angle of ``(a, b)``), and applies the scale and the
+    rotation about the middle of the texture.
+    """
+
+    id: int
+    name: str
+    frames: list[tuple[float, float, float, float, float, float]] = field(default_factory=list)
+    #: frame durations in milliseconds
+    durations: list[int] = field(default_factory=list)
+    #: meshes an animator plays this clip on (empty: the file does not say)
+    mesh_ids: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -192,6 +345,15 @@ class Scene:
     clips: list[VertexClip] = field(default_factory=list)
     skeletons: dict[int, Skeleton] = field(default_factory=dict)
     skeleton_clips: list[SkeletonClip] = field(default_factory=list)
+    lights: list[Light] = field(default_factory=list)
+    cameras: list[Camera] = field(default_factory=list)
+    projectors: list[TextureProjector] = field(default_factory=list)
+    light_pickers: dict[int, LightPicker] = field(default_factory=dict)
+    cube_textures: dict[int, CubeTexture] = field(default_factory=dict)
+    sky_boxes: list[SkyBox] = field(default_factory=list)
+    uv_clips: list[UVClip] = field(default_factory=list)
+    #: effect and shadow method blocks that materials share
+    methods: dict[int, Method] = field(default_factory=dict)
     metadata: dict[str, str] = field(default_factory=dict)
     #: block type -> count, for blocks this library reads past without using
     skipped: dict[int, int] = field(default_factory=dict)
@@ -202,9 +364,14 @@ class Scene:
                 return n
         return None
 
-    def world_matrix(self, node: Node) -> np.ndarray:
+    @property
+    def objects(self) -> list[Node | Light | Camera | TextureProjector]:
+        """Everything that has a place in the scene graph."""
+        return [*self.nodes, *self.lights, *self.cameras, *self.projectors]
+
+    def world_matrix(self, node: Node | Light | Camera | TextureProjector) -> np.ndarray:
         """``node``'s transform composed with all of its ancestors."""
-        by_id = {n.id: n for n in self.nodes}
+        by_id = {n.id: n for n in self.objects}
         matrix = node.matrix
         seen = {node.id}
         parent = by_id.get(node.parent_id)
