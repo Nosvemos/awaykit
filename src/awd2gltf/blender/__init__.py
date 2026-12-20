@@ -1,15 +1,18 @@
-"""Finding and running Blender (only the ``render`` command needs it).
+"""Finding and running Blender (rendering and "open in Blender" need it).
 
 The scripts in this package run *inside* Blender's own Python, so they import
-nothing from awd2gltf; this module is the system-Python side.
+nothing from awd2gltf; this module is the system-Python side. ``importer/`` is
+the add-on that brings AWD files into Blender; ``extension.py`` installs it.
 """
 from __future__ import annotations
 
 import glob
+import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +21,8 @@ from ..errors import BlenderError
 
 SCRIPTS = Path(__file__).resolve().parent
 RENDER_SCRIPT = SCRIPTS / "render_turntable.py"
+OPEN_SCRIPT = SCRIPTS / "open_model.py"
+MODEL_SUFFIXES = (".glb", ".gltf")
 
 _TAIL_LINES = 12
 
@@ -159,3 +164,47 @@ def run_script(script: str | os.PathLike, args: list[str], *,
         detail = "\n".join(tail[-_TAIL_LINES:])
         raise BlenderError(f"Blender exited with status {code}" +
                            (f"; last output:\n{detail}" if detail else ""))
+
+
+def open_models(sources: list[Path], options=None, *,
+                blender: str | os.PathLike | None = None) -> Path:
+    """Open models in a Blender window, and return the Blender that was started.
+
+    AWD files are converted (with ``options``, a ``ConvertOptions``) to GLB
+    files in a temporary folder, which Blender removes once it has read them.
+    GLB and glTF files are opened as they are. Blender is left running.
+    """
+    from ..convert import convert
+
+    exe = find_blender(blender)   # before converting: there is nothing to open them in
+    work = Path(tempfile.mkdtemp(prefix="awd2gltf-"))
+    files = []
+    for source in sources:
+        if source.suffix.lower() in MODEL_SUFFIXES:
+            files.append(source.resolve())
+            continue
+        target = work / f"{source.stem}.glb"
+        if target in files:
+            target = work / f"{source.stem}-{len(files)}.glb"
+        convert(source, target, "glb", options)
+        files.append(target)
+    job = work / "job.json"
+    job.write_text(json.dumps({"files": [str(f) for f in files], "work": str(work)}),
+                   encoding="utf-8")
+    start_detached([str(exe), "--python", str(OPEN_SCRIPT), "--", str(job)])
+    return exe
+
+
+def start_detached(cmd: list[str]) -> None:
+    """Start a program that keeps running after this one ends."""
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+             "stderr": subprocess.DEVNULL, "close_fds": True}
+    if sys.platform == "win32":
+        quiet["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | \
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+    else:
+        quiet["start_new_session"] = True
+    try:
+        subprocess.Popen(cmd, **quiet)
+    except OSError as exc:
+        raise BlenderError(f"cannot start Blender ({cmd[0]}): {exc.strerror or exc}") from exc

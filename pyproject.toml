@@ -60,7 +60,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # The built web UI and the Blender scripts ship inside the package.
-awd2gltf = ["web/*.html", "web/assets/*", "blender/*.py"]
+awd2gltf = ["web/*.html", "web/assets/*", "blender/*.py", "blender/importer/*"]
 
 # --- pytest -------------------------------------------------------------------
 [tool.pytest.ini_options]
@@ -72,7 +72,11 @@ markers = ["slow: starts Blender (skipped when Blender is not installed)"]
 [tool.coverage.run]
 source = ["awd2gltf"]
 # runs inside Blender's own Python; tests/test_render.py exercises it end to end
-omit = ["*/awd2gltf/blender/render_turntable.py"]
+omit = [
+    "*/awd2gltf/blender/render_turntable.py",
+    "*/awd2gltf/blender/open_model.py",
+    "*/awd2gltf/blender/importer/*",
+]
 
 [tool.coverage.report]
 show_missing = true
@@ -122,3 +126,5 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # runs inside Blender, where `bpy` and `mathutils` exist
 "src/awd2gltf/blender/render_turntable.py" = ["PLW0602"]
+# Blender reads an operator's options from plain class attributes
+"src/awd2gltf/blender/importer/__init__.py" = ["RUF012"]

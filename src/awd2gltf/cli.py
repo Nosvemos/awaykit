@@ -6,6 +6,8 @@
     awd2gltf textures  texture.atf [folder ...] [-o DIR]
     awd2gltf info      model.awd | texture.atf | effect.awp [--json]
     awd2gltf ui        [DIR] [--port 8765]
+    awd2gltf open      model.awd [...]            open models in Blender
+    awd2gltf addon     install | zip [-o FILE]    the Blender add-on that imports AWD
     awd2gltf doctor
 
 Also available as ``python -m awd2gltf``.
@@ -402,14 +404,41 @@ def cmd_ui(args: argparse.Namespace) -> int:
     serve(host=args.host, port=args.port, root=Path(args.folder),
           output=Path(args.output) if args.output else None,
           texture_dirs=[Path(d) for d in args.textures_dir or ()],
-          open_browser=not args.no_browser)
+          open_browser=not args.no_browser, blender_exe=args.blender)
+    return EXIT_OK
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    from .blender import open_models
+    from .convert import expand_inputs
+
+    console = _Console(args.quiet)
+    inputs = expand_inputs(args.inputs, args.recursive)
+    exe = open_models(inputs, _convert_options(args), blender=args.blender)
+    console.say(f"opened {len(inputs)} model{'s' if len(inputs) != 1 else ''} in {exe}")
+    return EXIT_OK
+
+
+def cmd_addon(args: argparse.Namespace) -> int:
+    from .blender import extension
+
+    console = _Console(args.quiet)
+    if args.action == "zip":
+        package = extension.build(args.output or Path.cwd())
+        console.say(f"wrote {package}")
+        console.say("  in Blender: Edit > Preferences > Get Extensions > Install from Disk")
+        return EXIT_OK
+    used = extension.install(args.blender)
+    console.say(f"installed the AWD import add-on into Blender "
+                f"{used['version'] or ''} ({used['blender']})".replace("  ", " "))
+    console.say("  in Blender: File > Import > Away3D (.awd), or drop an .awd file on the view")
     return EXIT_OK
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     import platform
 
-    from .blender import blender_version, find_blender
+    from .blender import blender_version, extension, find_blender
     from .errors import BlenderError
 
     print(f"awd2gltf {__version__}")
@@ -424,9 +453,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         exe = find_blender(args.blender)
     except BlenderError as exc:
         print(f"Blender     not found: {exc}")
-        print("            (only `render` needs Blender; convert, particles and textures do not)")
+        print("            (only `render`, `open` and `addon` need Blender; convert, "
+              "particles and textures do not)")
         return EXIT_FAILED
-    print(f"Blender     {blender_version(exe) or 'unknown version'} ({exe})")
+    version = blender_version(exe)
+    print(f"Blender     {version or 'unknown version'} ({exe})")
+    print("Add-on      " + ("installed" if extension.installed(version)
+                            else "not installed (run `awd2gltf addon install` to import "
+                                 ".awd files inside Blender)"))
     return EXIT_OK
 
 
@@ -573,7 +607,34 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--host", default="127.0.0.1", help="address to listen on")
     u.add_argument("--port", type=int, default=8765, help="port to listen on")
     u.add_argument("--no-browser", action="store_true", help="do not open a browser")
+    u.add_argument("--blender", metavar="EXE", help="Blender executable (default: auto-detect)")
     u.set_defaults(func=cmd_ui)
+
+    o = sub.add_parser("open", help="open models in Blender",
+                       description="Convert models and open them in a Blender window. Nothing "
+                                   "is written next to the files: Blender reads a temporary "
+                                   "copy.")
+    o.add_argument("inputs", nargs="+", metavar="INPUT", help="AWD, GLB or glTF files or folders")
+    o.add_argument("-r", "--recursive", action="store_true", help="search folders recursively")
+    o.add_argument("--blender", metavar="EXE", help="Blender executable (default: auto-detect)")
+    _add_texture_options(o)
+    _add_scene_options(o)
+    _add_model_options(o)
+    _add_common(o, json_flag=False)
+    o.set_defaults(func=cmd_open)
+
+    a = sub.add_parser("addon", help="install the Blender add-on that imports AWD files",
+                       description="The add-on puts Away3D (.awd) into Blender's File > Import "
+                                   "menu and lets you drop .awd files on the 3D view. It calls "
+                                   "this installation of awd2gltf to read them.")
+    a.add_argument("action", choices=("install", "zip"),
+                   help="install: put it into Blender and turn it on; zip: write the file to "
+                        "install by hand")
+    a.add_argument("-o", "--output", metavar="PATH",
+                   help="where `zip` writes the file (default: the current folder)")
+    a.add_argument("--blender", metavar="EXE", help="Blender executable (default: auto-detect)")
+    _add_common(a, json_flag=False)
+    a.set_defaults(func=cmd_addon)
 
     d = sub.add_parser("doctor", help="check dependencies and find Blender")
     d.add_argument("--blender", metavar="EXE", help="Blender executable to check")

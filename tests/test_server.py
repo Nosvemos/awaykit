@@ -3,7 +3,6 @@ import http.client
 import io
 import json
 import struct
-import threading
 import zipfile
 from urllib.parse import quote
 
@@ -11,34 +10,8 @@ import pytest
 from PIL import Image
 
 from awd2gltf.errors import OptionError
-from awd2gltf.server import App, RequestError, _preview_params, make_server, serve
-from tests.builders import atf_raw_file, dxt1_block, quad_file
-
-
-@pytest.fixture
-def workspace(tmp_path):
-    root = tmp_path / "assets"
-    (root / "models").mkdir(parents=True)
-    (root / "models" / "quad.awd").write_bytes(quad_file(animated=True))
-    Image.new("RGB", (4, 4), (200, 40, 40)).save(root / "models" / "quad_diffuse.png")
-    (root / "models" / "broken.awd").write_bytes(b"AWD\x02\x01\x00\x00\x01\x10\x00\x00\x00not zlib")
-    (root / "textures").mkdir()
-    (root / "textures" / "panel.atf").write_bytes(
-        atf_raw_file(3, 4, 4, dxt1_block(0xF800, 0x001F, [0] * 16)))
-    (root / "notes.txt").write_text("not listed")
-    (tmp_path / "secret.txt").write_text("outside the root")
-    return root
-
-
-@pytest.fixture
-def server(workspace):
-    app = App(workspace)
-    httpd = make_server(app, "127.0.0.1", 0)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    yield httpd
-    httpd.shutdown()
-    httpd.server_close()
+from awd2gltf.server import App, RequestError, _preview_params, serve
+from tests.builders import quad_file
 
 
 def call(server, method, path, body=None, headers=None, raw=False):
