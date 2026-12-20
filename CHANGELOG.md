@@ -126,12 +126,52 @@ All notable changes to this project are documented here. The format follows
   with a `ship.awd` in both) are both kept: the later one is written as
   `ship_2`, with a warning. The same holds for `render`, `particles` and
   `textures`. The later one replaced the earlier one without a word.
+- Particle effects are seen from 45 degrees above their front, where they
+  were seen from the front: the layers of an effect are now placed as the
+  file turns and scales them, and many lie flat. `particles --elevation`,
+  `elevation=` of `particles.render`, and **Height** in the web interface
+  set another angle.
+- A particle effect without an `end` event lasts as long as its layers do,
+  where it lasted one second: most effects are longer now, and their frames
+  cover all of it. `particles --duration`, `duration=` and **Whole effect**
+  in the web interface draw only the first seconds; an effect longer than 20
+  seconds is pointed out.
+- `render --fov` is the vertical angle of the camera, as it says. An angle of
+  35 degrees came out as 23.7, so models are now about two thirds of their
+  former size in the picture, and none is cut off at the edge.
 - `particles --frames`, `--resolution`, `--margin`, `--padding` and
   `--sheet-columns`, `textures --mip` and `ui --port` refuse a number out of
   range as a usage error (exit code 2) instead of failing later.
 
 ### Fixed
 
+- Particle effects: the scale, rotation and position of a layer were left
+  out, so layers sat on top of each other, unturned and at the wrong size.
+- Particle effects: particles of a mesh, sphere, box or cylinder were drawn
+  as a sprite of a made-up size. They are a flat sprite of the shape's own
+  size, with a warning that says so.
+- Particle effects: a sprite larger than the picture was left out or drawn
+  only in part, a particle scaled down to nothing still left a mark, a
+  texture that was missing was a hard square, and a colour cycle left its
+  two colours.
+- Particle effects: an effect or a texture that cannot be read is an error
+  or a warning that names it, not a traceback, and an option that cannot be
+  used is refused before anything is written.
+- Particle effects: `--effect` takes the whole name of an effect in an
+  archive (`b/fire.awp`) when two folders hold one of that name.
+- Particle effects: the frames are written one at a time instead of all
+  being held in memory, and an effect of more particles than can be drawn
+  (100,000) is refused.
+- An animated picture or a sprite sheet of more than 268 million pixels is
+  refused before the frames are drawn, instead of running out of memory.
+- Two renders into one folder no longer trip over each other's temporary
+  files.
+- Web interface: the preview of an effect shows every warning a render of it
+  gives, not only its missing textures.
+- Blender add-on: **File › Import** imported the last file again without
+  showing the file browser.
+- `blender.open_models` takes paths given as text, and leaves no temporary
+  folder behind when a model cannot be converted.
 - ATF: PVRTC packed with LZMA + JPEG-XR in a texture without alpha came out
   as coloured noise. Such a file does not store which block colours are
   opaque, since all of them are.
