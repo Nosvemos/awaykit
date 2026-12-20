@@ -12,6 +12,10 @@ This is the one place that knows how Away3D data maps to glTF:
   mask is merged into the base colour's alpha channel.
 * **Vertex animations** become morph targets, one per animation frame, with
   one glTF animation per clip.
+* **Skeletons** become skins. The joints hang under an armature node that
+  stands where the skinned mesh stands, because glTF places a skinned mesh by
+  its joints and ignores the mesh node's own transform. A skeleton animation
+  becomes one glTF animation that moves the joints.
 
 The glTF and OBJ writers and the renderer only read the :class:`Model` built
 here.
@@ -30,6 +34,8 @@ from . import textures as tex
 from .awd import Scene
 from .awd.model import Material as AwdMaterial
 from .awd.model import Node as AwdNode
+from .awd.model import Skeleton as AwdSkeleton
+from .awd.model import SkeletonClip
 from .errors import AtfError, Awd2GltfError, OptionError
 
 FLIP = np.diag([1.0, 1.0, -1.0, 1.0])
@@ -56,9 +62,9 @@ class ConvertOptions:
     exclude: tuple[str, ...] = ()
     #: exact node names to leave out (with their children)
     skip_nodes: tuple[str, ...] = ()
-    #: export only these vertex-animation clips (empty = all)
+    #: export only these animation clips (empty = all)
     clips: tuple[str, ...] = ()
-    #: export vertex animations at all
+    #: export animations at all
     animations: bool = True
     #: uniform scale applied to the whole model (AWD has no unit; glTF means metres)
     scale: float = 1.0
@@ -114,6 +120,10 @@ class OutPrimitive:
     material: int | None = None
     #: morph-target position deltas, each (n, 3) float32
     targets: list[np.ndarray] = field(default_factory=list)
+    #: skinning: four joints of the skin for each vertex, (n, 4) uint16, and
+    #: their weights, (n, 4) float32, each row adding up to 1
+    joints: np.ndarray | None = None
+    weights: np.ndarray | None = None
 
 
 @dataclass
@@ -130,14 +140,42 @@ class OutNode:
     mesh: int | None = None
     children: list[int] = field(default_factory=list)
     marker: bool = False
+    #: the skin that deforms this node's mesh
+    skin: int | None = None
+    #: a joint of a skeleton, or the armature node that holds one
+    joint: bool = False
+
+
+@dataclass
+class OutSkin:
+    name: str
+    #: the armature node; every joint is below it
+    root: int
+    #: node of each joint, in the order vertices refer to them
+    joints: list[int] = field(default_factory=list)
+    #: (joint count, 4, 4): mesh space -> joint space at rest, glTF space
+    inverse_bind: np.ndarray = field(default_factory=lambda: np.zeros((0, 4, 4)))
+
+
+@dataclass
+class OutTrack:
+    """The movement of one node over an animation's key times."""
+
+    node: int
+    translations: np.ndarray             # (len(times), 3)
+    rotations: np.ndarray                # (len(times), 4) quaternions, x y z w
+    scales: np.ndarray | None = None     # (len(times), 3); None: never scaled
 
 
 @dataclass
 class OutAnimation:
     name: str
-    mesh: int
     times: np.ndarray                    # seconds, strictly increasing
-    weights: np.ndarray                  # (len(times), target count)
+    #: a vertex animation: the mesh and its (len(times), target count) weights
+    mesh: int | None = None
+    weights: np.ndarray | None = None
+    #: a skeleton animation: one track for each joint node
+    tracks: list[OutTrack] = field(default_factory=list)
 
 
 @dataclass
@@ -149,6 +187,7 @@ class Model:
     meshes: list[OutMesh] = field(default_factory=list)
     materials: list[OutMaterial] = field(default_factory=list)
     animations: list[OutAnimation] = field(default_factory=list)
+    skins: list[OutSkin] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     def world_matrices(self) -> dict[int, np.ndarray]:
@@ -215,6 +254,35 @@ def _normalized(vectors: np.ndarray) -> np.ndarray:
     out[good] = vectors[good] / length[good]
     out[~good] = (0.0, 1.0, 0.0)
     return out
+
+
+def decompose(matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Split a 4x4 matrix into translation, rotation (quaternion x y z w) and scale."""
+    translation = np.array(matrix[:3, 3], dtype=np.float64)
+    basis = np.array(matrix[:3, :3], dtype=np.float64)
+    scale = np.linalg.norm(basis, axis=0)
+    if np.linalg.det(basis) < 0:
+        scale[0] = -scale[0]
+    safe = np.where(np.abs(scale) > 1e-12, scale, 1.0)
+    r = basis / safe
+    # Shepperd's method: divide by the largest of the four components.
+    trace = r[0, 0] + r[1, 1] + r[2, 2]
+    if trace > 0:
+        w = np.sqrt(1.0 + trace) / 2
+        q = np.array([(r[2, 1] - r[1, 2]) / (4 * w), (r[0, 2] - r[2, 0]) / (4 * w),
+                      (r[1, 0] - r[0, 1]) / (4 * w), w])
+    else:
+        i = int(np.argmax(np.diag(r)))
+        j, k = (i + 1) % 3, (i + 2) % 3
+        root = np.sqrt(max(1.0 + r[i, i] - r[j, j] - r[k, k], 1e-12)) * 2
+        q = np.zeros(4)
+        q[i] = root / 4
+        q[j] = (r[j, i] + r[i, j]) / root
+        q[k] = (r[k, i] + r[i, k]) / root
+        q[3] = (r[k, j] - r[j, k]) / root
+    length = np.linalg.norm(q)
+    q = q / length if length > 1e-12 and np.isfinite(length) else np.array([0.0, 0.0, 0.0, 1.0])
+    return translation, q, scale
 
 
 # --- materials -------------------------------------------------------------
@@ -384,16 +452,20 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
                 break
             current = by_id.get(current.parent_id)
 
-    wanted_clips = [c for c in scene.clips
-                    if options.animations and (not options.clips or c.name in options.clips)]
+    def wanted(clip) -> bool:
+        return options.animations and (not options.clips or clip.name in options.clips)
+
+    wanted_clips = [c for c in scene.clips if wanted(c)]
     if options.clips:
-        missing = set(options.clips) - {c.name for c in scene.clips}
+        names = [c.name for c in (*scene.clips, *scene.skeleton_clips)]
+        missing = set(options.clips) - set(names)
         if missing:
             raise Awd2GltfError(f"no animation named {', '.join(sorted(missing))} "
-                                f"(available: {', '.join(c.name for c in scene.clips) or 'none'})")
+                                f"(available: {', '.join(names) or 'none'})")
 
-    mesh_cache: dict[tuple[int, tuple[int, ...]], int] = {}
+    mesh_cache: dict[tuple[int, tuple[int, ...], bool], int] = {}
     index_of: dict[int, int] = {}
+    skinned: list[tuple[AwdNode, AwdSkeleton]] = []
     for node in scene.nodes:
         if node.id in excluded:
             continue
@@ -408,11 +480,14 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
             centre[:3, 3] = _flip_points(pts.mean(axis=0, keepdims=True))[0]
             out.matrix = matrix @ centre
         elif geo is not None and geo.subs:
-            key = (geo.id, tuple(node.material_ids))
+            skeleton = scene.skeletons.get(node.skeleton_id)
+            key = (geo.id, tuple(node.material_ids), skeleton is not None)
             if key not in mesh_cache:
                 mesh_cache[key] = _add_mesh(model, scene, geo, node, wanted_clips,
-                                            shared, materials, dirs)
+                                            shared, materials, dirs, skeleton)
             out.mesh = mesh_cache[key]
+            if skeleton is not None:
+                skinned.append((node, skeleton))
         model.nodes.append(out)
         index_of[node.id] = len(model.nodes) - 1
 
@@ -424,8 +499,117 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
             model.roots.append(index_of[node.id])
         else:
             model.nodes[parent].children.append(index_of[node.id])
+    _add_skins(model, skinned, index_of, [c for c in scene.skeleton_clips if wanted(c)])
     _apply_options(model, options)
     return model
+
+
+def _add_skins(model: Model, skinned: list[tuple[AwdNode, AwdSkeleton]],
+               index_of: dict[int, int], clips: list[SkeletonClip]) -> None:
+    """Give every skinned mesh node its joints, and animate them.
+
+    Meshes that share a skeleton and stand in the same place share one armature.
+    """
+    armatures: dict[tuple, int] = {}
+    joints_of: dict[int, list[list[int]]] = {}    # skeleton id -> joint nodes, per armature
+    for node, skeleton in skinned:
+        out = model.nodes[index_of[node.id]]
+        parent = index_of.get(node.parent_id) if node.parent_id != node.id else None
+        key = (skeleton.id, parent, out.matrix.round(9).tobytes())
+        if key not in armatures:
+            model.nodes.append(OutNode(name=f"{skeleton.label or node.name}_armature",
+                                       matrix=out.matrix.copy(), joint=True))
+            root = len(model.nodes) - 1
+            (model.roots if parent is None else model.nodes[parent].children).append(root)
+            joints, inverse_bind = _add_joints(model, skeleton, root)
+            model.skins.append(OutSkin(name=skeleton.label or node.name, root=root,
+                                       joints=joints, inverse_bind=inverse_bind))
+            armatures[key] = len(model.skins) - 1
+            joints_of.setdefault(skeleton.id, []).append(joints)
+        out.skin = armatures[key]
+
+    for clip in clips:
+        animation = _skeleton_animation(model, clip, joints_of.get(clip.skeleton_id, []))
+        if animation is not None:
+            model.animations.append(animation)
+
+
+def _add_joints(model: Model, skeleton: AwdSkeleton, root: int) -> tuple[list[int], np.ndarray]:
+    """Add one node for each joint, in its rest pose; returns the nodes and
+    the inverse bind matrices, both in joint order."""
+    inverse_bind = np.stack([FLIP @ j.inverse_bind @ FLIP for j in skeleton.joints]
+                            or [np.eye(4)])[:len(skeleton.joints)]
+    world = []
+    for matrix in inverse_bind:
+        try:
+            world.append(np.linalg.inv(matrix))
+        except np.linalg.LinAlgError:
+            world.append(np.eye(4))
+    first = len(model.nodes)
+    for index, joint in enumerate(skeleton.joints):
+        local = world[index] if joint.parent < 0 else inverse_bind[joint.parent] @ world[index]
+        model.nodes.append(OutNode(name=joint.name, matrix=local, joint=True))
+        holder = root if joint.parent < 0 else first + joint.parent
+        model.nodes[holder].children.append(first + index)
+    return list(range(first, first + len(skeleton.joints))), inverse_bind
+
+
+def _key_times(durations: list[int], count: int, wrap: bool) -> tuple[list[int], np.ndarray]:
+    """Frame order and key times, in seconds, of a clip.
+
+    Away3D holds frame ``i`` for ``durations[i]`` while it blends into frame
+    ``i + 1``. With ``wrap`` the last frame blends back into the first.
+    """
+    order = list(range(count))
+    if wrap or count == 1:
+        order.append(0)
+    spans = [max(int(d), 1) for d in durations] or [1]
+    spans += [spans[-1]] * (len(order) - 1 - len(spans))
+    return order, (np.cumsum([0, *spans[:len(order) - 1]]) / 1000.0).astype(np.float32)
+
+
+def _skeleton_animation(model: Model, clip: SkeletonClip,
+                        armatures: list[list[int]]) -> OutAnimation | None:
+    order, times = _key_times(clip.durations, len(clip.frames), clip.looping and clip.stitch)
+    animation = OutAnimation(name=clip.name, times=times)
+    for joints in armatures:
+        for index, node in enumerate(joints[:clip.joint_count]):
+            rest = model.nodes[node].matrix
+            keys = []
+            for frame in order:
+                pose = clip.frames[frame][index]
+                keys.append(decompose(rest if pose is None else FLIP @ pose @ FLIP))
+            rotations = np.array([k[1] for k in keys])
+            for row in range(1, len(rotations)):  # keep to the short way round
+                if np.dot(rotations[row], rotations[row - 1]) < 0:
+                    rotations[row] = -rotations[row]
+            scales = np.array([k[2] for k in keys])
+            animation.tracks.append(OutTrack(
+                node=node,
+                translations=np.array([k[0] for k in keys], dtype=np.float32),
+                rotations=rotations.astype(np.float32),
+                scales=None if np.allclose(scales, 1.0, atol=1e-4) else scales.astype(np.float32)))
+    return animation if animation.tracks else None
+
+
+def _skin_weights(sub, joint_count: int) -> tuple[np.ndarray, np.ndarray]:
+    """The four strongest joints of every vertex and their weights, adding up to 1."""
+    count = len(sub.positions)
+    indices = np.zeros((count, 4), dtype=np.int64)
+    weights = np.zeros((count, 4), dtype=np.float64)
+    if sub.joint_weights is not None and sub.joint_indices is not None:
+        given = np.where(sub.joint_indices < joint_count, np.clip(sub.joint_weights, 0, None), 0)
+        strongest = np.argsort(-given, axis=1, kind="stable")[:, :4]
+        width = strongest.shape[1]
+        weights[:, :width] = np.take_along_axis(given, strongest, axis=1)
+        indices[:, :width] = np.take_along_axis(sub.joint_indices, strongest, axis=1)
+    total = weights.sum(axis=1, keepdims=True)
+    loose = total[:, 0] <= 1e-12      # a vertex no joint holds follows the first joint
+    weights[loose] = (1.0, 0.0, 0.0, 0.0)
+    total[loose] = 1.0
+    weights /= total
+    indices[weights <= 0] = 0
+    return indices.astype(np.uint16), weights.astype(np.float32)
 
 
 def _apply_options(model: Model, options: ConvertOptions) -> None:
@@ -439,6 +623,12 @@ def _apply_options(model: Model, options: ConvertOptions) -> None:
         for node in model.nodes:
             node.matrix = node.matrix.copy()
             node.matrix[:3, 3] *= options.scale
+        for skin in model.skins:
+            skin.inverse_bind = skin.inverse_bind.copy()
+            skin.inverse_bind[:, :3, 3] *= options.scale
+        for animation in model.animations:
+            for track in animation.tracks:
+                track.translations = track.translations * scale
     if options.origin != "keep" and (bounds := model.bounds()) is not None:
         lo, hi = bounds
         offset = (lo + hi) / 2
@@ -470,7 +660,7 @@ def _apply_options(model: Model, options: ConvertOptions) -> None:
 
 
 def _add_mesh(model: Model, scene: Scene, geo, node: AwdNode, clips, shared,
-              materials: _MaterialBuilder, dirs) -> int:
+              materials: _MaterialBuilder, dirs, skeleton: AwdSkeleton | None = None) -> int:
     mesh = OutMesh(name=geo.name or node.name)
     awd_mats = [scene.materials.get(mid) for mid in node.material_ids]
     geo_clips = [c for c in clips if c.geometry_id == geo.id]
@@ -498,6 +688,8 @@ def _add_mesh(model: Model, scene: Scene, geo, node: AwdNode, clips, shared,
         for clip in geo_clips:
             for frame in clip.frames:
                 prim.targets.append((_flip_points(frame[sub_index]) - positions).astype(np.float32))
+        if skeleton is not None:
+            prim.joints, prim.weights = _skin_weights(sub, len(skeleton.joints))
         mesh.primitives.append(prim)
     for clip in geo_clips:
         mesh.target_names += [f"{clip.name}_{i}" for i in range(len(clip.frames))]
@@ -507,18 +699,12 @@ def _add_mesh(model: Model, scene: Scene, geo, node: AwdNode, clips, shared,
     offset = 0
     total = len(mesh.target_names)
     for clip in geo_clips:
-        # Away3D blends frame i into frame i+1 over durations[i]; a looping
-        # clip then blends the last frame back into the first.
         count = len(clip.frames)
-        durations = [max(int(d), 1) for d in clip.durations] or [1]
-        order = list(range(count))
-        if clip.looping or count == 1:
-            order.append(0)
-        times = np.cumsum([0, *durations[:len(order) - 1]]) / 1000.0
+        order, times = _key_times(clip.durations, count, clip.looping)
         weights = np.zeros((len(order), total), dtype=np.float32)
         for row, frame in enumerate(order):
             weights[row, offset + frame] = 1.0
         model.animations.append(OutAnimation(name=clip.name, mesh=mesh_index,
-                                             times=times.astype(np.float32), weights=weights))
+                                             times=times, weights=weights))
         offset += count
     return mesh_index

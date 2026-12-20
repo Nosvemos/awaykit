@@ -11,8 +11,9 @@ from . import atf, awd
 from . import textures as tex
 from .errors import AtfError, Awd2GltfError
 
-BLOCK_NAMES = {11: "primitive", 101: "skeleton", 102: "skeleton pose", 103: "skeleton animation",
-               113: "animation set", 122: "animator"}
+BLOCK_NAMES = {11: "primitive", 21: "scene", 31: "skybox", 41: "light", 42: "camera",
+               43: "texture projector", 51: "light picker", 83: "cube texture",
+               91: "shared method", 92: "shadow method", 121: "UV animation", 253: "command"}
 
 
 def version_label(version: tuple[int, int]) -> str:
@@ -75,16 +76,22 @@ def describe_awd(path: str | os.PathLike, texture_dirs: list[Path] | None = None
                                    scene.geometries[n.geometry_id].subs)
                    if n.is_mesh and n.geometry_id in scene.geometries else 0,
                    "materials": [scene.materials[m].name for m in n.material_ids
-                                 if m in scene.materials]}
+                                 if m in scene.materials],
+                   "skinned": n.skeleton_id is not None}
                   for n in scene.nodes],
+        "skeletons": [{"name": s.label or f"skeleton {s.id}", "joints": len(s.joints)}
+                      for s in scene.skeletons.values()],
         "materials": [{"name": m.name, "type": "color" if m.kind == 1 else "texture",
                        "linked_textures": {ch: scene.textures[t].url or scene.textures[t].name
                                            for ch, t in m.textures.items()
                                            if t in scene.textures}}
                       for m in scene.materials.values()],
-        "animations": [{"name": c.name, "frames": len(c.frames),
+        "animations": [{"name": c.name, "type": "vertex", "frames": len(c.frames),
                         "duration_ms": sum(c.durations), "looping": c.looping}
-                       for c in scene.clips],
+                       for c in scene.clips]
+        + [{"name": c.name, "type": "skeleton", "frames": len(c.frames),
+            "duration_ms": c.duration_ms, "looping": c.looping}
+           for c in scene.skeleton_clips],
         "textures": {ch: str(p) for ch, p in found.items()},
         "skipped_blocks": {BLOCK_NAMES.get(k, f"type {k}"): v for k, v in scene.skipped.items()},
     }

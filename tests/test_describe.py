@@ -7,7 +7,15 @@ from PIL import Image
 
 from awd2gltf.describe import describe, kind_of, version_label
 from awd2gltf.errors import AtfError, Awd2GltfError
-from tests.builders import AwdBuilder, atf_raw_file, dxt1_block, effect_json, quad_file
+from tests.builders import (
+    AwdBuilder,
+    arm_file,
+    atf_raw_file,
+    dxt1_block,
+    effect_json,
+    quad_file,
+    text_file,
+)
 
 
 @pytest.mark.parametrize(("version", "label"), [((2, 1), "2.1"), ((ord("c"), 0), "c.0")])
@@ -37,7 +45,7 @@ def test_describe_awd(tmp_path):
     mat = builder.material("paint", diffuse=tex)
     group = builder.container("group")
     builder.mesh("tri", geo, [mat], parent=group)
-    builder.block(101, b"")                     # a skeleton: counted, not read
+    builder.unknown(41)                         # a light: counted, not read
     path = tmp_path / "ship.awd"
     path.write_bytes(builder.build())
     Image.new("RGB", (4, 4)).save(tmp_path / "ship.png")
@@ -52,14 +60,35 @@ def test_describe_awd(tmp_path):
     assert info["materials"] == [{"name": "paint", "type": "texture",
                                   "linked_textures": {"diffuse": "skin.png"}}]
     assert info["textures"] == {"diffuse": str(tmp_path / "ship.png")}
-    assert info["skipped_blocks"] == {"skeleton": 1}
+    assert info["skipped_blocks"] == {"light": 1}
+    assert info["skeletons"] == [] and not info["nodes"][1]["skinned"]
 
 
 def test_describe_animation(tmp_path):
     path = tmp_path / "quad.awd"
     path.write_bytes(quad_file(animated=True))
     [clip] = describe(path)["animations"]
-    assert clip["frames"] > 1 and clip["duration_ms"] > 0
+    assert clip["frames"] > 1 and clip["duration_ms"] > 0 and clip["type"] == "vertex"
+
+
+def test_describe_skeleton(tmp_path):
+    path = tmp_path / "arm.awd"
+    path.write_bytes(arm_file())
+    info = describe(path)
+    assert info["skeletons"] == [{"name": "rig", "joints": 2}]
+    assert info["nodes"][0]["skinned"]
+    assert info["animations"] == [{"name": "wave", "type": "skeleton", "frames": 3,
+                                   "duration_ms": 300, "looping": False}]
+    assert info["skipped_blocks"] == {}
+
+
+def test_describe_text_file(tmp_path):
+    path = tmp_path / "old.awd"
+    path.write_bytes(text_file())
+    info = describe(path)
+    assert info["type"] == "awd" and info["version"] == "1.2"
+    assert (info["vertices"], info["triangles"]) == (4, 2)
+    assert info["metadata"]["generator"] == "Prefab3D"
 
 
 def test_describe_atf(tmp_path):
