@@ -149,6 +149,26 @@ All notable changes to this project are documented here. The format follows
 - `awd2gltf render` on an AWD file stopped with "origin must be one of keep,
   center, base": its `--origin` (the corner the marker coordinates count
   from) was taken for the model origin of `convert`.
+- ATF: about 2% of the pixels of a packed DXT1 texture (LZMA + JPEG-XR, the
+  most common kind) had a colour of the wrong mix. A DXT1 block whose first
+  colour is not the larger one has three colours and not four, and the file
+  keeps that order; such blocks are now read as they are meant. A DDS file
+  written from such a texture keeps the file's blocks as they are.
+- ATF: a damaged file is refused with a clear error instead of taking
+  gigabytes of memory or failing somewhere inside: a header that gives a
+  size over 4096 pixels, a JPEG-XR picture of another size or bit depth
+  than its mip level needs, and an LZMA dictionary size that is made up.
+- `textures --format dds` reports a mip level that is damaged or cut off
+  instead of writing a file with fewer levels.
+- A damaged PNG or JPEG texture is reported as a texture that cannot be
+  read, whatever went wrong inside it.
+- A model can only name textures inside its own folder and the texture
+  folders: an address with a drive, a leading slash or `..` counts by its
+  file name alone. A file could make the converter read, and pack into its
+  result, any picture of the computer.
+- `textures`: the six faces of a cube map (`sky_negx.png`...) no longer
+  replace the picture of another input that is called `sky_negx.atf`, and
+  two cube maps of one name are both kept.
 - Converting to `gltf` or `obj` beside the source could write over the
   model's own textures: a picture that would take the name of a file that
   was read now gets `_2`.

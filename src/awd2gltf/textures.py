@@ -133,13 +133,17 @@ def resolve_url(url: str, directories: list[Path]) -> Path | None:
 
     The URL is tried relative to each directory first, then by its bare file
     name, and finally with any image extension (``ship.jpg`` matches
-    ``ship.atf``).
+    ``ship.atf``). Only files inside the directories are found: a file names
+    its textures, it does not get to name any file of the computer, so an
+    address with a drive, a leading slash or ``..`` counts by its file name
+    alone.
     """
     clean = url.replace("\\", "/").split("?")[0]
-    base = clean.rsplit("/", 1)[-1]
+    base = clean.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
     stem = os.path.splitext(base)[0].lower()
+    inside = not clean.startswith("/") and ":" not in clean and ".." not in clean.split("/")
     for directory in directories:
-        for rel in (clean, base):
+        for rel in ((clean, base) if inside else (base,)):
             candidate = directory / rel
             if rel and candidate.is_file():
                 return candidate

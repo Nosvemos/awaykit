@@ -63,22 +63,27 @@ class FileNames:
         return name
 
 
-def distinct_stems(inputs: Iterable[Path],
-                   target: Callable[[Path, str], Path]) -> dict[Path, str]:
+def distinct_stems(inputs: Iterable[Path], target: Callable[[Path, str], Path],
+                   more: Callable[[Path, str], Iterable[Path]] | None = None) -> dict[Path, str]:
     """A name for each input so that no two are written to one place.
 
     ``target(path, stem)`` is where ``path`` would be written under the name
-    ``stem``. Each input keeps its own name unless an earlier one has taken
-    that place; then it becomes ``name_2``, ``name_3``...
+    ``stem``, and ``more(path, stem)`` the other files it would write there.
+    Each input keeps its own name unless an earlier one has taken one of its
+    places; then it becomes ``name_2``, ``name_3``...
     """
+    def places(path: Path, stem: str) -> set[str]:
+        files = [target(path, stem), *(more(path, stem) if more else ())]
+        return {same_file_key(file) for file in files}
+
     taken: set[str] = set()
     stems: dict[Path, str] = {}
     for path in inputs:
         stem, number = path.stem, 2
-        while same_file_key(target(path, stem)) in taken:
+        while places(path, stem) & taken:
             stem = f"{path.stem}_{number}"
             number += 1
-        taken.add(same_file_key(target(path, stem)))
+        taken |= places(path, stem)
         stems[path] = stem
     return stems
 

@@ -74,6 +74,24 @@ def test_resolve_url(tmp_path):
     assert tex.resolve_url("gone.png", [tmp_path]) is None
 
 
+def test_resolve_url_stays_inside_the_folders(tmp_path):
+    """A model names its textures; it does not get to name any file of the computer."""
+    folder = tmp_path / "models"
+    folder.mkdir()
+    Image.new("RGB", (2, 2)).save(tmp_path / "secret.png")
+    Image.new("RGB", (2, 2)).save(folder / "hull.png")
+    outside = str(tmp_path / "secret.png")
+    assert tex.resolve_url("../secret.png", [folder]) is None
+    assert tex.resolve_url("skins/../../secret.png", [folder]) is None
+    assert tex.resolve_url(outside, [folder]) is None
+    assert tex.resolve_url(outside.replace("\\", "/"), [folder]) is None
+    assert tex.resolve_url("//server/share/secret.png", [folder]) is None
+    assert tex.resolve_url("file:///" + outside.replace("\\", "/"), [folder]) is None
+    # the file name of such an address still finds a texture of the folder
+    assert tex.resolve_url("../art/hull.png", [folder]) == folder / "hull.png"
+    assert tex.resolve_url("D:hull.png", [folder]) == folder / "hull.png"
+
+
 def test_roughness_from_gloss():
     assert tex.roughness_from_gloss(0.0) == pytest.approx(1.0)
     assert tex.roughness_from_gloss(1.0, 50.0) == pytest.approx(np.sqrt(2 / 52))

@@ -417,7 +417,24 @@ def cmd_textures(args: argparse.Namespace) -> int:
     def place(path: Path, stem: str) -> Path:
         return (Path(args.output) if args.output else path.parent) / f"{stem}{suffix}"
 
-    stems = distinct_stems(inputs, place)
+    cubes: dict[Path, bool] = {}
+
+    def is_cube(path: Path) -> bool:
+        if path not in cubes:
+            try:
+                with open(path, "rb") as f:
+                    cubes[path] = atf.is_atf(head := f.read(16)) and atf.read_header(head).cube
+            except (OSError, Awd2GltfError):
+                cubes[path] = False     # the conversion itself says what is wrong with it
+        return cubes[path]
+
+    def faces_of(path: Path, stem: str) -> list[Path]:
+        """The six pictures a cube map is written as, which need names of their own too."""
+        if dds or args.cross or not is_cube(path):
+            return []
+        return [place(path, f"{stem}_{face}") for face in atf.FACES]
+
+    stems = distinct_stems(inputs, place, faces_of)
 
     def one(path: Path) -> dict:
         _renamed(console, path, stems[path])
@@ -432,11 +449,10 @@ def cmd_textures(args: argparse.Namespace) -> int:
             console.say(f"{path} -> {target}  ({what['width']}x{what['height']}, "
                         f"{what['encoding']}, {levels})")
             return {"source": str(path), "output": str(target), **what}
-        with open(path, "rb") as f:
-            cube = atf.is_atf(head := f.read(16)) and atf.read_header(head).cube
-        if cube and not args.cross:
-            faces = atf.atf_to_face_images(path, folder, args.mip, args.format, args.quality)
-            console.say(f"{path} -> {folder / (path.stem + '_*' + suffix)}  (cube map, "
+        if is_cube(path) and not args.cross:
+            faces = atf.atf_to_face_images(path, folder, args.mip, args.format, args.quality,
+                                           stems[path])
+            console.say(f"{path} -> {folder / (stems[path] + '_*' + suffix)}  (cube map, "
                         f"{len(faces)} faces)")
             return {"source": str(path), "output": str(faces[0]),
                     "faces": [str(face) for face in faces]}

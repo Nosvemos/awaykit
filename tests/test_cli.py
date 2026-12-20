@@ -309,3 +309,32 @@ def test_an_output_that_cannot_be_written_fails_that_file_only(workdir, capsys):
     answer = json.loads(capsys.readouterr().out)
     assert answer["results"] == [] and len(answer["failures"]) == 2
     assert all(failure["error"] for failure in answer["failures"])
+
+
+def test_textures_command_keeps_cube_faces_apart_from_other_inputs(tmp_path, capsys):
+    """`sky.atf` writes `sky_negx.png`; so would a texture that is called `sky_negx.atf`."""
+    from PIL import Image
+
+    from tests.builders import atf_blocks_file
+    red, blue = dxt1_block(0xF800, 0, [0] * 16), dxt1_block(0x001F, 0, [0] * 16)
+    for folder, colour in (("a", red), ("b", blue)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "sky.atf").write_bytes(
+            atf_blocks_file(3, 4, 4, [[colour, b"", b""]] * 6, cube=True))
+    (tmp_path / "sky_negx.atf").write_bytes(atf_blocks_file(3, 4, 4, [[blue, b"", b""]]))
+    out = tmp_path / "out"
+    inputs = [str(tmp_path / "a" / "sky.atf"), str(tmp_path / "sky_negx.atf"),
+              str(tmp_path / "b" / "sky.atf")]
+    assert main(["textures", *inputs, "-o", str(out)]) == 0
+    printed = capsys.readouterr()
+    assert printed.err.count("so this one becomes") == 2
+
+    def colour(name: str) -> tuple:
+        with Image.open(out / name) as image:
+            return image.getpixel((0, 0))[:3]
+
+    # the first cube map keeps its names, the plain texture and the second cube map move
+    assert colour("sky_negx.png") == (255, 0, 0)
+    assert colour("sky_negx_2.png") == (0, 0, 255)
+    assert colour("sky_2_negx.png") == (0, 0, 255)
+    assert len(list(out.iterdir())) == 13

@@ -761,9 +761,10 @@ def atf_to_png(in_path, out_path, mip: int | None = None) -> tuple[int, int]:
 
 
 def atf_to_face_images(in_path, out_dir, mip: int | None = None, fmt: str = "png",
-                       quality: int = 90) -> list:
+                       quality: int = 90, stem: str | None = None) -> list:
     """Write the six faces of a cube map as ``<name>_<face>.<suffix>`` in a folder.
 
+    ``<name>`` is the name of the ATF file unless ``stem`` gives another one.
     Returns the paths written, in the order of :data:`FACES`.
     """
     from pathlib import Path
@@ -776,7 +777,7 @@ def atf_to_face_images(in_path, out_dir, mip: int | None = None, fmt: str = "png
         raise AtfError(f"{in_path}: {exc}") from exc
     written = []
     for name, rgba in faces.items():
-        target = Path(out_dir) / f"{Path(in_path).stem}_{name}{suffix}"
+        target = Path(out_dir) / f"{stem or Path(in_path).stem}_{name}{suffix}"
         _save(rgba, target, fmt, quality)
         written.append(target)
     return written
