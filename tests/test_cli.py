@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 import pytest
+from PIL import Image
 
 from awd2gltf import __version__
 from awd2gltf.cli import main
@@ -142,13 +143,36 @@ def test_textures_command(tmp_path, capsys):
 
 
 def test_particles_command(tmp_path, capsys):
-    (tmp_path / "boom.awp").write_text(effect_json())
+    (tmp_path / "boom.awp").write_text(effect_json(velocity=(90, 0, 0)))
     out = tmp_path / "frames"
     assert main(["particles", str(tmp_path / "boom.awp"), "-o", str(out), "--frames", "2",
                  "--resolution", "32", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["frames"] == 2
+    assert payload["frames"] == 2 and payload["animated"] is None
     assert (out / "boom_0001.png").is_file()
+    assert main(["particles", str(tmp_path / "boom.awp"), "-o", str(out), "--frames", "3",
+                 "--resolution", "32", "--animated", "apng", "--fps", "15", "--no-loop",
+                 "--matte", "#101010", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["animated"] == str(out / "boom_anim.png")
+    with Image.open(out / "boom_anim.png") as moving:
+        assert moving.n_frames == 3 and moving.info["loop"] == 1
+    assert main(["particles", str(tmp_path / "boom.awp"), "--animated", "gif", "--fps", "0"]) == 2
+    assert capsys.readouterr().err.startswith("error: fps")
+
+
+def test_render_takes_the_animated_options():
+    from awd2gltf.cli import _render_options, build_parser
+
+    options = _render_options(build_parser().parse_args(["render", "model.awd"]))
+    assert options.animated is None and options.fps == 12.0 and options.loop
+    options = _render_options(build_parser().parse_args([
+        "render", "model.awd", "--animated", "webp", "--fps", "24", "--no-loop",
+        "--matte", "#ffffff"]))
+    assert (options.animated, options.fps, options.loop, options.matte) == \
+        ("webp", 24.0, False, "#ffffff")
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["render", "model.awd", "--animated", "mp4"])
 
 
 def test_doctor_runs(capsys):

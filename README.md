@@ -38,6 +38,8 @@ comes with a command line tool, a Python API and a local web interface.
   engine's shading.
 - **Particle effects.** Away3D `.awp` effects simulated and drawn to PNG
   frames, no Blender needed.
+- **Animated pictures.** Rendered models and effects also as one GIF, APNG
+  or animated WebP file.
 - **Web interface.** Browse a folder, preview models in 3D, watch particle
   effects play, and queue conversions and renders from the browser.
 - **Desktop application.** The same interface in a window of its own, with
@@ -98,6 +100,9 @@ awd2gltf open ship.awd
 
 # a particle effect to PNG frames
 awd2gltf particles explosion.awp --frames 30 --crop
+
+# the same effect as an animated WebP that plays by itself
+awd2gltf particles explosion.awp --animated webp
 
 # browse, preview and convert a folder in the browser
 awd2gltf ui path/to/assets

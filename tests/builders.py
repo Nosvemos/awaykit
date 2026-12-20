@@ -356,8 +356,15 @@ def text_file(objects=None, containers=(), tail: str = "", images=None) -> bytes
 
 
 def effect_json(texture: str = "spark.png", count: int = 3, lifetime: float = 0.8,
-                duration: float = 1.0) -> str:
-    """A minimal ``.awp`` particle effect: one layer of ``count`` additive quads."""
+                duration: float = 1.0, velocity: tuple[float, float, float] | None = None) -> str:
+    """A minimal ``.awp`` particle effect: one layer of ``count`` additive quads.
+
+    They stay where they are, so every frame is the same, unless ``velocity`` moves them.
+    """
+    moving = [] if velocity is None else [{
+        "id": "ParticleVelocityNodeSubParser",
+        "data": {"velocity": {"id": "ThreeDConstValueSubParser",
+                              "data": dict(zip("xyz", velocity))}}}]
     layer = {
         "data": {
             "name": "sparks",
@@ -370,7 +377,7 @@ def effect_json(texture: str = "spark.png", count: int = 3, lifetime: float = 0.
                          "num": count}}}},
             "nodes": [{"id": "ParticleTimeNodeSubParser",
                        "data": {"duration": {"id": "OneDConstValueSubParser",
-                                             "data": {"value": lifetime}}}}],
+                                             "data": {"value": lifetime}}}}, *moving],
         },
         "property": {"id": "InstancePropertySubParser",
                      "data": {"playSpeed": {"id": "OneDConstValueSubParser",

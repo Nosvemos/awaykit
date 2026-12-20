@@ -87,6 +87,43 @@ def test_render_writes_frames_sheet_and_crops(tmp_path):
     assert result.size[0] <= 64 and result.size[1] <= 64
 
 
+def test_render_writes_an_animated_picture(tmp_path):
+    (tmp_path / "boom.awp").write_text(effect_json(velocity=(90, 0, 0)))
+    out = tmp_path / "frames"
+    result = particles.render(tmp_path / "boom.awp", out, frames=4, resolution=32,
+                              animated="gif", matte="#000000")
+    assert result.animated == out / "boom_anim.gif" and result.fps == 4.0
+    with Image.open(result.animated) as image:
+        assert image.n_frames == 4 and image.size == result.size
+        # The effect lasts one second, so its four frames take a quarter of one each.
+        assert image.info["duration"] == 250 and image.info["loop"] == 0
+    # Another format the next time: the picture of the run before is not left behind.
+    result = particles.render(tmp_path / "boom.awp", out, frames=2, resolution=32,
+                              animated="webp", fps=20, loop=False)
+    assert result.animated == out / "boom_anim.webp" and not (out / "boom_anim.gif").exists()
+    with Image.open(result.animated) as image:
+        assert image.n_frames == 2 and image.info["loop"] == 1
+    assert particles.render(tmp_path / "boom.awp", out, frames=2, resolution=32).animated is None
+    assert not (out / "boom_anim.webp").exists()
+
+
+@pytest.mark.parametrize("options", [{"animated": "avi"}, {"fps": 0}, {"matte": "dark"}])
+def test_render_refuses_a_bad_animated_picture_before_drawing(tmp_path, options):
+    from awd2gltf.errors import OptionError
+
+    (tmp_path / "boom.awp").write_text(effect_json())
+    with pytest.raises(OptionError):
+        particles.render(tmp_path / "boom.awp", tmp_path / "out", frames=2, resolution=32,
+                         **{"animated": "gif", **options})
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_speed_of_an_effect():
+    assert particles.own_speed(2.0, 30) == 15.0
+    assert particles.own_speed(0.0, 30) == 12.0           # an effect with no length
+    assert particles.own_speed(0.001, 30) == 100.0 and particles.own_speed(9000, 1) == 0.1
+
+
 def test_render_reports_missing_textures(tmp_path):
     (tmp_path / "lonely.awp").write_text(effect_json("gone.png"))
     result = particles.render(tmp_path / "lonely.awp", tmp_path / "out", frames=1,

@@ -163,10 +163,12 @@ camera, light and output options; see [rendering.md](rendering.md).
 ```
 awd2gltf particles INPUT [INPUT ...] [-o DIR] [--frames N] [--resolution PX]
                    [--margin M] [--crop] [--padding PX] [--sheet-columns N]
-                   [--effect NAME] [-t DIR]
+                   [--animated {gif,apng,webp}] [--fps N] [--no-loop]
+                   [--matte COLOUR] [--effect NAME] [-t DIR]
 ```
 
-Simulates Away3D particle effects and draws them to PNG frames. Inputs are
+Simulates Away3D particle effects and draws them to PNG frames, and to one
+animated picture when asked. Inputs are
 `.awp` files or `.zip` archives that hold an effect and its textures. When an
 archive holds several effects, `--effect` picks one (the default is the
 first).
@@ -179,6 +181,16 @@ first).
 | `--crop`           | off     | Crop all frames to the same tight box           |
 | `--padding`        | 4       | Pixels kept around the cropped box              |
 | `--sheet-columns`  | —       | Also write a sprite sheet with this many columns |
+| `--animated`       | —       | Also write the frames as one animated picture: `gif`, `apng` or `webp` |
+| `--fps`            | the effect's own | Frames a second of the animated picture, 0.1 to 100 |
+| `--loop`/`--no-loop` | on    | Play the animated picture forever, or once      |
+| `--matte`          | —       | A colour behind the animated picture, like `#000000`, in place of a clear background |
+
+Without `--fps` the animated picture runs as long as the effect does: 30
+frames of an effect that lasts one second play at 30 frames a second. It is
+named `<effect>_anim.gif` (`.png` for APNG, `.webp` for WebP) and sits beside
+the frames. See [rendering.md](rendering.md#animated-pictures) for which
+format suits what.
 
 Effect textures are found by file name inside the archive, next to the effect
 and in `-t` folders. A missing texture is drawn as a soft white dot and

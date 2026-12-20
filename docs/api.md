@@ -127,6 +127,12 @@ result = render("ship.awd", "sprites/", options, progress=print)
 result.frames, result.size, result.sheet, result.points
 ```
 
+`animated="gif"` (or `"apng"`, `"webp"`) also writes the frames as one
+animated picture, at `fps` frames a second (12 by default), played forever
+unless `loop=False`, and over the colour `matte="#000000"` when one is
+given; `result.animated` is its path. The same four options work in
+`particles.render` below.
+
 `render` needs Blender (see `awd2gltf doctor`); pass `blender_exe=` to choose
 one. A `threading.Event` passed as `cancel=` stops a running render.
 
@@ -140,11 +146,26 @@ result = particles.render("explosion.awp", "frames/", frames=30, resolution=256,
                           crop=True, sheet_columns=6)
 ```
 
-`result.frames` are the written files, `result.sheet` the sprite sheet and
-`result.warnings` the textures that were not found. `effect=` names
+`result.frames` are the written files, `result.sheet` the sprite sheet,
+`result.animated` the animated picture (with `animated="gif"`) and
+`result.warnings` the textures that were not found. `result.fps` is the
+speed the frames play at: the one given as `fps=`, or the effect's own, its
+frames over its duration. `effect=` names
 one effect of an archive, `progress=` is called with the number of frames
 drawn and the total after each frame, and a `threading.Event` passed as
 `cancel=` stops the drawing.
+
+Any list of pictures becomes an animated one with `awd2gltf.animated`:
+
+```python
+from awd2gltf import animated
+
+animated.write(result.frames, "explosion.webp", fps=24, loop=False)
+animated.write(result.frames, "explosion.gif", matte="#101820")
+```
+
+The format comes from the file name (`.gif`, `.png` for APNG, `.webp`) or
+from `fmt=`.
 
 ## Describing files
 

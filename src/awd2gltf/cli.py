@@ -187,15 +187,21 @@ RENDER_HELP = {
     "padding": "pixels kept around the cropped box",
     "origin": "corner the marker coordinates count from: top-left or bottom-left",
     "sheet_columns": "also write a sprite sheet with this many columns",
+    "animated": "also write the frames as one animated picture: gif, apng or webp",
+    "fps": "frames a second the animated picture plays at",
+    "loop": "start the animated picture again at its end (--no-loop plays it once)",
+    "matte": "colour behind the animated picture (#rrggbb); without one it stays clear",
     "blend": "also save the Blender scene as a .blend file",
     "hide": "hide objects whose name contains this text (repeatable)",
 }
 
 
 def _add_render_options(parser: argparse.ArgumentParser) -> None:
+    from .animated import FORMATS
     from .render import ENGINES, ORIGINS, SHADINGS, RenderOptions
 
-    choices = {"shading": SHADINGS, "engine": ENGINES, "origin": ORIGINS}
+    choices = {"shading": SHADINGS, "engine": ENGINES, "origin": ORIGINS,
+               "animated": tuple(FORMATS)}
     group = parser.add_argument_group(
         "render options", "Each defaults to the chosen preset's value.")
     for spec in dataclasses.fields(RenderOptions):
@@ -272,6 +278,7 @@ def cmd_render(args: argparse.Namespace) -> int:
                 "size": list(result.size),
                 "points": str(result.points) if result.points else None,
                 "sheet": str(result.sheet) if result.sheet else None,
+                "animated": str(result.animated) if result.animated else None,
                 "blend": str(result.blend) if result.blend else None,
                 "warnings": result.warnings}
 
@@ -279,9 +286,10 @@ def cmd_render(args: argparse.Namespace) -> int:
 
 
 def cmd_particles(args: argparse.Namespace) -> int:
-    from . import particles
+    from . import animated, particles
 
     console = _Console(args.quiet, args.json)
+    animated.check("gif", args.fps, args.matte)      # wrong for every input, so said once
     inputs = _expand(args.inputs, (".awp", ".zip"), args.recursive)
     if args.effect and len(inputs) > 1:
         raise OptionError("--effect picks one effect from a single archive")
@@ -294,13 +302,15 @@ def cmd_particles(args: argparse.Namespace) -> int:
         result = particles.render(
             path, out_dir, frames=args.frames, resolution=args.resolution, margin=args.margin,
             effect=args.effect, texture_dirs=[Path(d) for d in args.textures_dir or ()],
-            crop=args.crop, padding=args.padding, sheet_columns=args.sheet_columns)
+            crop=args.crop, padding=args.padding, sheet_columns=args.sheet_columns,
+            animated=args.animated, fps=args.fps, loop=args.loop, matte=args.matte)
         for warning in result.warnings:
             console.warn(f"{path.name}: {warning}")
         console.say(f"{path} -> {out_dir}  ({len(result.frames)} frames, "
                     f"{result.size[0]}x{result.size[1]}, {_seconds(start)})")
         return {"source": str(path), "output": str(out_dir), "frames": len(result.frames),
                 "size": list(result.size), "sheet": str(result.sheet) if result.sheet else None,
+                "animated": str(result.animated) if result.animated else None,
                 "warnings": result.warnings}
 
     return _run_batch(console, inputs, one, "particles")
@@ -602,6 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(c)
     c.set_defaults(func=cmd_convert)
 
+    from .animated import FORMATS as ANIMATED
     from .render import PRESETS
 
     r = sub.add_parser("render", help="render turntable sprite frames with Blender",
@@ -623,7 +634,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("particles", help="render AWP particle effects to frames",
                        description="Simulate Away3D particle effects (.awp, or .zip archives "
-                                   "holding one) and draw them as PNG frames. No Blender needed.")
+                                   "holding one) and draw them as PNG frames, and as an animated "
+                                   "GIF, APNG or WebP when asked. No Blender needed.")
     p.add_argument("inputs", nargs="+", metavar="INPUT", help=".awp or .zip files or folders")
     p.add_argument("-o", "--output", metavar="DIR",
                    help="output folder (default: <name>_frames next to the input)")
@@ -635,6 +647,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--padding", type=int, default=4, help="pixels kept around a crop")
     p.add_argument("--sheet-columns", type=int, metavar="N",
                    help="also write a sprite sheet with N columns")
+    p.add_argument("--animated", choices=tuple(ANIMATED),
+                   help="also write the frames as one animated picture")
+    p.add_argument("--fps", type=float, metavar="FPS",
+                   help="frames a second the animated picture plays at "
+                        "(default: the speed of the effect)")
+    p.add_argument("--loop", action=argparse.BooleanOptionalAction, default=True,
+                   help="start the animated picture again at its end (default: yes)")
+    p.add_argument("--matte", metavar="COLOUR",
+                   help="colour behind the animated picture (#rrggbb); without one it "
+                        "stays clear")
     p.add_argument("-r", "--recursive", action="store_true", help="search folders recursively")
     _add_texture_options(p, full=False)
     _add_common(p)
