@@ -24,8 +24,8 @@ opened in Blender, three.js, Godot, Unity, Unreal or any other modern tool. It
 comes with a command line tool, a Python API and a local web interface.
 
 - **Models → glTF / GLB / OBJ.** Meshes, the scene hierarchy, materials,
-  textures and vertex animations (as morph targets with one glTF animation per
-  clip).
+  textures, skeletons (as skins) and both vertex and skeleton animations, one
+  glTF animation per clip.
 - **ATF textures → PNG.** DXT1/DXT5 (raw and LZMA + JPEG-XR compressed) and
   RGB/RGBA ATF files, decoded in pure Python.
 - **Textures found automatically.** Linked textures and loose files named
@@ -174,12 +174,15 @@ See [docs/api.md](docs/api.md).
 | Feature                               | Status                                    |
 |---------------------------------------|-------------------------------------------|
 | AWD 2.0 / 2.1, uncompressed, zlib, LZMA | ✅                                         |
+| AWD1 text files (Prefab3D 1.x, Away3D 3) | ✅ meshes and containers                 |
 | Triangle geometry, 32/64-bit precision | ✅                                         |
+| Primitives (plane, cube, sphere, cylinder, cone, capsule, torus) | ✅ built as triangles |
 | Scene hierarchy (containers, meshes)  | ✅                                         |
 | Materials: colour, texture, alpha     | ✅ as glTF metallic-roughness              |
 | Normal, specular, emissive, AO maps   | ✅ from loose texture files                |
 | Vertex animations                     | ✅ as morph targets                        |
-| Skeletal animation, lights, cameras   | ❌ skipped (reported by `info`)            |
+| Skeletons and skeleton animations     | ✅ as skins and joint animations           |
+| Lights, cameras, sky boxes, UV animations | ❌ skipped (reported by `info`)        |
 | ATF formats 0–5 (RGB, RGBA, DXT1, DXT5) | ✅ main mip level                          |
 | ATF cube maps, ETC/PVRTC variants     | ❌                                          |
 | AWP particle effects                  | ✅ common nodes, drawn as 2D sprites       |

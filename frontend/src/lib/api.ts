@@ -39,9 +39,10 @@ export interface ModelInfo {
   vertices: number
   triangles: number
   bounds: [number[], number[]] | null
-  nodes: { name: string; depth: number; mesh: boolean; vertices: number; materials: string[] }[]
+  nodes: { name: string; depth: number; mesh: boolean; vertices: number; materials: string[]; skinned: boolean }[]
+  skeletons: { name: string; joints: number }[]
   materials: { name: string; type: string; linked_textures: Record<string, string> }[]
-  animations: { name: string; frames: number; duration_ms: number; looping: boolean }[]
+  animations: { name: string; type: 'vertex' | 'skeleton'; frames: number; duration_ms: number; looping: boolean }[]
   textures: TextureRef[]
   skipped_blocks: Record<string, number>
 }

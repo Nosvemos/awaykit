@@ -11,7 +11,7 @@ import numpy as np
 
 from . import __version__
 from . import textures as tex
-from .build import Model
+from .build import Model, decompose
 
 # glTF constants
 ARRAY_BUFFER = 34962
@@ -169,6 +169,11 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
                      "NORMAL": doc.accessor(prim.normals, "VEC3", ARRAY_BUFFER)}
             if prim.uvs is not None:
                 attrs["TEXCOORD_0"] = doc.accessor(prim.uvs, "VEC2", ARRAY_BUFFER)
+            if prim.joints is not None and prim.weights is not None:
+                attrs["JOINTS_0"] = doc.accessor(prim.joints.astype(np.uint16), "VEC4",
+                                                 ARRAY_BUFFER)
+                attrs["WEIGHTS_0"] = doc.accessor(prim.weights.astype(np.float32), "VEC4",
+                                                  ARRAY_BUFFER)
             small = len(prim.positions) < 65536
             indices = prim.indices.astype(np.uint16 if small else np.uint32)
             out = {"attributes": attrs,
@@ -188,13 +193,24 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
 
     # nodes
     identity = np.eye(4)
-    for node in model.nodes:
+    animated = {track.node for anim in model.animations for track in anim.tracks}
+    for index, node in enumerate(model.nodes):
         out = {"name": node.name}
-        if not np.allclose(node.matrix, identity, atol=1e-9):
+        if index in animated:
+            # glTF allows an animated node no matrix, only its three parts
+            translation, rotation, scale = decompose(node.matrix)
+            out["translation"] = [float(v) for v in translation]
+            out["rotation"] = [float(v) for v in rotation]
+            if not np.allclose(scale, 1.0, atol=1e-6):
+                out["scale"] = [float(v) for v in scale]
+        elif not np.allclose(node.matrix, identity, atol=1e-9):
             # glTF stores matrices column by column
             out["matrix"] = [float(v) for v in node.matrix.T.reshape(-1)]
         if node.mesh is not None:
             out["mesh"] = node.mesh
+            if node.skin is not None and all(
+                    p.joints is not None for p in model.meshes[node.mesh].primitives):
+                out["skin"] = node.skin
         if node.children:
             out["children"] = list(node.children)
         if node.marker:
@@ -202,13 +218,37 @@ def _build(model: Model, external_images: Path | None, tag: bool = False) -> _Do
         j["nodes"].append(out)
     j["scenes"][0]["nodes"] = list(model.roots)
 
-    # animations: one per clip, driving the morph weights of every node
-    # that shows the animated mesh
+    if model.skins:
+        j["skins"] = [{
+            "name": skin.name, "skeleton": skin.root, "joints": list(skin.joints),
+            # matrices are stored column by column
+            "inverseBindMatrices": doc.accessor(
+                skin.inverse_bind.transpose(0, 2, 1).reshape(-1, 16).astype(np.float32), "MAT4"),
+        } for skin in model.skins]
+
+    # animations: one per clip. A vertex animation drives the morph weights of
+    # every node that shows the animated mesh; a skeleton animation moves joints.
     if model.animations:
         j["animations"] = []
     for anim in model.animations:
+        if anim.tracks:
+            times = doc.accessor(anim.times.astype(np.float32), "SCALAR", bounds=True)
+            samplers, channels = [], []
+            for track in anim.tracks:
+                for path, values, kind in (("translation", track.translations, "VEC3"),
+                                           ("rotation", track.rotations, "VEC4"),
+                                           ("scale", track.scales, "VEC3")):
+                    if values is None:
+                        continue
+                    samplers.append({"input": times, "interpolation": "LINEAR",
+                                     "output": doc.accessor(values.astype(np.float32), kind)})
+                    channels.append({"sampler": len(samplers) - 1,
+                                     "target": {"node": track.node, "path": path}})
+            j["animations"].append({"name": anim.name, "samplers": samplers,
+                                    "channels": channels})
+            continue
         nodes = [i for i, n in enumerate(model.nodes) if n.mesh == anim.mesh]
-        if not nodes:
+        if not nodes or anim.weights is None:
             continue
         times = doc.accessor(anim.times.astype(np.float32), "SCALAR", bounds=True)
         weights = doc.accessor(anim.weights.reshape(-1).astype(np.float32), "SCALAR")

@@ -1,4 +1,4 @@
-"""In-memory representation of a parsed AWD2 file.
+"""In-memory representation of a parsed AWD file.
 
 The parser fills these dataclasses; the glTF/OBJ writers and the renderer read
 them. Nothing here depends on Blender, and all geometry is held as numpy arrays
@@ -26,6 +26,9 @@ class SubGeometry:
     indices: np.ndarray                      # (m,) uint32, m % 3 == 0
     uvs: np.ndarray | None = None            # (n, 2) float, top-left origin
     normals: np.ndarray | None = None        # (n, 3) float
+    #: skinning: (n, k) joint numbers and their (n, k) weights, k joints a vertex
+    joint_indices: np.ndarray | None = None
+    joint_weights: np.ndarray | None = None
 
     @property
     def vertex_count(self) -> int:
@@ -38,7 +41,7 @@ class SubGeometry:
 
 @dataclass
 class Geometry:
-    """A TriangleGeometry block: one or more sub-geometries."""
+    """A TriangleGeometry or primitive block: one or more sub-geometries."""
 
     id: int
     name: str
@@ -98,10 +101,67 @@ class Node:
     matrix: np.ndarray = field(default_factory=identity)
     geometry_id: int | None = None
     material_ids: list[int] = field(default_factory=list)
+    #: the skeleton that deforms this mesh, when the file names one
+    skeleton_id: int | None = None
 
     @property
     def is_mesh(self) -> bool:
         return self.geometry_id is not None
+
+
+@dataclass
+class Joint:
+    """One joint of a skeleton."""
+
+    name: str
+    #: position of the parent in the skeleton's joint list, -1 for a root
+    parent: int
+    #: skeleton space -> joint space at rest, 4x4, Away3D space
+    inverse_bind: np.ndarray = field(default_factory=identity)
+
+
+@dataclass
+class Skeleton:
+    """A Skeleton block (101)."""
+
+    id: int
+    name: str
+    joints: list[Joint] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        """The name, or nothing when the exporter wrote a placeholder."""
+        return "" if self.name in ("null", "undefined") else self.name
+
+
+@dataclass
+class SkeletonClip:
+    """A skeleton animation (block 103) with its poses (blocks 102) resolved."""
+
+    id: int
+    name: str
+    #: one entry per frame; each holds one local 4x4 matrix per joint, or
+    #: ``None`` for a joint the pose leaves at rest
+    frames: list[list[np.ndarray | None]] = field(default_factory=list)
+    #: frame durations in milliseconds
+    durations: list[int] = field(default_factory=list)
+    looping: bool = True
+    #: a looping clip blends its last frame back into the first; otherwise
+    #: the last frame is taken to repeat the first
+    stitch: bool = False
+    #: the skeleton this clip drives, when the file says so
+    skeleton_id: int | None = None
+
+    @property
+    def joint_count(self) -> int:
+        return len(self.frames[0]) if self.frames else 0
+
+    @property
+    def duration_ms(self) -> int:
+        """How long one run of the clip takes."""
+        if len(self.frames) == 1 or (self.looping and self.stitch):
+            return sum(self.durations)
+        return sum(self.durations[:-1])
 
 
 @dataclass
@@ -130,6 +190,8 @@ class Scene:
     materials: dict[int, Material] = field(default_factory=dict)
     textures: dict[int, Texture] = field(default_factory=dict)
     clips: list[VertexClip] = field(default_factory=list)
+    skeletons: dict[int, Skeleton] = field(default_factory=dict)
+    skeleton_clips: list[SkeletonClip] = field(default_factory=list)
     metadata: dict[str, str] = field(default_factory=dict)
     #: block type -> count, for blocks this library reads past without using
     skipped: dict[int, int] = field(default_factory=dict)

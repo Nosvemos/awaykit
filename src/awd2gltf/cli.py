@@ -76,6 +76,8 @@ def _texture_overrides(values: Iterable[str] | None) -> dict[str, Path | None]:
 
 
 def _convert_options(args: argparse.Namespace) -> ConvertOptions:
+    # ``render`` has an --origin of its own, for the marker coordinates
+    origin = getattr(args, "origin", "keep") if args.command == "convert" else "keep"
     options = ConvertOptions(
         texture_dirs=[Path(d) for d in args.textures_dir or ()],
         texture_overrides=_texture_overrides(args.texture),
@@ -85,7 +87,7 @@ def _convert_options(args: argparse.Namespace) -> ConvertOptions:
         clips=_split(getattr(args, "clip", None)),
         animations=not getattr(args, "no_animations", False),
         scale=getattr(args, "scale", 1.0),
-        origin=getattr(args, "origin", "keep"),
+        origin=origin,
         recompute_normals=getattr(args, "recompute_normals", False),
         double_sided=getattr(args, "double_sided", False),
         unlit=getattr(args, "unlit", False),
@@ -176,7 +178,7 @@ RENDER_HELP = {
     "world_strength": "environment light strength",
     "world_color": "environment tint (#rrggbb)",
     "view_transform": "colour management view transform (Standard, AgX, Filmic, Raw ...)",
-    "animation": "vertex animation clip to play across the frames",
+    "animation": "animation clip to play across the frames",
     "crop": "crop all frames to the same tight box",
     "padding": "pixels kept around the cropped box",
     "origin": "corner the marker coordinates count from: top-left or bottom-left",
@@ -360,13 +362,15 @@ def _print_info(info: dict) -> None:
         print(f"  nodes ({len(info['nodes'])}):")
         for node in info["nodes"]:
             detail = (f"{node['vertices']} vertices, {', '.join(node['materials']) or 'no material'}"
-                      if node["mesh"] else "empty")
+                      f"{', skinned' if node['skinned'] else ''}" if node["mesh"] else "empty")
             print(f"    {'  ' * node['depth']}{node['name']}  ({detail})")
+        for skeleton in info["skeletons"]:
+            print(f"  skeleton {skeleton['name']}: {skeleton['joints']} joints")
         if info["animations"]:
             print("  animations:")
             for clip in info["animations"]:
                 loop = ", loops" if clip["looping"] else ""
-                print(f"    {clip['name']}: {clip['frames']} frames, "
+                print(f"    {clip['name']}: {clip['type']}, {clip['frames']} frames, "
                       f"{clip['duration_ms'] / 1000:.2f}s{loop}")
         print("  textures found:" if info["textures"] else "  no textures found by name")
         for channel, path in info["textures"].items():
@@ -459,7 +463,7 @@ def _add_scene_options(parser: argparse.ArgumentParser, clips: bool = True) -> N
         group.add_argument("--clip", action="append", metavar="NAME",
                            help="export only these animation clips")
         group.add_argument("--no-animations", action="store_true",
-                           help="do not export vertex animations")
+                           help="do not export animations")
 
 
 def _add_model_options(parser: argparse.ArgumentParser) -> None:

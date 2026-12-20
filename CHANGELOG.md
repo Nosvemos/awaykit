@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Skeletons and skeleton animations: joint indices and weights, skeleton,
+  pose, skeleton animation, animation set and animator blocks. A skeleton
+  becomes a glTF skin under an armature node, and every skeleton clip one
+  animation that moves the joints. `info`, the web interface's timeline and
+  `render --animation` know them too.
+- AWD1 text files (Prefab3D 1.x, Away3D 3), which share the `.awd`
+  extension, convert like binary files.
+- Primitive blocks: planes, cubes, spheres, cylinders, cones, capsules and
+  tori are built as triangles.
+- `info` names the kind of every animation clip and the block types that
+  were skipped.
+
+### Fixed
+
+- AWD 2.0 files whose streams carry other element types than their data
+  (16-bit triangle indices marked as 32-bit, floats marked as something
+  else) no longer fail with "triangle indices outside its vertices".
+- `awd2gltf render` on an AWD file stopped with "origin must be one of keep,
+  center, base": its `--origin` (the corner the marker coordinates count
+  from) was taken for the model origin of `convert`.
+
 ## [1.0.0] - 2026-12-20
 
 ### Changed

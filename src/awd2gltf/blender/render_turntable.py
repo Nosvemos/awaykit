@@ -375,38 +375,43 @@ def apply_shading(job):
 
 # --- animation -------------------------------------------------------------
 
+def animated(ob):
+    """The animation data an imported object carries: its own (an armature's
+    joints) and that of its shape keys (a vertex animation)."""
+    keys = getattr(getattr(ob, "data", None), "shape_keys", None)
+    return [anim for anim in (ob.animation_data, keys.animation_data if keys else None) if anim]
+
+
 def choose_clip(name):
     """Solo one imported animation (by name, or the first); return its range."""
     end = 1.0
     found = False
     for ob in bpy.context.scene.objects:
-        keys = getattr(getattr(ob, "data", None), "shape_keys", None)
-        anim = keys.animation_data if keys else None
-        if not anim:
-            continue
-        tracks = list(anim.nla_tracks)
-        names = [strip.action.name if strip.action else "" for tr in tracks for strip in tr.strips]
-        pick = 0
-        if name:
-            matches = [i for i, tr in enumerate(tracks)
-                       if any(s.action and s.action.name.split(".")[0] == name for s in tr.strips)]
-            if not matches and anim.action and anim.action.name.split(".")[0] == name:
-                matches = []
-                pick = None
-            elif matches:
-                pick = matches[0]
-            else:
-                print(f"[awd2gltf] animation {name!r} not on {ob.name} (has {names})")
-                continue
-        if pick is not None and tracks:
-            anim.action = None
-            for i, tr in enumerate(tracks):
-                tr.mute = i != pick
-            for strip in tracks[pick].strips:
-                end = max(end, strip.frame_end)
-        elif anim.action:
-            end = max(end, anim.action.frame_range[1])
-        found = True
+        for anim in animated(ob):
+            tracks = list(anim.nla_tracks)
+            names = [strip.action.name if strip.action else ""
+                     for tr in tracks for strip in tr.strips]
+            pick = 0
+            if name:
+                matches = [i for i, tr in enumerate(tracks)
+                           if any(s.action and s.action.name.split(".")[0] == name
+                                  for s in tr.strips)]
+                if not matches and anim.action and anim.action.name.split(".")[0] == name:
+                    pick = None
+                elif matches:
+                    pick = matches[0]
+                else:
+                    print(f"[awd2gltf] animation {name!r} not on {ob.name} (has {names})")
+                    continue
+            if pick is not None and tracks:
+                anim.action = None
+                for i, tr in enumerate(tracks):
+                    tr.mute = i != pick
+                for strip in tracks[pick].strips:
+                    end = max(end, strip.frame_end)
+            elif anim.action:
+                end = max(end, anim.action.frame_range[1])
+            found = True
     return found, end
 
 

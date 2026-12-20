@@ -14,6 +14,9 @@ import numpy as np
 
 # --- AWD --------------------------------------------------------------------
 
+#: shape numbers of the primitive block
+PLANE, CUBE, SPHERE, CYLINDER, CONE, CAPSULE, TORUS = range(1, 8)
+
 
 def string(text: str) -> bytes:
     data = text.encode("utf-8")
@@ -52,11 +55,21 @@ class AwdBuilder:
 
     def geometry(self, name: str, positions, indices, uvs=None, normals=None,
                  props: dict[int, bytes] | None = None, wide: bool = False,
-                 extra_subs: int = 0) -> int:
+                 extra_subs: int = 0, joints=None, weights=None,
+                 number_type: int | None = None, index_type: int = 5) -> int:
+        """``number_type`` and ``index_type`` are the element types written in
+        the stream headers; the data itself does not change with them."""
         fmt, ftype = ("d", 8) if wide else ("f", 7)
+        ftype = number_type or ftype
         positions = list(np.asarray(positions, dtype=float).ravel())
         streams = stream(1, ftype, struct.pack(f"<{len(positions)}{fmt}", *positions))
-        streams += stream(2, 5, struct.pack(f"<{len(indices)}H", *indices))
+        streams += stream(2, index_type, struct.pack(f"<{len(indices)}H", *indices))
+        if joints is not None:  # real files call these floats, and write 16-bit numbers
+            joints = [int(j) for j in np.asarray(joints).ravel()]
+            streams += stream(6, 7, struct.pack(f"<{len(joints)}H", *joints))
+        if weights is not None:
+            weights = list(np.asarray(weights, dtype=float).ravel())
+            streams += stream(7, 7, struct.pack(f"<{len(weights)}f", *weights))
         if uvs is not None:
             uvs = list(np.asarray(uvs, dtype=float).ravel())
             streams += stream(3, 7, struct.pack(f"<{len(uvs)}f", *uvs))
@@ -107,6 +120,50 @@ class AwdBuilder:
             data += struct.pack("<I", len(values) * 4) + struct.pack(f"<{len(values)}f", *values)
         return self.block(112, data + properties())
 
+    def primitive(self, name: str, kind: int, numbers: dict[int, float] | None = None,
+                  counts: dict[int, int] | None = None,
+                  flags: dict[int, bool] | None = None) -> int:
+        """A built-in shape: sizes (101-103), segment counts (301-303), flags (701-703)."""
+        props = {key: struct.pack("<f", value) for key, value in (numbers or {}).items()}
+        props.update({key: struct.pack("<H", value) for key, value in (counts or {}).items()})
+        props.update({key: bytes([value]) for key, value in (flags or {}).items()})
+        return self.block(11, string(name) + bytes([kind]) + properties(props) + properties())
+
+    def skeleton(self, name: str, joints) -> int:
+        """``joints`` is a list of (name, parent index or -1, inverse bind matrix)."""
+        data = string(name) + struct.pack("<H", len(joints)) + properties()
+        for index, (joint, parent, inverse_bind) in enumerate(joints):
+            data += struct.pack("<HH", index + 1, parent + 1) + string(joint)
+            data += struct.pack("<12f", *inverse_bind) + properties() + properties()
+        return self.block(101, data + properties())
+
+    def skeleton_pose(self, name: str, matrices) -> int:
+        """One matrix for each joint, relative to its parent; None leaves a joint out."""
+        data = string(name) + struct.pack("<H", len(matrices)) + properties()
+        for values in matrices:
+            data += b"\0" if values is None else b"\1" + struct.pack("<12f", *values)
+        return self.block(102, data + properties())
+
+    def skeleton_clip(self, name: str, poses, durations=None, looping: bool = True,
+                      stitch: bool = False, pad: int = 0) -> int:
+        durations = durations or [100] * len(poses)
+        props = {1: bytes([looping]), 2: bytes([stitch])}
+        data = string(name) + struct.pack("<H", len(poses)) + properties(props)
+        for pose, duration in zip(poses, durations):
+            data += struct.pack("<IH", pose, duration) + bytes(pad)
+        return self.block(103, data + properties())
+
+    def animation_set(self, name: str, clips) -> int:
+        data = string(name) + struct.pack("<H", len(clips)) + properties()
+        return self.block(113, data + struct.pack(f"<{len(clips)}I", *clips) + properties())
+
+    def animator(self, name: str, animation_set: int, meshes, skeleton: int | None = None,
+                 kind: int = 1) -> int:
+        props = {} if skeleton is None else {1: struct.pack("<I", skeleton)}
+        data = string(name) + struct.pack("<H", kind) + properties(props)
+        data += struct.pack("<IH", animation_set, len(meshes))
+        return self.block(122, data + struct.pack(f"<{len(meshes)}I", *meshes) + properties())
+
     def metadata(self, encoder: str, generator: str | None = None) -> int:
         props = {2: encoder.encode()}
         if generator:
@@ -149,6 +206,73 @@ def quad_file(name: str = "quad", animated: bool = False, compression: int = 1) 
 
 
 # --- particle effects ---------------------------------------------------------
+
+
+def arm_file(animator: bool = True, pad: int = 0, looping: bool = False,
+             stitch: bool = False) -> bytes:
+    """The quad as a two-jointed arm: ``shoulder`` holds the left edge and
+    ``elbow``, three units behind it, the right one. ``wave`` lifts the elbow."""
+    awd = AwdBuilder()
+    geo = awd.geometry("arm_geom", QUAD_POSITIONS, QUAD_INDICES, QUAD_UVS,
+                       joints=[0, 1, 1, 0], weights=[1, 1, 1, 1])
+    mesh = awd.mesh("arm", geo, transform=matrix((0, 0, 5)))
+    skeleton = awd.skeleton("rig", [("shoulder", -1, matrix()),
+                                    ("elbow", 0, matrix((-1, 0, -3)))])
+    rest = awd.skeleton_pose("rest", [matrix(), matrix((1, 0, 3))])
+    up = awd.skeleton_pose("up", [matrix(), matrix((1, 2, 3))])
+    clip = awd.skeleton_clip("wave", [rest, up, rest], durations=[100, 200, 100],
+                             looping=looping, stitch=stitch, pad=pad)
+    if animator:
+        clips = awd.animation_set("moves", [clip])
+        awd.animator("arm_animator", clips, [mesh], skeleton=skeleton)
+    return awd.build()
+
+
+def pack_number(value: float) -> str:
+    """A number the way AWD1 text files write it: leading zeros as they are,
+    the digits after them in hexadecimal (``23.075`` is ``17.04b``)."""
+    sign = "-" if value < 0 else ""
+    whole, _, fraction = f"{abs(value):.4f}".rstrip("0").rstrip(".").partition(".")
+
+    def pack(digits: str) -> str:
+        rest = digits.lstrip("0")
+        return digits[:len(digits) - len(rest)] + (f"{int(rest):x}" if rest else "")
+
+    return sign + ".".join(pack(part) for part in (whole, fraction) if part)
+
+
+def text_file(objects=None, containers=(), tail: str = "") -> bytes:
+    """An AWD1 text file. ``objects`` is a list of dicts with ``name`` and,
+    optionally, ``positions``, ``uvs``, ``faces`` (six numbers a face),
+    ``translation`` and ``container``."""
+    if objects is None:
+        objects = [{"name": "quad", "positions": QUAD_POSITIONS, "uvs": QUAD_UVS,
+                    "faces": [(1, 0, 2, 1, 0, 2), (2, 0, 3, 2, 0, 3)]}]
+    lines = ["//Generated by Prefab3D 2.143, Thu Mar 28 2024. www.closier.nl/prefab",
+             "#v:1.2", "#f:1", "#t:" + ("scene" if containers else "mesh"), "#o"]
+
+    def matrix_line(index, translation):
+        x, y, z = translation
+        return f"{index},1,0,0,{x},0,1,0,{y},0,0,1,{z}"
+
+    for index, item in enumerate(objects):
+        lines.append(matrix_line(index, item.get("translation", (0, 0, 0))))
+        lines.append(f"{item['name']},0,0,0,{item.get('container', -1)},"
+                     "false,false,false,false,0,0,0")
+    lines.append("#d")
+    for item in objects:
+        if "positions" not in item:
+            continue
+        lines.append("v:" + ",".join("/".join(pack_number(v) for v in point)
+                                     for point in item["positions"]))
+        lines.append("u:" + ",".join("/".join(pack_number(v) for v in uv)
+                                     for uv in item.get("uvs", ())))
+        lines.append("f:" + ",".join(f"{n:x}" for face in item["faces"] for n in face))
+    lines.append("#c")
+    for index, (name, translation) in enumerate(containers):
+        lines.append(matrix_line(index, translation) + f",{name}")
+    lines.append("#end of file")
+    return ("\n".join(lines) + "\n" + tail).encode()
 
 
 def effect_json(texture: str = "spark.png", count: int = 3, lifetime: float = 0.8,

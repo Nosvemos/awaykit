@@ -1,6 +1,9 @@
-"""Parser for Away3D AWD2 binary files (``.awd``).
+"""Parser for Away3D AWD files (``.awd``).
 
-File layout::
+AWD2 is binary and described below. AWD1 is text and is read by
+:mod:`awd2gltf.awd.text`; :func:`parse` accepts both.
+
+AWD2 file layout::
 
     0   'AWD'            magic
     3   u8  major        2 for standard files; some exporters write a letter
@@ -14,10 +17,11 @@ Each block is ``u32 id, u8 namespace, u8 type, u8 flags, u32 length`` followed b
 ``length`` bytes. Block flags 0x1/0x2/0x4 switch matrices, geometry and
 properties to float64; 0x8 marks a compressed block (0x10: LZMA, else zlib).
 
-Supported block types: 1 TriangleGeometry, 22 Container, 23 MeshInstance,
-81 Material, 82 BitmapTexture, 111/112 vertex pose/animation clips and
-255 Metadata. Everything else (skeletons, lights, cameras, primitives, ...) is
-read past and counted in :attr:`Scene.skipped`.
+Supported block types: 1 TriangleGeometry, 11 Primitive, 22 Container,
+23 MeshInstance, 81 Material, 82 BitmapTexture, 101/102/103 skeleton, pose and
+skeleton animation, 111/112 vertex pose/animation clips, 113 AnimationSet,
+122 Animator and 255 Metadata. Everything else (lights, cameras, ...) is read
+past and counted in :attr:`Scene.skipped`.
 """
 from __future__ import annotations
 
@@ -30,7 +34,19 @@ from collections.abc import Iterator
 import numpy as np
 
 from ..errors import AwdError
-from .model import Geometry, Material, Node, Scene, SubGeometry, Texture, VertexClip
+from . import primitives
+from .model import (
+    Geometry,
+    Joint,
+    Material,
+    Node,
+    Scene,
+    Skeleton,
+    SkeletonClip,
+    SubGeometry,
+    Texture,
+    VertexClip,
+)
 
 MAGIC = b"AWD"
 HEADER_SIZE = 12
@@ -40,17 +56,27 @@ COMPRESSION_NAMES = {0: "none", 1: "zlib", 2: "lzma"}
 
 # block types
 T_GEOMETRY = 1
+T_PRIMITIVE = 11
 T_CONTAINER = 22
 T_MESH = 23
 T_MATERIAL = 81
 T_TEXTURE = 82
+T_SKELETON = 101
+T_SKELETON_POSE = 102
+T_SKELETON_CLIP = 103
 T_POSE = 111
 T_CLIP = 112
+T_ANIMATION_SET = 113
+T_ANIMATOR = 122
 T_NAMESPACE = 254
 T_METADATA = 255
 
 # geometry stream types
 S_POSITIONS, S_INDICES, S_UVS, S_NORMALS = 1, 2, 3, 4
+S_JOINT_INDICES, S_JOINT_WEIGHTS = 6, 7
+
+#: animator types
+ANIMATOR_SKELETON, ANIMATOR_VERTEX = 1, 2
 
 # stream element types -> numpy dtype
 _DTYPES = {1: "<i1", 2: "<i2", 3: "<i4", 4: "<u1", 5: "<u2", 6: "<u4",
@@ -194,8 +220,6 @@ def sniff(path: str | os.PathLike) -> str:
 
 
 def _header(raw: bytes) -> tuple[tuple[int, int], int, int, bytes]:
-    if is_prefab3d_text(raw):
-        raise AwdError("this is a Prefab3D text export, not a binary AWD file")
     if raw[:3] != MAGIC:
         raise AwdError(f"not an AWD file (starts with {raw[:4]!r})")
     if len(raw) < HEADER_SIZE:
@@ -258,6 +282,7 @@ def _parse_geometry(block_id: int, data: bytes, wide: bool) -> Geometry:
         # length; accept a stream that ends exactly where that would put it.
         lenient_end = end + 4 + props_size
         streams: dict[int, np.ndarray] = {}
+        narrow: np.ndarray | None = None
         while r.pos + 6 <= end:
             stype = r.u8()
             ftype = r.u8()
@@ -267,12 +292,20 @@ def _parse_geometry(block_id: int, data: bytes, wide: bool) -> Geometry:
                     raise AwdError(f"geometry stream of {slen} bytes overruns "
                                    "its sub-geometry")
                 end = lenient_end
+            # The element type is a hint at best: AWD 2.0 numbers its types
+            # differently, and Away3D ignores it. Like Away3D, read numbers
+            # in the geometry's precision and joints as 16-bit.
             dtype = _DTYPES.get(ftype)
-            if stype == S_POSITIONS and dtype is None:
-                dtype = "<f8" if wide else "<f4"
-            if dtype is None or stype not in (S_POSITIONS, S_INDICES, S_UVS, S_NORMALS):
+            if stype in (S_POSITIONS, S_UVS, S_NORMALS, S_JOINT_WEIGHTS):
+                if dtype not in ("<f4", "<f8"):
+                    dtype = "<f8" if wide else "<f4"
+            elif stype == S_JOINT_INDICES or (stype == S_INDICES and dtype is None):
+                dtype = "<u2"
+            elif stype != S_INDICES:
                 r.take(slen)
                 continue
+            if stype == S_INDICES and dtype == "<u4":
+                narrow = np.frombuffer(data, dtype="<u2", count=slen // 2, offset=r.pos)
             streams[stype] = r.array(slen, dtype)
             if stype == S_POSITIONS and dtype == "<f8":
                 geo.double_precision = True
@@ -282,6 +315,8 @@ def _parse_geometry(block_id: int, data: bytes, wide: bool) -> Geometry:
         n = len(positions) // 3
         positions = positions[:n * 3].astype(np.float64).reshape(n, 3)
         indices = streams.get(S_INDICES, np.zeros(0, np.uint32)).astype(np.int64)
+        if narrow is not None and len(indices) and indices.max() >= n > narrow.max(initial=0):
+            indices = narrow.astype(np.int64)  # 16-bit numbers marked as 32-bit
         indices = indices[:len(indices) // 3 * 3]
         if len(indices) and (indices.min() < 0 or indices.max() >= n):
             raise AwdError(f"geometry '{name}' has triangle indices outside its "
@@ -298,10 +333,165 @@ def _parse_geometry(block_id: int, data: bytes, wide: bool) -> Geometry:
             normals = normals[:n * 3].astype(np.float64).reshape(n, 3)
         else:
             normals = None
-        geo.subs.append(SubGeometry(positions=positions,
-                                    indices=indices.astype(np.uint32),
-                                    uvs=uvs, normals=normals))
+        sub = SubGeometry(positions=positions, indices=indices.astype(np.uint32),
+                          uvs=uvs, normals=normals)
+        weights = streams.get(S_JOINT_WEIGHTS)
+        joints = streams.get(S_JOINT_INDICES)
+        per_vertex = len(weights) // n if weights is not None and n else 0
+        if per_vertex and joints is not None and len(joints) >= n * per_vertex:
+            sub.joint_indices = joints[:n * per_vertex].astype(np.int64).reshape(n, per_vertex)
+            sub.joint_weights = np.nan_to_num(
+                weights[:n * per_vertex].astype(np.float64)).reshape(n, per_vertex)
+        geo.subs.append(sub)
     return geo
+
+
+def _parse_primitive(block_id: int, data: bytes) -> Geometry | None:
+    """A built-in shape: ``name, u8 shape, properties``."""
+    r = _Reader(data)
+    name = r.string()
+    kind = r.u8()
+    props = r.properties()
+    numbers: dict[int, float] = {}
+    flags: dict[int, bool] = {}
+    for key in (101, 102, 103):
+        if key in props:
+            numbers[key] = _prop_float(props, key, 0.0)
+    for key in (301, 302, 303):
+        count = _prop_uint(props, key)
+        if count is not None:
+            numbers[key] = count
+    for key in (701, 702, 703):
+        if props.get(key):
+            flags[key] = _prop_bool(props, key, False)
+    return primitives.build(block_id, name, kind, numbers, flags)
+
+
+def _parse_skeleton(block_id: int, data: bytes, wide: bool) -> Skeleton:
+    """``name, u16 joints, properties`` and then, for each joint,
+    ``u16 id, u16 parent + 1, name, inverse bind matrix, properties, attributes``."""
+    r = _Reader(data)
+    skeleton = Skeleton(id=block_id, name=r.string())
+    count = r.u16()
+    r.skip_properties()
+    for index in range(count):
+        r.u16()
+        parent = r.u16() - 1
+        name = r.string()
+        inverse_bind = _matrix(r.floats(12, wide))
+        r.skip_properties()
+        r.skip_properties()
+        if parent >= index:  # parents come first; anything else would loop
+            parent = -1
+        skeleton.joints.append(Joint(name=name or f"joint_{index}", parent=parent,
+                                     inverse_bind=inverse_bind))
+    return skeleton
+
+
+def _parse_skeleton_pose(data: bytes, wide: bool) -> list[np.ndarray | None]:
+    """``name, u16 joints, properties`` and then, for each joint, a flag and,
+    when it is set, the joint's matrix relative to its parent."""
+    r = _Reader(data)
+    r.string()
+    count = r.u16()
+    r.skip_properties()
+    return [_matrix(r.floats(12, wide)) if r.u8() else None for _ in range(count)]
+
+
+def _parse_skeleton_clip(block_id: int, data: bytes,
+                         poses: dict[int, list[np.ndarray | None]]) -> SkeletonClip | None:
+    """``name, u16 frames, properties`` and then ``u32 pose block, u16 duration``
+    for each frame. Some exporters add one byte to every frame."""
+    r = _Reader(data)
+    name = r.string()
+    count = r.u16()
+    props = r.properties()
+    start = r.pos
+    frames: list[tuple[int, int]] = []
+    for pad in (0, 1):
+        r.pos = start
+        try:
+            frames = []
+            for _ in range(count):
+                frames.append((r.u32(), r.u16()))
+                r.take(pad)
+        except AwdError:
+            continue
+        if all(pose in poses for pose, _ in frames):
+            break
+    clip = SkeletonClip(id=block_id, name=name, looping=_prop_bool(props, 1, True),
+                        stitch=_prop_bool(props, 2, False))
+    joints = None
+    for pose, duration in frames:
+        frame = poses.get(pose)
+        if frame is None or (joints is not None and len(frame) != joints):
+            continue
+        joints = len(frame)
+        clip.frames.append(frame)
+        clip.durations.append(duration)
+    return clip if clip.frames else None
+
+
+def _parse_animation_set(data: bytes) -> list[int]:
+    """``name, u16 count, properties, u32 animation block * count``."""
+    r = _Reader(data)
+    r.string()
+    count = r.u16()
+    r.skip_properties()
+    return [r.u32() for _ in range(count)]
+
+
+def _parse_animator(data: bytes) -> tuple[int, int | None, int, list[int]]:
+    """``name, u16 type, properties, u32 animation set, u16 meshes, u32 mesh * n``.
+
+    Returns the type, the skeleton block (property 1), the animation set and
+    the meshes it drives.
+    """
+    r = _Reader(data)
+    r.string()
+    kind = r.u16()
+    props = r.properties()
+    animation_set = r.u32()
+    meshes = [r.u32() for _ in range(r.u16())]
+    return kind, _prop_uint(props, 1), animation_set, meshes
+
+
+def _link_skeletons(scene: Scene, animation_sets: dict[int, list[int]],
+                    animators: list[tuple[int, int | None, int, list[int]]]) -> None:
+    """Say which skeleton each skinned mesh and each skeleton clip belongs to."""
+    clips = {clip.id: clip for clip in scene.skeleton_clips}
+    nodes = {node.id: node for node in scene.nodes}
+    for kind, skeleton_id, animation_set, meshes in animators:
+        if kind != ANIMATOR_SKELETON or skeleton_id not in scene.skeletons:
+            continue
+        for mesh_id in meshes:
+            if mesh_id in nodes and nodes[mesh_id].is_mesh:
+                nodes[mesh_id].skeleton_id = skeleton_id
+        for clip_id in animation_sets.get(animation_set, ()):
+            if clip_id in clips:
+                clips[clip_id].skeleton_id = skeleton_id
+
+    # Without an animator, match by size: a mesh takes the first skeleton with
+    # enough joints for its vertices, a clip the first with as many joints.
+    for node in scene.nodes:
+        geo = scene.geometries.get(node.geometry_id) if node.is_mesh else None
+        if geo is None:
+            continue
+        needed = max((int(s.joint_indices.max()) + 1 for s in geo.subs
+                      if s.joint_indices is not None and s.joint_indices.size), default=0)
+        if not needed:
+            node.skeleton_id = None
+            continue
+        current = scene.skeletons.get(node.skeleton_id)
+        if current is None or len(current.joints) < needed:
+            node.skeleton_id = next((s.id for s in scene.skeletons.values()
+                                     if len(s.joints) >= needed), None)
+    for clip in scene.skeleton_clips:
+        current = scene.skeletons.get(clip.skeleton_id)
+        if current is None or len(current.joints) != clip.joint_count:
+            clip.skeleton_id = next((s.id for s in scene.skeletons.values()
+                                     if len(s.joints) == clip.joint_count), None)
+    scene.skeleton_clips = [c for c in scene.skeleton_clips if c.skeleton_id is not None]
 
 
 def _parse_node(block_id: int, data: bytes, wide: bool, mesh: bool) -> Node:
@@ -462,11 +652,14 @@ def _adopt_orphans(scene: Scene) -> None:
 
 
 def parse(raw: bytes, source: str = "<memory>", *, adopt_orphans: bool = True) -> Scene:
-    """Parse the bytes of an AWD file.
+    """Parse the bytes of an AWD file, binary (AWD2) or text (AWD1).
 
     Raises :class:`~awd2gltf.errors.AwdError` for anything that is not a
-    readable AWD2 file.
+    readable AWD file.
     """
+    if is_prefab3d_text(raw):
+        from .text import parse_text
+        return parse_text(raw, source)
     version, flags, compression, body = _header(raw)
     standard = version == (2, 1)
     file_wide = _Precision(standard and bool(flags & 0x2), standard and bool(flags & 0x4),
@@ -474,6 +667,10 @@ def parse(raw: bytes, source: str = "<memory>", *, adopt_orphans: bool = True) -
     scene = Scene(source=source, version=version,
                   compression=COMPRESSION_NAMES.get(compression, str(compression)))
     clips: list[tuple[int, int, bytes]] = []
+    poses: dict[int, list[np.ndarray | None]] = {}
+    skeleton_clips: list[tuple[int, bytes]] = []
+    animation_sets: dict[int, list[int]] = {}
+    animators: list[tuple[int, int | None, int, list[int]]] = []
     for block_id, btype, bflags, data in _blocks(body):
         wide = _Precision(file_wide.matrix or bool(bflags & 0x1),
                           file_wide.geometry or bool(bflags & 0x2),
@@ -489,6 +686,22 @@ def parse(raw: bytes, source: str = "<memory>", *, adopt_orphans: bool = True) -
                 scene.textures[block_id] = _parse_texture(block_id, data)
             elif btype in (T_POSE, T_CLIP):
                 clips.append((block_id, btype, data))
+            elif btype == T_PRIMITIVE:
+                shape = _parse_primitive(block_id, data)
+                if shape is None:
+                    scene.skipped[btype] = scene.skipped.get(btype, 0) + 1
+                else:
+                    scene.geometries[block_id] = shape
+            elif btype == T_SKELETON:
+                scene.skeletons[block_id] = _parse_skeleton(block_id, data, wide.matrix)
+            elif btype == T_SKELETON_POSE:
+                poses[block_id] = _parse_skeleton_pose(data, wide.matrix)
+            elif btype == T_SKELETON_CLIP:
+                skeleton_clips.append((block_id, data))
+            elif btype == T_ANIMATION_SET:
+                animation_sets[block_id] = _parse_animation_set(data)
+            elif btype == T_ANIMATOR:
+                animators.append(_parse_animator(data))
             elif btype == T_METADATA:
                 scene.metadata.update(_parse_metadata(data))
             elif btype != T_NAMESPACE:
@@ -504,10 +717,19 @@ def parse(raw: bytes, source: str = "<memory>", *, adopt_orphans: bool = True) -
         if clip is not None:
             scene.clips.append(clip)
 
+    for block_id, data in skeleton_clips:
+        try:
+            skeleton_clip = _parse_skeleton_clip(block_id, data, poses)
+        except (AwdError, struct.error, ValueError) as exc:
+            raise AwdError(f"{source}: animation block {block_id}: {exc}") from exc
+        if skeleton_clip is not None:
+            scene.skeleton_clips.append(skeleton_clip)
+
     # drop mesh nodes whose geometry is missing; keep them as plain transforms
     for node in scene.nodes:
         if node.is_mesh and node.geometry_id not in scene.geometries:
             node.geometry_id = None
+    _link_skeletons(scene, animation_sets, animators)
     if adopt_orphans:
         _adopt_orphans(scene)
     return scene
