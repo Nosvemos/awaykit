@@ -52,6 +52,40 @@ All notable changes to this project are documented here. The format follows
   opens the file manager there.
 - `awd2gltf ui` takes a file and shows it in its folder, and `--embedded`
   runs the server for a program that shows the page itself.
+- Lights: point and directional lights become `KHR_lights_punctual` lights,
+  with Away3D's own values (specular and ambient strength, radius, fall-off,
+  shadows) in the node's extras. Light pickers are read, so every material
+  names the lights that reach it, and commands that move a light are
+  followed.
+- Cameras: perspective, orthographic and off-centre orthographic lenses
+  become glTF cameras; the file's active camera is marked.
+- Sky boxes and cube textures: the six images are written, turned for a
+  right-handed cube map, and named in the scene's extras.
+- UV animations become `KHR_texture_transform` animations of the base colour
+  texture (`KHR_animation_pointer`), one glTF animation per clip.
+- Materials keep their blend mode and their shading methods: a light map
+  becomes the occlusion texture, an alpha mask the alpha, a colour transform
+  tints the base colour. Shared method and shadow method blocks are read,
+  and texture projectors become named empty nodes.
+- A light, camera, sky box, method or UV animation block that cannot be read
+  is counted and skipped instead of failing the file.
+- ATF: ETC1, ETC2 and PVRTC textures, cube maps and any mip level.
+  `awd2gltf textures` has `--mip N` and `--cross`, a cube map converts to six
+  PNG files, and a file whose largest levels are empty decodes from the
+  first level that holds data. `info` lists the block kinds a file carries.
+- AWD1 text files: the texture image an object names, objects drawn from
+  both sides, and levels (`#t:bsp`) with a texture image for each face.
+- Particle effects: the rotate-to-position node, and the billboard and
+  follow nodes are accepted. `info` names the nodes of an effect that are
+  not simulated.
+- `info` lists lights, cameras, sky boxes, texture projectors, UV animations
+  and each material's blend mode and methods.
+- Web interface: the scene's own lights light the model, its sky box is
+  drawn behind it, lights and cameras are marked in the view and listed in
+  the outliner, **View** looks through a camera of the file, UV animations
+  play in the timeline and materials are drawn with their blend mode.
+- Blender add-on and `awd2gltf open`: light strengths are translated into
+  Blender's units, and the file's active camera becomes the scene's camera.
 
 ### Fixed
 

@@ -41,21 +41,30 @@ zoom, right-drag to pan. The bar above it holds
 - **View**: look from the front, back, left, right, top or bottom, frame the
   model, switch between perspective and orthographic, start a turntable;
 - overlays: floor grid, axis lines, axis gizmo, statistics, bounding box,
-  skeleton (a dot on every joint, and a line to the joint it hangs from) and
-  back faces;
+  skeleton (a dot on every joint, and a line to the joint it hangs from),
+  back faces, and line drawings where the file's lights and cameras stand;
 - light strength and angle, field of view and the backdrop;
 - a button that saves the view as a PNG.
 
-A model with vertex or skeleton animations gets a timeline under the view: pick a clip,
-play it, drag through its frames, change the speed, loop.
+A file that brings its own scene is shown with it. Its lights light the
+model instead of the view's own light (**Lights of the scene** in the overlay
+menu switches back), its sky box is drawn behind the model (**Sky box**), and
+**View** lists its cameras: choose one, or **Look through this camera** on
+the **Object** tab, to stand where it stands. Away3D's light strengths have
+no unit, so the view shows them as Away3D would, not as a physically based
+renderer reads the exported number. Materials are drawn with their blend
+mode: additive, multiplied or screened ones look as they did in Away3D.
+
+A model with vertex, skeleton or UV animations gets a timeline under the
+view: pick a clip, play it, drag through its frames, change the speed, loop.
 
 A texture opens in a viewer with zoom and pan, a switch for the channels (RGBA,
 RGB, or red, green, blue and alpha on their own), 3 × 3 tiling to check seams
 and a choice of backdrop.
 
 **Outliner and properties** (right). The outliner is the tree of objects in the
-model: meshes, groups, markers and the joints of a skeleton, each with its own
-icon. Click an object to select it (a box marks it in the view; a joint or a
+model: meshes, groups, markers, lights, cameras and the joints of a skeleton,
+each with its own icon. Click an object to select it (a box marks it in the view; a joint or a
 marker gets a small set of axes) and click its eye to hide it. Branches fold
 with the arrow before their name; a skeleton starts folded. Below it are four
 tabs:
@@ -63,12 +72,14 @@ tabs:
 - **Export**: the format and the options in the table below, the **Convert**
   button and, after a conversion, the files that were written with a download
   link. Conversions with more than one file download as a zip.
-- **Object**: the selected object's size, transform and materials, or the
-  totals of the whole model when nothing is selected.
+- **Object**: the selected object's size, transform and materials, what a
+  light or a camera is set to, or the totals of the whole model when nothing
+  is selected.
 - **Render**: sprites of the model, drawn by Blender. See
   [Rendering and Blender](#rendering-and-blender) below.
 - **File**: the AWD version and compression, the textures that were found for
-  each channel, the materials and anything in the file that is not converted.
+  each channel, the materials with their blend mode and shading methods, the
+  lights, cameras and sky box, and anything in the file that is not converted.
 
 <kbd>Ctrl</kbd> <kbd>K</kbd> opens a search over every file and command.
 **File › Settings** (<kbd>Ctrl</kbd> <kbd>,</kbd>) holds the theme (dark, light
@@ -100,7 +111,8 @@ The view is rebuilt as you change these, so it shows what will be written.
 Texture choices belong to the open model and are forgotten when you open
 another file.
 
-ATF textures convert to PNG at full size, with transparency kept.
+ATF textures convert to PNG at full size, with transparency kept. A cube map
+converts to six PNG files, one for each face.
 
 Converted files are saved in `awd2gltf-out/` inside the folder (change it with
 `-o`), in the same subfolders as their sources: `models/ship.awd` becomes

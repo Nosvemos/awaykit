@@ -527,3 +527,17 @@ def test_a_chosen_texture_that_changes_makes_a_new_preview(workspace):
     chosen = {"texture_overrides": {"diffuse": "textures/panel.atf"}}
     first = app.preview(source, chosen)
     assert app.preview(source, chosen) is first and app.preview(source) is not first
+
+
+def test_convert_a_cube_map_writes_its_six_faces(server, workspace):
+    from tests.builders import atf_blocks_file, dxt1_block
+    face = [dxt1_block(0xF800, 0x001F, [0] * 16), b"", b""]
+    (workspace / "textures" / "sky.atf").write_bytes(
+        atf_blocks_file(3, 4, 4, [face] * 6, cube=True))
+    status, result = convert(server, "textures/sky.atf")
+    assert status == 200
+    assert result["summary"] == {"width": 4, "height": 4, "faces": 6}
+    assert [item["path"] for item in result["files"]] == [
+        f"@out/textures/sky_{name}.png" for name in ("negx", "posx", "negy", "posy",
+                                                     "negz", "posz")]
+    assert Image.open(workspace / "awd2gltf-out" / "textures" / "sky_posy.png").size == (4, 4)

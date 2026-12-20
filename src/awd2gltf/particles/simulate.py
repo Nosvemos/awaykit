@@ -33,6 +33,7 @@ T_COLOR = "ParticleColorNodeSubParser"
 T_INITCOL = "ParticleInitialColorNodeSubParser"
 T_ROTVEL = "ParticleRotationalVelocityNodeSubParser"
 T_ROT2HEAD = "ParticleRotateToHeadingNodeSubParser"
+T_ROT2POS = "ParticleRotateToPositionNodeSubParser"
 T_ORBIT = "ParticleOrbitNodeSubParser"
 T_OSC = "ParticleOscillatorNodeSubParser"
 T_SHEET = "ParticleSpriteSheetNodeSubParser"
@@ -75,6 +76,8 @@ class Particle:
     uv_scale: float = 1.0
     sheet_cycle: float = 0.0
     sheet_phase: float = 0.0
+    #: the point a rotate-to-position node turns the particle towards
+    look_at: tuple | None = None
 
 
 def _scale_params(scale_node, rng):
@@ -242,7 +245,9 @@ def _build_particles(layer: awp.Layer, seed: int, cancel_check=None,
             segmented_scale=segmented_scale, initial_color=initial_color,
             color_tracks=tuple(color_tracks), bezier_control=bezier_control,
             bezier_end=bezier_end, uv_cycle=uv_cycle, uv_scale=uv_scale,
-            sheet_cycle=sheet_cycle, sheet_phase=sheet_phase))
+            sheet_cycle=sheet_cycle, sheet_phase=sheet_phase,
+            look_at=awp.sample3d(layer.nodes[T_ROT2POS].get("position"), rng)
+            if T_ROT2POS in layer.nodes else None))
     return out
 
 
@@ -392,6 +397,10 @@ def _state(p: Particle, layer, inst, t, depth=False):
             vx += p.osc[0] * oscillator_velocity
             vy += p.osc[1] * oscillator_velocity
         angle = math.degrees(math.atan2(vy, vx))
+    elif p.look_at is not None:
+        # turned in the picture towards a point, as rotate-to-heading turns
+        # towards where the particle is going
+        angle = math.degrees(math.atan2(p.look_at[1] - y, p.look_at[0] - x))
     else:
         angle = 0.0
     if p.rot_cycle > 0.0:

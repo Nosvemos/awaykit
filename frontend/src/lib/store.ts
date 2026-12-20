@@ -66,6 +66,11 @@ export interface ViewOptions {
   bounds: boolean
   bones: boolean
   backfaces: boolean
+  /** Line drawings where the scene's lights and cameras stand. */
+  marks: boolean
+  /** Light the model with the scene's own lights, when it has any. */
+  sceneLights: boolean
+  sky: boolean
   backdrop: Backdrop
   light: number
   lightAngle: number
@@ -132,6 +137,9 @@ const defaults = {
     bounds: false,
     bones: false,
     backfaces: false,
+    marks: true,
+    sceneLights: true,
+    sky: true,
     backdrop: 'slate',
     light: 1,
     lightAngle: 35,
@@ -211,7 +219,9 @@ export function changedExportOptions(options: ExportOptions): number {
 export interface SceneNode {
   id: string
   name: string
-  kind: 'mesh' | 'group' | 'bone' | 'marker'
+  kind: 'mesh' | 'group' | 'bone' | 'marker' | 'light' | 'camera'
+  /** What a light or a camera is set to, as label and value. */
+  facts?: [string, string][]
   depth: number
   parent: string | null
   vertices: number
@@ -231,6 +241,8 @@ export interface ViewerApi {
   frame: () => void
   look: (direction: ViewDirection) => void
   seek: (time: number) => void
+  /** Stand where a camera of the scene stands, by its outliner id. */
+  through: (id: string) => void
   screenshot: () => void
 }
 
@@ -261,6 +273,8 @@ interface AppStore {
   modelError: string | null
   nodes: SceneNode[]
   size: [number, number, number] | null
+  /** Whether the model on screen brings a sky box. */
+  sky: boolean
   selectedNode: string | null
   hidden: Record<string, true>
   /** Outliner rows whose open or closed state was flipped by hand. */
@@ -333,6 +347,7 @@ const sceneReset = {
   modelError: null,
   nodes: [],
   size: null,
+  sky: false,
   selectedNode: null,
   hidden: {},
   flipped: {},

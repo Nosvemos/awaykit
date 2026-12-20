@@ -31,7 +31,12 @@ Converts AWD models to:
 |--------|-----------------------------------------------------------------------------------|
 | `glb`  | one binary glTF file with geometry, textures and animations inside (default)      |
 | `gltf` | `name.gltf` + `name.bin` + PNG textures, all next to each other                   |
-| `obj`  | `name.obj` + `name.mtl` + PNG textures; static geometry only, no animations       |
+| `obj`  | `name.obj` + `name.mtl` + PNG textures; static geometry only: no animations, lights or cameras |
+
+Lights, cameras, the sky box and UV animations of a file go into `glb` and
+`gltf` output; [formats.md](formats.md#blocks) says how each is written. The
+six images of a sky box are inside a `glb` and beside a `gltf`, as
+`name_sky_posx.png`, `name_sky_negx.png` and so on.
 
 `-o` is either a file (`-o ship.glb`, one input only; the extension also picks
 the format) or a folder (`-o out/`). Without `-o`, results are written next to
@@ -91,20 +96,31 @@ awd2gltf info INPUT [--json] [-t DIR]
 
 Describes one file:
 
-- **AWD**: version, compression, counts, bounds, the node tree, materials and
-  the textures that would be used, animation clips, skipped block types and
+- **AWD**: version, compression, counts, bounds, the node tree, materials
+  (with their blend mode and shading methods) and the textures that would be
+  used, lights, cameras, sky boxes, animation clips, skipped block types and
   metadata (exporter name and version).
-- **ATF**: format, size, mip levels, whether it is a cube map.
-- **AWP / ZIP**: the effect's layers, textures, particle counts and duration.
+- **ATF**: format, size, mip levels, whether it is a cube map and which block
+  kinds (DXT, PVRTC, ETC1, ETC2) it carries.
+- **AWP / ZIP**: the effect's layers, textures, particle counts and duration,
+  and any node that is not simulated.
 
 ## `textures`
 
 ```
-awd2gltf textures INPUT [INPUT ...] [-o DIR] [-r]
+awd2gltf textures INPUT [INPUT ...] [-o DIR] [-r] [--mip N] [--cross]
 ```
 
-Decodes ATF textures to PNG (mip level 0). Without `-o`, each PNG is written
-next to its ATF file.
+Decodes ATF textures to PNG. Without `-o`, each PNG is written next to its
+ATF file.
+
+| Option     | Meaning                                                              |
+|------------|----------------------------------------------------------------------|
+| `--mip N`  | Decode mip level `N` instead of the largest one (0 is the largest, each level after it half the size) |
+| `--cross`  | Write a cube map as one picture of the unfolded cube                 |
+
+A cube map becomes six files, `name_negx.png`, `name_posx.png`, `name_negy.png`,
+`name_posy.png`, `name_negz.png` and `name_posz.png`, unless `--cross` is given.
 
 ## `render`
 

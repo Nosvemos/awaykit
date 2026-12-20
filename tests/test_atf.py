@@ -2,13 +2,15 @@
 import numpy as np
 import pytest
 
+from awd2gltf import atf as atf_api
+from awd2gltf.atf import blocks, decoder
 from awd2gltf.atf.decoder import (
     _decode_alpha,
     _decode_dxt1,
     _decode_dxt5_raw,
     _lzma_raw,
-    _parse_header,
     decode,
+    read_header,
 )
 from awd2gltf.errors import AtfError
 from tests import builders as synth
@@ -17,21 +19,25 @@ from tests import builders as synth
 def test_parse_header_new_format():
     # new header: data[6]==0xFF -> fields at offset 12
     d = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 1, 0, 0]) + bytes([2, 9, 9, 10])
-    fmt, w, h, mips, off = _parse_header(d)
-    assert (fmt, w, h, mips, off) == (2, 512, 512, 10, 16)
+    head = read_header(d)
+    assert (head.format, head.width, head.height, head.mips, head.offset) == \
+        (2, 512, 512, 10, 16)
+    assert (head.version, head.prefix, head.cube, head.faces) == (2, 4, False, 1)
 
 
 def test_parse_header_old_format():
     d = b"ATF" + bytes([2, 8, 8, 1])  # old: fields at offset 6 -> here offset 3..
     # craft so data[6] != 0xFF -> base 6
     d = b"ATF" + bytes([0, 0, 0, 2, 7, 7, 1])
-    fmt, w, h, mips, off = _parse_header(d)
-    assert (fmt, w, h, mips, off) == (2, 128, 128, 1, 10)
+    head = read_header(d)
+    assert (head.format, head.width, head.height, head.mips, head.offset) == \
+        (2, 128, 128, 1, 10)
+    assert (head.version, head.prefix) == (0, 3)
 
 
 def test_parse_header_bad_signature():
     with pytest.raises(AtfError):
-        _parse_header(b"XYZ" + b"\x00" * 16)
+        read_header(b"XYZ" + b"\x00" * 16)
 
 
 def test_decode_dxt1_palette():
@@ -59,9 +65,14 @@ def test_decode_dxt5_raw_block():
 
 
 def test_decode_rejects_unsupported_format():
-    # format 3 is not handled (only 0/1/2/4)
+    d = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 1, 0, 0]) + bytes([6, 3, 3, 1])
+    with pytest.raises(AtfError, match="unsupported ATF format 6"):
+        decode(d)
+
+
+def test_decode_rejects_a_file_without_data():
     d = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 1, 0, 0]) + bytes([3, 3, 3, 1])
-    with pytest.raises(AtfError):
+    with pytest.raises(AtfError, match="no image data"):
         decode(d)
 
 
@@ -149,7 +160,7 @@ def test_decode_raw_truncated_payload():
 
 def test_decode_raw_missing_block():
     header_only = synth.atf_raw_file(5, 4, 4, b"")[:16]
-    with pytest.raises(AtfError, match="no data block"):
+    with pytest.raises(AtfError, match="no image data"):
         decode(header_only)
 
 
@@ -212,7 +223,7 @@ def test_decode_format2_missing_blocks():
     import struct
     header = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 1, 0, 0]) + bytes([2, 2, 2, 1])
     blk = synth.lzma_raw_block(bytes(4))
-    with pytest.raises(AtfError, match="expected 2 blocks"):
+    with pytest.raises(AtfError, match="incomplete"):
         decode(header + struct.pack(">I", len(blk)) + blk)
 
 
@@ -268,3 +279,327 @@ def test_full_roundtrip_with_trailing_index_padding():
     assert np.allclose(rgba[0, :4, :3], (20, 220, 120), atol=12)
     assert np.allclose(rgba[1, :4, :3], (200, 100, 50), atol=12)
     assert np.allclose(rgba[0, 4:, :3], (200, 100, 50), atol=12)
+
+
+# --- the other codecs: ETC1, ETC2, PVRTC -------------------------------------
+
+# Blocks of every kind with what they decode to, checked against a reference
+# decoder (texture2ddecoder) when the decoders were written.
+ETC_SAMPLES = {
+    "individual": ("e8cad43d564803ad", "ffddeef3d1e2ffddeee9c7d8f3d1e2ffddeeddbbccf3d1e2fffffb"
+                                       "597b15597b15597b15000000fffffbb7d973b7d973"),
+    "differential": ("d9d0a317a4e2dd36", "e0d8a7e6deade6deade6deadd6ce9dd6ce9de0d8a7dcd4a3ffffff"
+                                         "cfbea597866dffffffffeed5cfbea5ffffff97866d"),
+    "t": ("0c88b58a9cfb3b56", "bb5588a43e71d26c9fa43e71a43e71bb5588d26c9fd26c9fd26c9fa43e71"
+                              "bb5588448888bb5588bb5588a43e71bb5588"),
+    "h": ("930c23ca1b6a47d4", "25698b1f6385417496477a9c477a9c477a9c41749625698b1f6385417496"
+                              "1f63851f6385477a9c1f6385477a9c25698b"),
+    "planar": ("2e64f3035801c33d", "5d6459476143315e2d1a5b165451813e4e6a274b5411483e4b3ea8343b"
+                                   "921e387c083565412bd02b28b91525a300228d"),
+}
+
+
+def _bytes(text: str) -> np.ndarray:
+    return np.frombuffer(bytes.fromhex(text), np.uint8)
+
+
+@pytest.mark.parametrize("mode", ETC_SAMPLES)
+def test_etc2_block_modes(mode):
+    block, texels = ETC_SAMPLES[mode]
+    out = blocks.decode_etc(_bytes(block).reshape(1, 8), etc2=True)
+    assert np.array_equal(out, _bytes(texels).reshape(1, 16, 3))
+
+
+@pytest.mark.parametrize("mode", ["individual", "differential"])
+def test_etc1_is_the_part_of_etc2_without_the_new_modes(mode):
+    block, texels = ETC_SAMPLES[mode]
+    out = blocks.decode_etc(_bytes(block).reshape(1, 8))
+    assert np.array_equal(out, _bytes(texels).reshape(1, 16, 3))
+
+
+def test_etc2_alpha_block():
+    out = blocks.decode_eac(_bytes("462e7e2a2e784a2e").reshape(1, 8))
+    assert np.array_equal(out[0], _bytes("34503450563e543e4c503e5036544c54"))
+
+
+PVRTC_SAMPLE = ("7bca9f6a3f81e126dac3733cfa895ea3d82de818a41a4e332c9b5f91d7be3059"
+                "5696c537bdbfbbb02545b76135581a4f4861b8ae9cb06d7dd552b0f553e4fe18")
+
+
+def test_pvrtc_matches_the_reference_decoder():
+    import hashlib
+    rgba = blocks.decode_pvrtc(bytes.fromhex(PVRTC_SAMPLE), 16, 8)
+    assert rgba.shape == (8, 16, 4)
+    assert tuple(rgba[0, 0]) == (132, 202, 181, 148)
+    assert tuple(rgba[7, 15]) == (139, 217, 223, 115)
+    assert tuple(rgba[3, 9]) == (129, 114, 188, 197)
+    assert hashlib.sha1(rgba.tobytes()).hexdigest() == "48cbbcbf0c48f4971f5e7f56dcc2c2c9a8455ad1"
+
+
+def test_pvrtc_rejects_sizes_it_cannot_have():
+    with pytest.raises(AtfError, match="power-of-two"):
+        blocks.decode_pvrtc(bytes(64), 4, 4)
+    with pytest.raises(AtfError, match="too short"):
+        blocks.decode_pvrtc(bytes(8), 8, 8)
+
+
+RED, GREY = (255, 0, 0), (136, 136, 136)
+
+
+def test_raw_etc1_is_used_when_there_is_no_dxt():
+    """Format 3 keeps DXT1, PVRTC and ETC1 side by side; a file made for one
+    kind of device leaves the others empty."""
+    block = synth.etc1_block(RED)
+    rgba = decode(synth.atf_blocks_file(3, 8, 4, [[b"", b"", block * 2]]))
+    assert rgba.shape == (4, 8, 4)
+    assert (rgba == (255, 2, 2, 255)).all()          # the first brightness step is +2
+
+
+def test_raw_etc1_keeps_its_alpha_as_a_second_picture():
+    data = synth.etc1_block(RED) + synth.etc1_block(GREY)
+    rgba = decode(synth.atf_blocks_file(5, 4, 4, [[b"", b"", data]]))
+    assert (rgba == (255, 2, 2, 138)).all()
+
+
+def test_raw_etc1_too_short():
+    with pytest.raises(AtfError, match="ETC data too short"):
+        decode(synth.atf_blocks_file(3, 8, 8, [[b"", b"", synth.etc1_block(RED)]]))
+
+
+def test_raw_etc2_in_a_version_3_file():
+    colour = synth.etc1_block(RED)
+    rgba = decode(synth.atf_blocks_file(3, 4, 4, [[b"", b"", b"", colour]], version=3))
+    assert (rgba == (255, 2, 2, 255)).all()
+    # with alpha every colour block has an alpha block in front of it
+    alpha = bytes.fromhex("462e7e2a2e784a2e")
+    rgba = decode(synth.atf_blocks_file(5, 4, 4, [[b"", b"", b"", alpha + colour]], version=3))
+    assert (rgba[..., :3] == (255, 2, 2)).all()
+    assert list(rgba[0, :, 3]) == [0x34, 0x50, 0x34, 0x50]
+
+
+def test_raw_pvrtc():
+    block = synth.pvrtc_block((31, 0, 0))
+    rgba = decode(synth.atf_blocks_file(3, 8, 8, [[b"", block * 4, b""]]))
+    assert rgba.shape == (8, 8, 4)
+    assert (rgba == (255, 0, 0, 255)).all()
+
+
+def test_pvrtc_below_its_smallest_size():
+    """PVRTC is never smaller than 8x8: a smaller picture is stored at 8x8."""
+    block = synth.pvrtc_block((0, 31, 0))
+    rgba = decode(synth.atf_blocks_file(3, 4, 4, [[b"", block * 4, b""]]))
+    assert rgba.shape == (4, 4, 4)
+    assert (rgba == (0, 255, 0, 255)).all()
+
+
+def _legal_etc1(rng, count: int) -> np.ndarray:
+    """Random ETC1 blocks, without the ones whose second colour is out of range."""
+    data = rng.integers(0, 256, (count, 8), dtype=np.uint8)
+    rgb = data[:, :3].astype(int)
+    second = (rgb >> 3) + (rgb & 7) - ((rgb & 4) << 1)
+    data[((second < 0) | (second > 31)).any(axis=1), 3] &= 0xFD
+    return data
+
+
+def _etc1_colour_picture(data: np.ndarray, across: int) -> np.ndarray:
+    """The picture of block colours ATF keeps: first colours above second ones."""
+    rgb = data[:, :3].astype(int)
+    differential = (data[:, 3:4] & 2) != 0
+    delta = (rgb & 7) - ((rgb & 4) << 1)
+    widen = lambda four: four << 1 | four >> 3                       # noqa: E731
+    first = np.where(differential, rgb >> 3, widen(rgb >> 4))
+    second = np.where(differential, (rgb >> 3) + delta, widen(rgb & 15))
+    return np.concatenate([first.reshape(-1, across, 3), second.reshape(-1, across, 3)])
+
+
+def test_split_etc1_goes_back_together():
+    data = _legal_etc1(np.random.default_rng(3), 12)
+    joined = blocks.join_etc1(data[:, 3].tobytes(), data[:, 4:].tobytes(),
+                              _etc1_colour_picture(data, 4), 12)
+    assert np.array_equal(joined, data)
+
+
+def test_split_etc1_checks_its_parts():
+    picture = np.zeros((2, 1, 3), np.int32)
+    with pytest.raises(AtfError, match="too short"):
+        blocks.join_etc1(b"", bytes(4), picture, 1)
+    with pytest.raises(AtfError, match="too small"):
+        blocks.join_etc1(bytes(2), bytes(8), picture, 2)
+
+
+@pytest.mark.parametrize("alpha", [False, True])
+def test_packed_etc1_file(monkeypatch, alpha):
+    """Formats 2 and 4 pack ETC1 as LZMA + LZMA + a JPEG-XR picture of colours."""
+    width, height = 16, 8
+    count = 8 * (2 if alpha else 1)
+    data = _legal_etc1(np.random.default_rng(5), count)
+    picture = (_etc1_colour_picture(data, 4) << 3).astype(np.uint8)
+    monkeypatch.setattr(decoder, "_jxr_decode", lambda block: picture)
+    etc1 = [synth.lzma_raw_block(data[:, 3].tobytes()),
+            synth.lzma_raw_block(data[:, 4:].tobytes()), b"colours"]
+    empty = [b""] * ((4 if alpha else 2) + 3)
+    raw = synth.atf_blocks_file(4 if alpha else 2, width, height, [empty + etc1])
+    assert atf_api.info(raw)["codecs"] == ["ETC1"]
+    expected = decoder._decode_etc(data, width, height, alpha)
+    assert np.array_equal(decode(raw), expected)
+    assert expected.shape == (height, width, 4)
+    assert (expected[..., 3] == 255).all() != alpha
+
+
+def _pvrtc_parts(data: np.ndarray, across: int, down: int):
+    """Split PVRTC blocks the way ATF stores them."""
+    words = data.view("<u2").reshape(-1, 4).astype(int)
+    one, two = words[:, 2], words[:, 3]
+    flags = (one & 1) | (one >> 15) << 1 | (two >> 15) << 2
+    picture = np.zeros((down * 2, across, 3), np.int32)
+    for y in range(down):
+        for x in range(across):
+            at = int(blocks._morton(np.array(x), np.array(y), across, down))
+            picture[y, x] = (one[at] >> 10 & 31, one[at] >> 5 & 31, one[at] & 31)
+            picture[down + y, x] = (two[at] >> 10 & 31, two[at] >> 5 & 31, two[at] & 31)
+    return flags.astype(np.uint8).tobytes(), data[:, :4].tobytes(), picture
+
+
+@pytest.mark.parametrize("size", [(4, 2), (2, 4), (2, 2)])
+def test_split_pvrtc_goes_back_together(size):
+    across, down = size
+    data = np.random.default_rng(11).integers(0, 256, (across * down, 8), dtype=np.uint8)
+    joined = blocks.join_pvrtc(*_pvrtc_parts(data, across, down), across, down)
+    assert joined == data.tobytes()
+
+
+def test_split_pvrtc_checks_its_parts():
+    picture = np.zeros((4, 2, 3), np.int32)
+    with pytest.raises(AtfError, match="too short"):
+        blocks.join_pvrtc(bytes(3), bytes(16), picture, 2, 2)
+    with pytest.raises(AtfError, match="too small"):
+        blocks.join_pvrtc(bytes(4), bytes(16), picture[:2], 2, 2)
+
+
+def test_packed_pvrtc_file(monkeypatch):
+    width, height = 16, 8
+    data = np.random.default_rng(13).integers(0, 256, (8, 8), dtype=np.uint8)
+    flags, blend, picture = _pvrtc_parts(data, 4, 2)
+    monkeypatch.setattr(decoder, "_jxr_decode", lambda block: (picture << 3).astype(np.uint8))
+    pvrtc = [synth.lzma_raw_block(flags), synth.lzma_raw_block(blend), b"colours"]
+    raw = synth.atf_blocks_file(4, width, height, [[b""] * 4 + pvrtc + [b""] * 3])
+    assert atf_api.info(raw)["codecs"] == ["PVRTC"]
+    assert np.array_equal(decode(raw), blocks.decode_pvrtc(data.tobytes(), width, height))
+
+
+def test_packed_parts_too_short(monkeypatch):
+    monkeypatch.setattr(decoder, "_jxr_decode", lambda block: np.zeros((2, 1, 3), np.uint8))
+    etc1 = [synth.lzma_raw_block(b""), synth.lzma_raw_block(bytes(4)), b"colours"]
+    with pytest.raises(AtfError, match="ETC1 data too short"):
+        decode(synth.atf_blocks_file(2, 4, 4, [[b""] * 5 + etc1]))
+
+
+def test_packed_etc2_is_reported():
+    level = [b""] * 8 + [b"x", b"y", b"z"]
+    with pytest.raises(AtfError, match="ETC2 in its packed form"):
+        decode(synth.atf_blocks_file(2, 4, 4, [level], version=3))
+
+
+def test_lossy_formats_read_like_the_others():
+    """Formats 12 and 13 are 2 and 4 made with a lossy encoder."""
+    data = synth.atf_file(8, 8, np.full((4, 2, 3), 90, np.uint8), bytes(16))
+    lossy = bytearray(data)
+    lossy[12] = 12
+    assert np.array_equal(decode(bytes(lossy)), decode(data))
+    assert atf_api.info(bytes(lossy))["format"] == "compressed (lossy)"
+
+
+# --- mip levels and cube maps ------------------------------------------------
+
+def _solid(colour565: int, blocks_across: int = 1, blocks_down: int = 1) -> bytes:
+    return synth.dxt1_block(colour565, BLACK565, [0] * 16) * (blocks_across * blocks_down)
+
+
+def test_mip_levels_can_be_chosen():
+    raw = synth.atf_blocks_file(3, 8, 8, [[_solid(RED565, 2, 2), b"", b""],
+                                          [_solid(BLUE565), b"", b""]])
+    assert decode(raw).shape == (8, 8, 4)
+    small = decode(raw, mip=1)
+    assert small.shape == (4, 4, 4) and (small == (0, 0, 255, 255)).all()
+    with pytest.raises(AtfError, match="no mip level 2"):
+        decode(raw, mip=2)
+
+
+def test_empty_first_levels_are_stepped_over():
+    """A file made for streaming leaves its largest levels empty."""
+    raw = synth.atf_blocks_file(3, 8, 8, [[b"", b"", b""], [_solid(BLUE565), b"", b""]])
+    assert decode(raw).shape == (4, 4, 4)
+    with pytest.raises(AtfError, match="mip level 0 holds no image data"):
+        decode(raw, mip=0)
+
+
+def test_version_3_levels_are_counted_from_the_file():
+    raw = synth.atf_blocks_file(3, 8, 8, [[b"", b"", b"", synth.etc1_block(RED) * 4],
+                                          [_solid(BLUE565), b"", b"", b""]], version=3)
+    assert (decode(raw, mip=1) == (0, 0, 255, 255)).all()
+    assert atf_api.info(raw)["codecs"] == ["ETC2"]
+
+
+def test_info_names_the_codecs():
+    raw = synth.atf_blocks_file(3, 8, 8, [[_solid(RED565, 2, 2), synth.pvrtc_block((0, 0, 0)) * 4,
+                                           synth.etc1_block(RED) * 4]])
+    info = atf_api.info(raw)
+    assert info["codecs"] == ["DXT1", "PVRTC", "ETC1"]
+    assert info["format"] == "compressed (raw)" and info["version"] == 2
+    assert atf_api.info(raw[:16])["codecs"] == []        # the header alone cannot tell
+    plain = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 0, 0, 0]) + bytes([1, 3, 3, 1])
+    assert atf_api.info(plain)["codecs"] == ["JPEG-XR"]
+    unknown = b"ATF" + bytes([0, 0, 0, 0xFF, 2, 0, 0, 0, 0]) + bytes([9, 3, 3, 1])
+    assert atf_api.info(unknown)["codecs"] == []
+
+
+CUBE_COLOURS = {"negx": RED565, "posx": BLUE565, "negy": WHITE565, "posy": 0x07E0,
+                "negz": 0xFFE0, "posz": 0xF81F}
+
+
+def _cube_file(mips: int = 1) -> bytes:
+    levels = []
+    for name in atf_api.FACES:
+        levels += [[_solid(CUBE_COLOURS[name]), b"", b""]] * mips
+    return synth.atf_blocks_file(3, 4, 4, levels, cube=True)
+
+
+def test_cube_map_faces():
+    raw = _cube_file(mips=2)
+    assert atf_api.info(raw)["cubemap"] is True
+    faces = atf_api.decode_faces(raw)
+    assert list(faces) == ["negx", "posx", "negy", "posy", "negz", "posz"]
+    assert (faces["negx"] == (255, 0, 0, 255)).all()
+    assert (faces["posx"] == (0, 0, 255, 255)).all()
+    assert (faces["posy"] == (0, 255, 0, 255)).all()
+    assert atf_api.decode_faces(raw, mip=1)["posz"].shape == (2, 2, 4)
+    with pytest.raises(AtfError, match="not a cube map"):
+        atf_api.decode_faces(synth.atf_raw_file(3, 4, 4, _solid(RED565)))
+
+
+def test_cube_map_decodes_to_an_unfolded_cube():
+    rgba = decode(_cube_file())
+    assert rgba.shape == (12, 16, 4)
+    assert tuple(rgba[0, 4]) == (0, 255, 0, 255)         # posy on top
+    assert tuple(rgba[4, 0]) == (255, 0, 0, 255)         # negx on the left
+    assert tuple(rgba[4, 4]) == (255, 0, 255, 255)       # posz in the middle
+    assert tuple(rgba[4, 8]) == (0, 0, 255, 255)         # posx
+    assert tuple(rgba[4, 12]) == (255, 255, 0, 255)      # negz
+    assert tuple(rgba[8, 4]) == (255, 255, 255, 255)     # negy below
+    assert tuple(rgba[0, 0]) == (0, 0, 0, 0)             # the corners stay clear
+
+
+def test_cube_map_faces_to_png(tmp_path):
+    from PIL import Image
+    source = tmp_path / "sky.atf"
+    source.write_bytes(_cube_file())
+    written = atf_api.atf_to_face_pngs(source, tmp_path)
+    assert [p.name for p in written] == [f"sky_{name}.png" for name in atf_api.FACES]
+    with Image.open(written[1]) as image:
+        assert image.size == (4, 4) and image.getpixel((0, 0)) == (0, 0, 255, 255)
+    plain = tmp_path / "plain.atf"
+    plain.write_bytes(synth.atf_raw_file(3, 4, 4, _solid(RED565)))
+    with pytest.raises(AtfError, match=r"plain\.atf: not a cube map"):
+        atf_api.atf_to_face_pngs(plain, tmp_path)
+    with pytest.raises(AtfError, match="cannot read"):
+        atf_api.atf_to_face_pngs(tmp_path / "missing.atf", tmp_path)

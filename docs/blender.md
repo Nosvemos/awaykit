@@ -28,8 +28,24 @@ for anything else while this runs; start it again afterwards. It then has
 
 A model arrives as Blender would get a glTF file: meshes with their
 materials, textures packed into the scene, a skeleton as an armature, every
-animation clip as an action and markers as empties. The import dialog has the
-options that matter most:
+animation clip as an action (UV animations too), lights, cameras and markers
+as empties. Two things are set up after the import, because a glTF file
+cannot say them:
+
+- **Light strengths.** Away3D's strengths have no unit, and Blender would
+  read them as a few lux or candela: nearly black. A sun gets the strength
+  that lights a surface as Away3D did, and a point light the power that does
+  so at the middle of the model, or at the light's own radius when that is
+  nearer. A point light fades with distance in Blender and hardly does in
+  Away3D, so one distance has to be chosen; adjust the power if the scene
+  needs another.
+- **The camera.** The camera the file marks as active becomes the scene's
+  camera if the scene has none (`awd2gltf open` always uses it).
+
+A sky box is not set up: its six images are in the file's data, to be used
+as a world texture by hand.
+
+The import dialog has the options that matter most:
 
 | Option               | Meaning                                                    |
 |----------------------|------------------------------------------------------------|

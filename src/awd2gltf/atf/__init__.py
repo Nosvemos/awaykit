@@ -1,5 +1,20 @@
 """Decoding Adobe ATF textures."""
-from .decoder import FORMAT_NAMES, atf_to_png, decode, decode_file, info, is_atf, to_image
+from .decoder import (
+    FACES,
+    FORMAT_NAMES,
+    Header,
+    atf_to_face_pngs,
+    atf_to_png,
+    cross,
+    decode,
+    decode_faces,
+    decode_file,
+    info,
+    is_atf,
+    read_header,
+    to_image,
+)
 
-__all__ = ["FORMAT_NAMES", "atf_to_png", "decode", "decode_file", "info", "is_atf",
+__all__ = ["FACES", "FORMAT_NAMES", "Header", "atf_to_face_pngs", "atf_to_png", "cross",
+           "decode", "decode_faces", "decode_file", "info", "is_atf", "read_header",
            "to_image"]

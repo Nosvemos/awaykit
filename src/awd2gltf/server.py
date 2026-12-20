@@ -316,11 +316,17 @@ class App:
         if suffix == ".atf":
             if fmt != "png":
                 raise OptionError("ATF textures convert to png")
-            from .atf import atf_to_png
+            from . import atf
 
             target = self.target(source, "png")
             target.parent.mkdir(parents=True, exist_ok=True)
-            width, height = atf_to_png(source, target)
+            with open(source, "rb") as f:
+                head = atf.read_header(f.read(16))
+            if head.cube:        # six pictures, one for each face
+                faces = atf.atf_to_face_pngs(source, target.parent)
+                return self._result(faces, {"width": head.width, "height": head.height,
+                                            "faces": len(faces)}, [])
+            width, height = atf.atf_to_png(source, target)
             return self._result([target], {"width": width, "height": height}, [])
         if suffix != ".awd":
             raise OptionError(f"cannot convert {source.suffix or 'this'} files")

@@ -318,17 +318,26 @@ def _expand(paths: list[str], suffixes: tuple[str, ...], recursive: bool) -> lis
 
 
 def cmd_textures(args: argparse.Namespace) -> int:
-    from .atf import atf_to_png
+    from . import atf
 
     console = _Console(args.quiet, args.json)
     inputs = _expand(args.inputs, (".atf",), args.recursive)
 
     def one(path: Path) -> dict:
-        target = (Path(args.output) if args.output else path.parent) / f"{path.stem}.png"
+        folder = Path(args.output) if args.output else path.parent
+        target = folder / f"{path.stem}.png"
         if not path.is_file():
             raise OptionError(f"no such file: {path}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        width, height = atf_to_png(path, target)
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(path, "rb") as f:
+            cube = atf.is_atf(head := f.read(16)) and atf.read_header(head).cube
+        if cube and not args.cross:
+            faces = atf.atf_to_face_pngs(path, folder, args.mip)
+            console.say(f"{path} -> {folder / (path.stem + '_*.png')}  (cube map, "
+                        f"{len(faces)} faces)")
+            return {"source": str(path), "output": str(faces[0]),
+                    "faces": [str(face) for face in faces]}
+        width, height = atf.atf_to_png(path, target, args.mip)
         console.say(f"{path} -> {target}  ({width}x{height})")
         return {"source": str(path), "output": str(target), "width": width, "height": height}
 
@@ -374,6 +383,27 @@ def _print_info(info: dict) -> None:
                 loop = ", loops" if clip["looping"] else ""
                 print(f"    {clip['name']}: {clip['type']}, {clip['frames']} frames, "
                       f"{clip['duration_ms'] / 1000:.2f}s{loop}")
+        for light in info["lights"]:
+            reach = (f", full to {light['radius']:g}, gone at {light['fall_off']:g}"
+                     if light["type"] == "point" else "")
+            shadows = ", casts shadows" if light["casts_shadows"] else ""
+            print(f"  light {light['name']}: {light['type']}, {light['color']}, "
+                  f"strength {light['strength']:g}{reach}{shadows}")
+        for camera in info["cameras"]:
+            lens = (f"{camera['fov']:g} degrees" if "fov" in camera
+                    else f"{camera['height']:g} high" if "height" in camera
+                    else "off-centre " + " ".join(f"{b:g}" for b in camera["bounds"]))
+            print(f"  camera {camera['name']}: {camera['projection']}, {lens}, "
+                  f"{camera['near']:g} to {camera['far']:g}{', active' if camera['active'] else ''}")
+        for sky in info["sky_boxes"]:
+            print(f"  sky box {sky['name']}: {', '.join(sky['faces']) or 'no cube texture'}")
+        for name in info["projectors"]:
+            print(f"  texture projector {name}")
+        for material in info["materials"]:
+            extra = ([] if material["blend"] == "normal" else [f"{material['blend']} blend"])
+            extra += material["methods"]
+            if extra:
+                print(f"  material {material['name']}: {', '.join(extra)}")
         print("  textures found:" if info["textures"] else "  no textures found by name")
         for channel, path in info["textures"].items():
             print(f"    {channel}: {path}")
@@ -391,6 +421,8 @@ def _print_info(info: dict) -> None:
             found = "" if layer["found"] else "  (texture missing)"
             print(f"    {layer['name']}: {layer['particles']} particles, {layer['blend']} "
                   f"blend, {layer['texture'] or 'no texture'}{found}")
+            if layer.get("unknown_nodes"):
+                print("      not simulated: " + ", ".join(layer["unknown_nodes"]))
     else:
         skip = {"file", "type"}
         for key, value in info.items():
@@ -582,10 +614,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_particles)
 
     t = sub.add_parser("textures", help="decode ATF textures to PNG",
-                       description="Decode Adobe ATF textures (DXT1, DXT5, RGBA, JPEG-XR) to PNG.")
+                       description="Decode Adobe ATF textures to PNG: every format, with DXT, "
+                                   "ETC1, ETC2 or PVRTC data, cube maps included.")
     t.add_argument("inputs", nargs="+", metavar="INPUT", help="ATF files or folders")
     t.add_argument("-o", "--output", metavar="DIR", help="output folder (default: next to input)")
     t.add_argument("-r", "--recursive", action="store_true", help="search folders recursively")
+    t.add_argument("--mip", type=int, metavar="N",
+                   help="decode mip level N instead of the largest one (0 is the largest)")
+    t.add_argument("--cross", action="store_true",
+                   help="write a cube map as one unfolded picture instead of six faces")
     _add_common(t)
     t.set_defaults(func=cmd_textures)
 

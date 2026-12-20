@@ -93,14 +93,81 @@ class AwdBuilder:
         return self.block(23, data + properties() + properties())
 
     def material(self, name: str, color: int | None = None, diffuse: int | None = None,
-                 props: dict[int, bytes] | None = None) -> int:
+                 props: dict[int, bytes] | None = None, methods=()) -> int:
+        """``methods`` is a list of (type, properties) pairs."""
         props = dict(props or {})
         if diffuse is not None:
             props[2] = struct.pack("<I", diffuse)
         if color is not None:
             props[1] = struct.pack("<I", color)
         kind = 2 if diffuse is not None else 1
-        return self.block(81, string(name) + bytes([kind, 0]) + properties(props))
+        data = string(name) + bytes([kind, len(methods)]) + properties(props)
+        for method, values in methods:
+            data += struct.pack("<H", method) + properties(values) + properties()
+        return self.block(81, data + properties())
+
+    def light(self, name: str, kind: int = 1, parent: int = 0, transform=None,
+              props: dict[int, bytes] | None = None, wide: bool = False) -> int:
+        """A point light (``kind`` 1) or a directional light (2)."""
+        data = struct.pack("<I", parent)
+        data += struct.pack("<12d" if wide else "<12f", *(transform or matrix()))
+        data += string(name) + bytes([kind]) + properties(props) + properties()
+        return self.block(41, data, flags=0x1 if wide else 0)
+
+    def camera(self, name: str, lens: int = 5001, parent: int = 0, transform=None,
+               lens_props: dict[int, bytes] | None = None,
+               props: dict[int, bytes] | None = None, active: bool = False) -> int:
+        """A camera; ``lens`` is 5001 perspective, 5002 orthographic, 5003 off-centre."""
+        data = struct.pack("<I", parent) + struct.pack("<12f", *(transform or matrix()))
+        data += string(name) + bytes([active]) + struct.pack("<HH", 1, lens)
+        return self.block(42, data + properties(lens_props) + properties(props) + properties())
+
+    def projector(self, name: str, texture: int, parent: int = 0, transform=None,
+                  aspect: float = 1.0, fov: float = 45.0) -> int:
+        data = struct.pack("<I", parent) + struct.pack("<12f", *(transform or matrix()))
+        data += string(name) + struct.pack("<Iff", texture, aspect, fov)
+        return self.block(43, data + properties() + properties())
+
+    def light_picker(self, name: str, lights) -> int:
+        data = string(name) + struct.pack("<H", len(lights))
+        return self.block(51, data + struct.pack(f"<{len(lights)}I", *lights) + properties())
+
+    def cube_texture(self, name: str, urls=None, images=None) -> int:
+        """Six faces (+X, -X, +Y, -Y, +Z, -Z): file names, or image bytes."""
+        faces = [u.encode() for u in urls] if urls is not None else list(images)
+        data = bytes([0 if urls is not None else 1]) + string(name)
+        data += b"".join(struct.pack("<I", len(face)) + face for face in faces)
+        return self.block(83, data + properties() + properties())
+
+    def sky_box(self, name: str, cube_texture: int) -> int:
+        data = string(name) + struct.pack("<I", cube_texture)
+        return self.block(31, data + properties() + properties())
+
+    def method(self, name: str, kind: int, props: dict[int, bytes] | None = None) -> int:
+        """An effect method that materials share (through their method 999)."""
+        data = string(name) + struct.pack("<H", kind) + properties(props)
+        return self.block(91, data + properties() + properties())
+
+    def shadow_method(self, name: str, light: int, kind: int = 1101,
+                      props: dict[int, bytes] | None = None) -> int:
+        data = string(name) + struct.pack("<IH", light, kind) + properties(props)
+        return self.block(92, data + properties() + properties())
+
+    def uv_clip(self, name: str, frames, durations=None) -> int:
+        """A UV animation: ``frames`` is a list of (a, b, c, d, tx, ty)."""
+        durations = durations or [100] * len(frames)
+        data = string(name) + struct.pack("<H", len(frames)) + properties()
+        for frame, duration in zip(frames, durations):
+            data += struct.pack("<6fH", *frame, duration)
+        return self.block(121, data + properties())
+
+    def command(self, name: str, target: int, parent: int = 0, transform=None,
+                kind: int = 1) -> int:
+        """Command 1 puts ``target`` (a light) under ``parent`` at ``transform``."""
+        data = b"\0" + struct.pack("<I", parent)
+        data += struct.pack("<12f", *(transform or matrix())) + string(name)
+        data += struct.pack("<HH", 1, kind) + properties({1: struct.pack("<I", target)})
+        return self.block(253, data + properties() + properties())
 
     def texture(self, name: str, url: str | None = None, data: bytes | None = None) -> int:
         payload = url.encode() if url is not None else data or b""
@@ -162,7 +229,9 @@ class AwdBuilder:
         props = {} if skeleton is None else {1: struct.pack("<I", skeleton)}
         data = string(name) + struct.pack("<H", kind) + properties(props)
         data += struct.pack("<IH", animation_set, len(meshes))
-        return self.block(122, data + struct.pack(f"<{len(meshes)}I", *meshes) + properties())
+        data += struct.pack(f"<{len(meshes)}I", *meshes)
+        # the state it starts in, whether it starts by itself, attributes twice
+        return self.block(122, data + struct.pack("<HB", 0, 1) + properties() + properties())
 
     def metadata(self, encoder: str, generator: str | None = None) -> int:
         props = {2: encoder.encode()}
@@ -241,15 +310,22 @@ def pack_number(value: float) -> str:
     return sign + ".".join(pack(part) for part in (whole, fraction) if part)
 
 
-def text_file(objects=None, containers=(), tail: str = "") -> bytes:
+def text_file(objects=None, containers=(), tail: str = "", images=None) -> bytes:
     """An AWD1 text file. ``objects`` is a list of dicts with ``name`` and,
     optionally, ``positions``, ``uvs``, ``faces`` (six numbers a face),
-    ``translation`` and ``container``."""
+    ``translation``, ``container``, ``both_sides``, ``image`` (the file then
+    names texture images) and ``materials`` (an image of ``images`` for each
+    face, which makes the file a level)."""
     if objects is None:
         objects = [{"name": "quad", "positions": QUAD_POSITIONS, "uvs": QUAD_UVS,
                     "faces": [(1, 0, 2, 1, 0, 2), (2, 0, 3, 2, 0, 3)]}]
+    with_images = any("image" in item for item in objects)
+    kind = "bsp" if images else "scene" if containers else "mesh"
     lines = ["//Generated by Prefab3D 2.143, Thu Mar 28 2024. www.closier.nl/prefab",
-             "#v:1.2", "#f:1", "#t:" + ("scene" if containers else "mesh"), "#o"]
+             "#v:1.2", f"#f:{2 if with_images else 1}", f"#t:{kind}"]
+    if images:
+        lines += ["#m", *images]
+    lines.append("#o")
 
     def matrix_line(index, translation):
         x, y, z = translation
@@ -257,8 +333,10 @@ def text_file(objects=None, containers=(), tail: str = "") -> bytes:
 
     for index, item in enumerate(objects):
         lines.append(matrix_line(index, item.get("translation", (0, 0, 0))))
+        both_sides = "true" if item.get("both_sides") else "false"
         lines.append(f"{item['name']},0,0,0,{item.get('container', -1)},"
-                     "false,false,false,false,0,0,0")
+                     f"{both_sides},false,false,false,0,0,0"
+                     + (f",{item.get('image', '')}" if with_images else ""))
     lines.append("#d")
     for item in objects:
         if "positions" not in item:
@@ -268,6 +346,8 @@ def text_file(objects=None, containers=(), tail: str = "") -> bytes:
         lines.append("u:" + ",".join("/".join(pack_number(v) for v in uv)
                                      for uv in item.get("uvs", ())))
         lines.append("f:" + ",".join(f"{n:x}" for face in item["faces"] for n in face))
+        if "materials" in item:
+            lines.append("m:" + ",".join(str(n) for n in item["materials"]))
     lines.append("#c")
     for index, (name, translation) in enumerate(containers):
         lines.append(matrix_line(index, translation) + f",{name}")
@@ -360,3 +440,36 @@ def dxt5_block(a0: int, a1: int, alpha_sel, c0: int, c1: int, color_sel) -> byte
     """One BC3 block: BC4 alpha (2 endpoints + 16 3-bit selectors) + BC1 colour."""
     abits = sum((s & 7) << (3 * i) for i, s in enumerate(alpha_sel))
     return bytes([a0, a1]) + abits.to_bytes(6, "little") + dxt1_block(c0, c1, color_sel)
+
+
+def atf_blocks_file(fmt: int, width: int, height: int, levels: list[list[bytes]],
+                    version: int = 2, cube: bool = False, new_header: bool = True) -> bytes:
+    """ATF from ready-made blocks: one list of blocks for every mip level.
+
+    A cube map takes the levels of its six faces one after the other.
+    """
+    mips = len(levels) // (6 if cube else 1)
+    fields = bytes([fmt | (0x80 if cube else 0), width.bit_length() - 1,
+                    height.bit_length() - 1, mips])
+    out = b"ATF" + (bytes([0, 0, 0, 0xFF, version, 0, 0, 0, 0]) if new_header
+                    else bytes([0, 0, 0])) + fields
+    for level in levels:
+        for block in level:
+            out += len(block).to_bytes(4 if new_header else 3, "big") + block
+    return out
+
+
+def etc1_block(first, second=None, tables=(0, 0), flip: bool = False,
+               selectors: bytes = bytes(4)) -> bytes:
+    """One ETC1 block with a colour for each half, 4 bits a channel ("individual")."""
+    second = first if second is None else second
+    colours = bytes((a >> 4) << 4 | b >> 4 for a, b in zip(first, second, strict=True))
+    return colours + bytes([tables[0] << 5 | tables[1] << 2 | int(flip)]) + selectors
+
+
+def pvrtc_block(first, second=None, blend: int = 0) -> bytes:
+    """One opaque PVRTC block: two colours of 5 bits a channel and 32 blend bits."""
+    second = first if second is None else second
+    one = 0x8000 | first[0] << 10 | first[1] << 5 | (first[2] & 0x1E)
+    two = 0x8000 | second[0] << 10 | second[1] << 5 | second[2]
+    return struct.pack("<IHH", blend, one, two)

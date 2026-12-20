@@ -24,10 +24,11 @@ opened in Blender, three.js, Godot, Unity, Unreal or any other modern tool. It
 comes with a command line tool, a Python API and a local web interface.
 
 - **Models → glTF / GLB / OBJ.** Meshes, the scene hierarchy, materials,
-  textures, skeletons (as skins) and both vertex and skeleton animations, one
-  glTF animation per clip.
-- **ATF textures → PNG.** DXT1/DXT5 (raw and LZMA + JPEG-XR compressed) and
-  RGB/RGBA ATF files, decoded in pure Python.
+  textures, lights, cameras, sky boxes, skeletons (as skins) and vertex,
+  skeleton and UV animations, one glTF animation per clip.
+- **ATF textures → PNG.** Every kind of ATF file: RGB and RGBA pictures and
+  DXT, ETC1, ETC2 or PVRTC blocks, cube maps included, at any mip level,
+  decoded in pure Python.
 - **Textures found automatically.** Linked textures and loose files named
   `<model>_<channel>` (`ship_diffuse_512.atf`, `ship_normal.png`, ...) are
   attached to the right material channel.
@@ -188,7 +189,7 @@ See [docs/api.md](docs/api.md).
 | Feature                               | Status                                    |
 |---------------------------------------|-------------------------------------------|
 | AWD 2.0 / 2.1, uncompressed, zlib, LZMA | ✅                                         |
-| AWD1 text files (Prefab3D 1.x, Away3D 3) | ✅ meshes and containers                 |
+| AWD1 text files (Prefab3D 1.x, Away3D 3) | ✅ meshes, containers, texture images, levels |
 | Triangle geometry, 32/64-bit precision | ✅                                         |
 | Primitives (plane, cube, sphere, cylinder, cone, capsule, torus) | ✅ built as triangles |
 | Scene hierarchy (containers, meshes)  | ✅                                         |
@@ -196,10 +197,19 @@ See [docs/api.md](docs/api.md).
 | Normal, specular, emissive, AO maps   | ✅ from loose texture files                |
 | Vertex animations                     | ✅ as morph targets                        |
 | Skeletons and skeleton animations     | ✅ as skins and joint animations           |
-| Lights, cameras, sky boxes, UV animations | ❌ skipped (reported by `info`)        |
-| ATF formats 0–5 (RGB, RGBA, DXT1, DXT5) | ✅ main mip level                          |
-| ATF cube maps, ETC/PVRTC variants     | ❌                                          |
-| AWP particle effects                  | ✅ common nodes, drawn as 2D sprites       |
+| Point and directional lights          | ✅ as `KHR_lights_punctual`                |
+| Cameras (perspective, orthographic)   | ✅ as glTF cameras                         |
+| Sky boxes and cube textures           | ✅ six images, named in the scene's extras |
+| UV animations                         | ✅ as `KHR_texture_transform` animations   |
+| Blend modes, light pickers, texture projectors | ✅ kept as glTF extras            |
+| Shading methods                       | ✅ light map, alpha mask and colour transform are used; the others are named by `info` |
+| ATF: RGB, RGBA, DXT1, DXT5, ETC1, ETC2, PVRTC | ✅ any mip level                   |
+| ATF cube maps                         | ✅ six faces, or one unfolded picture      |
+| ATF files with nothing but packed (LZMA + JPEG-XR) ETC2 | ❌                       |
+| AWP particle effects                  | ✅ every node of Away3D's particle editor, drawn as 2D sprites |
+
+Away3D's lights have no unit, and a few things have no counterpart in glTF;
+[formats.md](docs/formats.md) says what each of them becomes.
 
 Found a file that does not convert? Please [open an
 issue](https://github.com/Nosvemos/awd2gltf/issues) and, if you can, attach the

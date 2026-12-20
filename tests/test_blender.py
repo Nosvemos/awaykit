@@ -5,6 +5,7 @@ one test marked ``slow``.
 """
 import io
 import json
+import math
 import subprocess
 import sys
 import time
@@ -287,7 +288,7 @@ def test_addon_package_holds_the_command_of_this_installation(tmp_path):
     assert package.name == f"{extension.ADDON_ID}-{__import__('awd2gltf').__version__}.zip"
     with zipfile.ZipFile(package) as archive:
         assert sorted(archive.namelist()) == ["__init__.py", "blender_manifest.toml",
-                                              "command.json"]
+                                              "command.json", "finish.py"]
         recorded = json.loads(archive.read("command.json"))
         manifest = archive.read("blender_manifest.toml").decode()
         source = archive.read("__init__.py").decode()
@@ -420,3 +421,148 @@ def test_addon_imports_an_awd_file_in_blender(tmp_path, monkeypatch):
     done = subprocess.run([str(exe), "--background", "--python", str(script), "--", str(source)],
                           capture_output=True, text=True, timeout=300, check=False)
     assert "RESULT ['FINISHED'] ['quad']" in done.stdout, done.stdout[-2000:] + done.stderr[-2000:]
+
+
+# --- the step that runs after Blender's own glTF import -----------------------
+
+class _Vector(tuple):
+    """As much of Blender's ``mathutils.Vector`` as the finishing step uses."""
+
+    def __new__(cls, values):
+        return super().__new__(cls, (float(v) for v in values))
+
+    x = property(lambda self: self[0])
+    length = property(lambda self: sum(v * v for v in self) ** 0.5)
+
+    def __add__(self, other):
+        return _Vector(a + b for a, b in zip(self, other, strict=True))
+
+    def __sub__(self, other):
+        return _Vector(a - b for a, b in zip(self, other, strict=True))
+
+    def __truediv__(self, number):
+        return _Vector(a / number for a in self)
+
+
+class _Place:
+    """A world matrix that only moves."""
+
+    def __init__(self, at):
+        self.translation = _Vector(at)
+
+    def __matmul__(self, point):
+        return self.translation + point
+
+
+class _Object(dict):
+    """A Blender object: its custom properties are read like a dict's."""
+
+    def __init__(self, kind, at=(0, 0, 0), data=None, **props):
+        super().__init__(props)
+        self.type, self.matrix_world, self.data = kind, _Place(at), data
+        self.bound_box = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+
+
+class _Data(dict):
+    def __init__(self, kind="", **props):
+        super().__init__(props)
+        self.type = kind
+
+
+@pytest.fixture
+def finish_step(monkeypatch):
+    import importlib.util
+    import types
+    monkeypatch.setitem(sys.modules, "mathutils", types.SimpleNamespace(Vector=_Vector))
+    path = Path(extension.__file__).parent / "importer" / "finish.py"
+    spec = importlib.util.spec_from_file_location("awd2gltf_finish_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_light_strengths_match_what_blender_measures(finish_step):
+    """In Blender a sun of 1 W/m2 lights a white surface to 1/pi, and a point
+    light of P watts at distance d to P / (4 pi2 d2)."""
+    strength = finish_step.light_strength
+    assert strength("SUN", 1.5) / math.pi == pytest.approx(1.5)
+    assert strength("POINT", 2.0, distance=3.0) / (4 * math.pi ** 2 * 3.0 ** 2) == pytest.approx(2.0)
+    # past its radius a light is matched at the radius, where it starts to fade
+    assert strength("POINT", 1.0, distance=500.0, radius=200.0) == \
+        pytest.approx(strength("POINT", 1.0, distance=200.0))
+    assert strength("POINT", 1.0, distance=50.0, radius=200.0) == \
+        pytest.approx(strength("POINT", 1.0, distance=50.0))
+    assert strength("POINT", 1.0) > 0                      # never dark, never dividing by zero
+
+
+def test_finish_sets_up_lights_and_the_active_camera(finish_step):
+    sun = _Object("LIGHT", data=_Data("SUN"),
+                  awd2gltf_light={"diffuse": 1.5, "specular": 0.75, "castsShadows": True})
+    lamp = _Object("LIGHT", at=(0, 0, 4), data=_Data("POINT"),
+                   awd2gltf_light={"diffuse": 2.0, "radius": 3.0})
+    spot = _Object("LIGHT", data=_Data("SPOT", energy=7.0), awd2gltf_light={"diffuse": 1.0})
+    foreign = _Object("LIGHT", data=_Data("SUN", energy=3.0))      # not from an AWD file
+    old = _Object("LIGHT", data=_Data("SUN", energy=3.0), awd2gltf_light={"specular": 1.0})
+    dark = _Object("LIGHT", data=_Data("SUN"), awd2gltf_light={"diffuse": 0.0})
+    mesh = _Object("MESH", at=(0, 0, 0))
+    idle = _Object("CAMERA", data=_Data())
+    active = _Object("CAMERA", data=_Data(awd2gltf_active=True))
+    scene = type("Scene", (), {"camera": None})()
+    finish_step.finish(scene, [sun, lamp, spot, foreign, old, dark, mesh, idle, active])
+    assert sun.data.energy == pytest.approx(1.5 * math.pi)
+    assert sun.data.specular_factor == pytest.approx(0.5) and sun.data.use_shadow is True
+    # four away from the middle of the model, but at full strength only up to three
+    assert lamp.data.energy == pytest.approx(2.0 * 4 * math.pi ** 2 * 3.0 ** 2)
+    assert lamp.data.specular_factor == pytest.approx(1.0) and lamp.data.use_shadow is False
+    assert (spot.data["energy"], foreign.data["energy"], old.data["energy"]) == (7.0, 3.0, 3.0)
+    assert dark.data.energy == 0.0 and dark.data.specular_factor == 0.0
+    assert scene.camera is active
+
+    other = _Object("CAMERA", data=_Data(awd2gltf_active=True))
+    finish_step.finish(scene, [other])                     # the scene keeps the camera it has
+    assert scene.camera is active
+    finish_step.finish(scene, [other], take_camera=True)
+    assert scene.camera is other
+
+
+def test_a_light_without_a_model_is_matched_at_its_radius(finish_step):
+    lamp = _Object("LIGHT", data=_Data("POINT"), awd2gltf_light={"diffuse": 1.0, "radius": 5.0})
+    bare = _Object("LIGHT", data=_Data("POINT"), awd2gltf_light={"diffuse": 1.0})
+    assert finish_step.centre_of([lamp, bare]) is None
+    finish_step.finish(type("Scene", (), {"camera": None})(), [lamp, bare])
+    assert lamp.data.energy == pytest.approx(4 * math.pi ** 2 * 25.0)
+    assert bare.data.energy == pytest.approx(4 * math.pi ** 2)
+
+
+@pytest.mark.slow
+def test_addon_sets_up_the_lights_of_an_awd_file_in_blender(tmp_path, monkeypatch):
+    import struct
+
+    from tests.builders import QUAD_INDICES, QUAD_POSITIONS, QUAD_UVS, AwdBuilder
+    try:
+        exe = blender.find_blender()
+    except BlenderError:
+        pytest.skip("Blender is not installed")
+    monkeypatch.setenv("BLENDER_USER_RESOURCES", str(tmp_path / "user"))
+    try:
+        extension.install(exe)
+    except BlenderError as exc:
+        pytest.skip(f"this Blender cannot install extensions: {exc}")
+    builder = AwdBuilder()
+    builder.light("sun", kind=2, props={5: struct.pack("<f", 1.5)})
+    builder.camera("main", active=True)
+    builder.mesh("quad", builder.geometry("quad", QUAD_POSITIONS, QUAD_INDICES, QUAD_UVS))
+    source = tmp_path / "scene.awd"
+    source.write_bytes(builder.build())
+    script = tmp_path / "check.py"
+    script.write_text(
+        "import bpy, sys\n"
+        "result = bpy.ops.import_scene.awd(filepath=sys.argv[-1])\n"
+        "sun = bpy.data.objects['sun']\n"
+        "print('RESULT', sorted(result), sun.data.type, round(sun.data.energy, 3),\n"
+        "      bpy.data.objects['main'].type)\n", encoding="utf-8")
+    done = subprocess.run([str(exe), "--background", "--python", str(script), "--", str(source)],
+                          capture_output=True, text=True, timeout=300, check=False,
+                          stdin=subprocess.DEVNULL)
+    assert "RESULT ['FINISHED'] SUN 4.712 CAMERA" in done.stdout, \
+        done.stdout[-2000:] + done.stderr[-2000:]

@@ -213,3 +213,32 @@ def test_load_minimal_effect(tmp_path):
     assert layer.blend_mode == "add"
     assert (layer.geom_w, layer.geom_h, layer.num) == (50, 40, 3)
     assert "ParticleTimeNodeSubParser" in layer.nodes
+
+
+# --- the remaining nodes of Away3D's particle editor --------------------------
+
+def test_rotate_to_position_turns_a_particle_towards_its_point():
+    still = _particle(look_at=(10.0, 10.0, 0.0))
+    assert fxr._state(still, _layer(), IDENTITY_INST, 1.0)[5] == pytest.approx(45.0)
+    moving = _particle(vel=(10.0, 0.0, 0.0), look_at=(10.0, 10.0, 0.0))
+    assert fxr._state(moving, _layer(), IDENTITY_INST, 1.0)[5] == pytest.approx(90.0)
+    # it adds to a turn of its own, and where it is heading wins over it
+    spinning = _particle(look_at=(10.0, 10.0, 0.0), rot_cycle=4.0)
+    assert fxr._state(spinning, _layer(), IDENTITY_INST, 1.0)[5] == pytest.approx(135.0)
+    heading = _layer({fxr.T_ROT2HEAD: {}})
+    assert fxr._state(moving, heading, IDENTITY_INST, 1.0)[5] == pytest.approx(0.0)
+
+
+def test_the_point_to_face_is_sampled_for_each_particle():
+    point = {"id": "ThreeDConstValueSubParser", "data": {"x": 1, "y": 2, "z": 3}}
+    layer = _layer({fxr.T_ROT2POS: {"position": point}}, num=2)
+    assert [p.look_at for p in fxr._build_particles(layer, 1)] == [(1, 2, 3), (1, 2, 3)]
+    assert fxr._build_particles(_layer(), 1)[0].look_at is None
+
+
+def test_nodes_that_are_not_simulated_are_named():
+    layer = _layer({fxr.T_TIME: {}, fxr.T_ROT2POS: {}, "ParticleBillboardNodeSubParser": {},
+                    "ParticleFollowNodeSubParser": {}, "ParticleWarpNodeSubParser": {},
+                    "Homemade": {}})
+    assert layer.unknown_nodes == ["Homemade", "ParticleWarpNodeSubParser"]
+    assert len(awp.KNOWN_NODES) == 19 and _layer().unknown_nodes == []

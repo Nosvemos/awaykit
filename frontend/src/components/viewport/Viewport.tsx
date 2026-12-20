@@ -1,5 +1,5 @@
 import { Canvas } from '@react-three/fiber'
-import { Camera, ChevronDown, Eye, Focus, Sun } from 'lucide-react'
+import { Camera, ChevronDown, Eye, Focus, Sun, Video } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import * as THREE from 'three'
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -16,6 +16,7 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -25,6 +26,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { Scene } from './Scene'
+import { disposeExtras, prepareExtras } from './extras'
 
 const SHADING: { value: Shading; label: string; title: string }[] = [
   { value: 'textured', label: 'Textured', title: 'Materials and textures as they will be exported' },
@@ -56,6 +58,11 @@ function disposeScene(scene: THREE.Object3D) {
   })
 }
 
+function disposeModel(gltf: GLTF) {
+  disposeScene(gltf.scene)
+  disposeExtras(gltf)
+}
+
 /** Fetch and parse the preview of a model; errors carry the server's own words. */
 function useModel(path: string): { gltf: GLTF | null; busy: boolean } {
   const [loaded, setLoaded] = useState<{ path: string; url: string; gltf: GLTF } | null>(null)
@@ -80,14 +87,15 @@ function useModel(path: string): { gltf: GLTF | null; busy: boolean } {
         throw new Error(body.error ?? `${response.status} ${response.statusText}`)
       }
       const gltf = await new GLTFLoader().parseAsync(await response.arrayBuffer(), '')
-      if (abort.signal.aborted) return disposeScene(gltf.scene)
+      await prepareExtras(gltf)
+      if (abort.signal.aborted) return disposeModel(gltf)
       setLoaded({ path, url, gltf })
     })().catch((error: Error) => {
       if (!abort.signal.aborted) useApp.getState().patch({ model: 'error', modelError: error.message })
     })
     return () => abort.abort()
   }, [path, url])
-  useEffect(() => () => void (loaded && disposeScene(loaded.gltf.scene)), [loaded])
+  useEffect(() => () => void (loaded && disposeModel(loaded.gltf)), [loaded])
   const gltf = loaded?.path === path ? loaded.gltf : null
   return { gltf, busy: loaded?.url !== url }
 }
@@ -105,6 +113,10 @@ function ViewportBar() {
   const view = useSettings((s) => s.view)
   const setView = useSettings((s) => s.setView)
   const viewer = useApp((s) => s.viewer)
+  const nodes = useApp((s) => s.nodes)
+  const sky = useApp((s) => s.sky)
+  const cameras = nodes.filter((n) => n.kind === 'camera')
+  const lights = nodes.some((n) => n.kind === 'light')
   return (
     <PanelBar className="@container gap-1.5">
       <DropdownMenu>
@@ -153,6 +165,17 @@ function ViewportBar() {
           <DropdownMenuCheckboxItem checked={view.turntable} onCheckedChange={(turntable) => setView({ turntable })}>
             Turntable <DropdownMenuShortcut>T</DropdownMenuShortcut>
           </DropdownMenuCheckboxItem>
+          {cameras.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>Cameras of the scene</DropdownMenuLabel>
+              {cameras.map((camera) => (
+                <DropdownMenuItem key={camera.id} onSelect={() => viewer?.through(camera.id)}>
+                  <Video /> <span className="truncate">{camera.name || 'unnamed'}</span>
+                </DropdownMenuItem>
+              ))}
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -173,6 +196,7 @@ function ViewportBar() {
             <ViewToggle label="Bounding box" checked={view.bounds} onChange={(bounds) => setView({ bounds })} />
             <ViewToggle label="Skeleton" checked={view.bones} onChange={(bones) => setView({ bones })} />
             <ViewToggle label="Back faces" checked={view.backfaces} onChange={(backfaces) => setView({ backfaces })} />
+            <ViewToggle label="Lights and cameras" checked={view.marks} onChange={(marks) => setView({ marks })} />
           </PopoverContent>
         </Popover>
         <Popover>
@@ -184,6 +208,10 @@ function ViewportBar() {
             </PopoverTrigger>
           </Tip>
           <PopoverContent align="end" className="w-64 gap-1.5 p-3">
+            {lights && (
+              <ViewToggle label="Lights of the scene" checked={view.sceneLights} onChange={(sceneLights) => setView({ sceneLights })} />
+            )}
+            {sky && <ViewToggle label="Sky box" checked={view.sky} onChange={(sky) => setView({ sky })} />}
             <NumberField label="Light" value={view.light} min={0} max={3} step={0.05} digits={2} onChange={(light) => setView({ light })} />
             <NumberField label="Light angle" value={view.lightAngle} min={0} max={360} step={5} digits={0} unit="°" onChange={(lightAngle) => setView({ lightAngle })} />
             <NumberField label="Field of view" value={view.fov} min={10} max={90} step={1} digits={0} unit="°" onChange={(fov) => setView({ fov })} />

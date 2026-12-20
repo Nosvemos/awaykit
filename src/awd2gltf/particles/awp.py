@@ -115,6 +115,14 @@ def color_transform(node, rng=None) -> tuple[float, ...]:
 
 # --- model ------------------------------------------------------------------
 
+#: every animation node of the Away3D particle editor, by the name of its reader
+KNOWN_NODES = frozenset(f"Particle{name}NodeSubParser" for name in (
+    "Time", "Velocity", "Acceleration", "Position", "Scale", "SegmentedScale", "Color",
+    "InitialColor", "SegmentedColor", "RotationalVelocity", "RotateToHeading",
+    "RotateToPosition", "Orbit", "Oscillator", "BezierCurve", "SpriteSheet", "UV",
+    "Billboard", "Follow"))
+
+
 @dataclass
 class Layer:
     name: str
@@ -126,6 +134,11 @@ class Layer:
     nodes: dict = field(default_factory=dict)      # id -> data
     prop: dict = field(default_factory=dict)       # per-instance property curves
     repeat: bool = False
+
+    @property
+    def unknown_nodes(self) -> list[str]:
+        """Animation nodes of this layer that awd2gltf has no reader for."""
+        return sorted(str(name) for name in self.nodes if name not in KNOWN_NODES)
 
 
 @dataclass

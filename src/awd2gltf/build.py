@@ -16,6 +16,14 @@ This is the one place that knows how Away3D data maps to glTF:
   stands where the skinned mesh stands, because glTF places a skinned mesh by
   its joints and ignores the mesh node's own transform. A skeleton animation
   becomes one glTF animation that moves the joints.
+* **Lights and cameras** become nodes. Away3D's look along +Z and glTF's
+  along -Z, which is exactly what mirroring Z does to a node, so their
+  matrices convert like any other. A light keeps Away3D's unitless strength.
+* **Sky boxes** become six images in glTF's cube-map order. Mirroring Z turns
+  the cube half a turn about Y as a viewer sees it: the X faces and the Z
+  faces change places, and the top and bottom faces turn half a turn.
+* **UV animations** become texture transforms (``KHR_texture_transform``)
+  that an animation moves (``KHR_animation_pointer``).
 
 The glTF and OBJ writers and the renderer only read the :class:`Model` built
 here.
@@ -32,10 +40,14 @@ from PIL import Image
 
 from . import textures as tex
 from .awd import Scene
+from .awd.model import CUBE_FACES, SkeletonClip, UVClip
+from .awd.model import Camera as AwdCamera
+from .awd.model import Light as AwdLight
 from .awd.model import Material as AwdMaterial
 from .awd.model import Node as AwdNode
 from .awd.model import Skeleton as AwdSkeleton
-from .awd.model import SkeletonClip
+from .awd.model import Texture as AwdTexture
+from .awd.model import TextureProjector as AwdProjector
 from .errors import AtfError, Awd2GltfError, OptionError
 
 FLIP = np.diag([1.0, 1.0, -1.0, 1.0])
@@ -109,6 +121,12 @@ class OutMaterial:
     sources: dict[str, str] = field(default_factory=dict)
     #: channel -> the decoded source image, before any glTF repacking
     channels: dict[str, Image.Image] = field(default_factory=dict)
+    #: Away3D blend mode: ``normal``, ``add``, ``multiply``, ``screen``, ...
+    blend: str = "normal"
+    #: names of the lights the file lets reach this material (None: all)
+    lights: list[str] | None = None
+    #: a UV animation moves this material's textures
+    uv_animated: bool = False
 
 
 @dataclass
@@ -144,6 +162,50 @@ class OutNode:
     skin: int | None = None
     #: a joint of a skeleton, or the armature node that holds one
     joint: bool = False
+    light: int | None = None
+    camera: int | None = None
+    #: written as the node's ``extras``
+    extras: dict = field(default_factory=dict)
+
+
+@dataclass
+class OutLight:
+    """A light, shining along its node's -Z axis."""
+
+    name: str
+    kind: str                             # "point" or "directional"
+    color: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    #: Away3D's diffuse strength, which has no unit
+    intensity: float = 1.0
+    specular: float = 1.0
+    ambient: float = 0.0
+    ambient_color: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    #: a point light is at full strength up to ``radius`` and gone at ``fall_off``
+    radius: float = 0.0
+    fall_off: float = 0.0
+    casts_shadows: bool = False
+
+
+@dataclass
+class OutCamera:
+    """A camera, looking along its node's -Z axis with +Y up."""
+
+    name: str
+    projection: str = "perspective"       # "perspective" or "orthographic"
+    yfov: float = 1.0                     # vertical field of view, radians
+    xmag: float = 1.0                     # half the width of an orthographic view
+    ymag: float = 1.0                     # half its height
+    znear: float = 0.1
+    zfar: float = 1000.0
+    active: bool = False
+
+
+@dataclass
+class OutSkyBox:
+    name: str
+    #: six square images, in the order +X, -X, +Y, -Y, +Z, -Z of glTF space,
+    #: laid out the way WebGL cube maps are
+    faces: list[Image.Image] = field(default_factory=list)
 
 
 @dataclass
@@ -176,6 +238,11 @@ class OutAnimation:
     weights: np.ndarray | None = None
     #: a skeleton animation: one track for each joint node
     tracks: list[OutTrack] = field(default_factory=list)
+    #: a UV animation: the materials whose textures move, and for each key
+    #: time the offset (2), rotation (1, radians) and scale (2) that
+    #: ``KHR_texture_transform`` takes
+    materials: list[int] = field(default_factory=list)
+    uv: np.ndarray | None = None
 
 
 @dataclass
@@ -188,6 +255,9 @@ class Model:
     materials: list[OutMaterial] = field(default_factory=list)
     animations: list[OutAnimation] = field(default_factory=list)
     skins: list[OutSkin] = field(default_factory=list)
+    lights: list[OutLight] = field(default_factory=list)
+    cameras: list[OutCamera] = field(default_factory=list)
+    skybox: OutSkyBox | None = None
     warnings: list[str] = field(default_factory=list)
 
     def world_matrices(self) -> dict[int, np.ndarray]:
@@ -338,7 +408,12 @@ class _MaterialBuilder:
         if awd and awd.kind == 1 and awd.color is not None:
             color = _rgb(awd.color)
         alpha = awd.alpha if awd else 1.0
+        if awd and awd.tint is not None:  # a colour transform method
+            color = tuple(float(np.clip(c * t, 0.0, 1.0)) for c, t in zip(color, awd.tint))
+            alpha = float(np.clip(alpha * awd.tint[3], 0.0, 1.0))
         mat.base_color = (*color, alpha)
+        if awd:
+            mat.blend = awd.blend_mode
 
         base = img.get("diffuse")
         if img.get("alpha") is not None:
@@ -440,10 +515,10 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
     shared = _texture_sources(scene, awd_path, options, dirs)
     materials = _MaterialBuilder(model, dirs)
 
-    by_id = {n.id: n for n in scene.nodes}
+    by_id = {n.id: n for n in scene.objects}
     excluded: set[int] = set()
-    for node in scene.nodes:  # a node is excluded with all of its descendants
-        current: AwdNode | None = node
+    for node in scene.objects:  # a node is excluded with all of its descendants
+        current = node
         seen = set()
         while current is not None and current.id not in seen:
             seen.add(current.id)
@@ -457,7 +532,7 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
 
     wanted_clips = [c for c in scene.clips if wanted(c)]
     if options.clips:
-        names = [c.name for c in (*scene.clips, *scene.skeleton_clips)]
+        names = [c.name for c in (*scene.clips, *scene.skeleton_clips, *scene.uv_clips)]
         missing = set(options.clips) - set(names)
         if missing:
             raise Awd2GltfError(f"no animation named {', '.join(sorted(missing))} "
@@ -491,7 +566,12 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
         model.nodes.append(out)
         index_of[node.id] = len(model.nodes) - 1
 
-    for node in scene.nodes:
+    for extra in (*scene.lights, *scene.cameras, *scene.projectors):
+        if extra.id not in excluded and extra.id not in index_of:
+            model.nodes.append(_extra_node(model, scene, extra))
+            index_of[extra.id] = len(model.nodes) - 1
+
+    for node in scene.objects:
         if node.id not in index_of:
             continue
         parent = index_of.get(node.parent_id) if node.parent_id != node.id else None
@@ -500,8 +580,140 @@ def build_model(scene: Scene, awd_path: str | os.PathLike,
         else:
             model.nodes[parent].children.append(index_of[node.id])
     _add_skins(model, skinned, index_of, [c for c in scene.skeleton_clips if wanted(c)])
+    _name_lights(model, scene, materials)
+    for clip in scene.uv_clips:
+        if wanted(clip):
+            _uv_animation(model, scene, clip, index_of)
+    model.skybox = _sky_box(model, scene, dirs)
     _apply_options(model, options)
     return model
+
+
+def _extra_node(model: Model, scene: Scene,
+                extra: AwdLight | AwdCamera | AwdProjector) -> OutNode:
+    """The node of a light, a camera or a texture projector."""
+    out = OutNode(name=extra.name, matrix=FLIP @ extra.matrix @ FLIP)
+    if isinstance(extra, AwdLight):
+        model.lights.append(OutLight(
+            name=extra.name, kind=extra.kind, color=_rgb(extra.color),
+            intensity=max(float(extra.diffuse), 0.0), specular=float(extra.specular),
+            ambient=float(extra.ambient), ambient_color=_rgb(extra.ambient_color),
+            radius=max(float(extra.radius), 0.0), fall_off=max(float(extra.fall_off), 0.0),
+            casts_shadows=extra.casts_shadows))
+        out.light = len(model.lights) - 1
+    elif isinstance(extra, AwdCamera):
+        camera = OutCamera(name=extra.name, projection=extra.projection, active=extra.active,
+                           yfov=float(np.radians(np.clip(extra.fov, 1.0, 179.0))),
+                           znear=float(extra.near), zfar=float(extra.far))
+        if extra.bounds is not None:
+            # an off-centre view is a centred one seen from a shifted place
+            left, right, bottom, top = extra.bounds
+            camera.xmag, camera.ymag = abs(right - left) / 2, abs(top - bottom) / 2
+            shift = np.eye(4)
+            shift[:2, 3] = (left + right) / 2, (bottom + top) / 2
+            out.matrix = out.matrix @ shift
+        else:
+            camera.xmag = camera.ymag = abs(float(extra.height)) / 2
+        if not (np.isfinite(camera.znear) and camera.znear > 0):
+            camera.znear = 0.1
+        if not (np.isfinite(camera.zfar) and camera.zfar > camera.znear):
+            camera.zfar = camera.znear * 1000.0
+        model.cameras.append(camera)
+        out.camera = len(model.cameras) - 1
+    else:
+        texture = scene.textures.get(extra.texture_id)
+        out.extras["awd2gltf_projector"] = {
+            "texture": (texture.url or texture.name) if texture else None,
+            "aspectRatio": round(float(extra.aspect_ratio), 6),
+            "fieldOfView": round(float(extra.fov), 6)}
+    return out
+
+
+def _name_lights(model: Model, scene: Scene, materials: _MaterialBuilder) -> None:
+    """Say which lights each material takes, where the file has light pickers."""
+    names = {light.id: light.name for light in scene.lights}
+    for (awd_id, _sources), index in materials.index.items():
+        awd = scene.materials.get(awd_id)
+        picker = scene.light_pickers.get(awd.light_picker_id) if awd else None
+        if picker is not None:
+            model.materials[index].lights = [names[i] for i in picker.light_ids if i in names]
+
+
+def uv_transform(frame: tuple[float, ...]) -> tuple[float, float, float, float, float]:
+    """One UV animation frame as ``KHR_texture_transform`` takes it: offset
+    (2), rotation in radians and scale (2).
+
+    Away3D turns and stretches a texture about its middle, the extension
+    about its corner; the offset makes up the difference.
+    """
+    a, b, c, d, tx, ty = frame
+    rotation = float(np.arctan2(b, a))
+    sx, sy = float(np.hypot(a, b)), float(np.hypot(c, d))
+    cos, sin = np.cos(rotation), np.sin(rotation)
+    # where the extension's turn and stretch leave the middle of the texture
+    mid_u = 0.5 * (cos * sx + sin * sy)
+    mid_v = 0.5 * (-sin * sx + cos * sy)
+    return (float(tx + 0.5 - mid_u), float(ty + 0.5 - mid_v), rotation, sx, sy)
+
+
+def _uv_animation(model: Model, scene: Scene, clip: UVClip, index_of: dict[int, int]) -> None:
+    """Add ``clip`` as an animation of the textures of the meshes it plays on,
+    or of every textured material when the file names no mesh."""
+    textured = [i for i, m in enumerate(model.materials) if m.images]
+    meshes = {model.nodes[index_of[m]].mesh for m in clip.mesh_ids if m in index_of}
+    meshes.discard(None)
+    if meshes:
+        used = {p.material for m in meshes for p in model.meshes[m].primitives}
+        textured = [i for i in textured if i in used]
+    if not textured:
+        model.warnings.append(f"UV animation '{clip.name}' has no textured material to move")
+        return
+    _order, times = _key_times(clip.durations, len(clip.frames), False)
+    if len(clip.frames) == 1:  # one frame: a still, held for its duration
+        times = times[:1]
+    keys = np.array([uv_transform(frame) for frame in clip.frames], dtype=np.float32)
+    for index in textured:
+        model.materials[index].uv_animated = True
+    model.animations.append(OutAnimation(name=clip.name, times=times[:len(keys)],
+                                         materials=textured, uv=keys))
+
+
+def _sky_box(model: Model, scene: Scene, dirs: list[Path]) -> OutSkyBox | None:
+    """The first sky box whose six images can be found, in glTF's layout."""
+    for sky in scene.sky_boxes:
+        cube = scene.cube_textures.get(sky.cube_texture_id)
+        if cube is None or len(cube.faces) != len(CUBE_FACES):
+            model.warnings.append(f"sky box '{sky.name}' has no cube texture")
+            continue
+        images = [_face_image(model, face, dirs) for face in cube.faces]
+        if any(image is None for image in images):
+            continue
+        size = max(max(image.size) for image in images)
+        posx, negx, posy, negy, posz, negz = (
+            image.convert("RGB") if image.size == (size, size)
+            else image.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
+            for image in images)
+        half_turn = Image.Transpose.ROTATE_180
+        return OutSkyBox(name=sky.name or cube.name,
+                         faces=[negx, posx, posy.transpose(half_turn),
+                                negy.transpose(half_turn), negz, posz])
+    return None
+
+
+def _face_image(model: Model, face: AwdTexture, dirs: list[Path]) -> Image.Image | None:
+    if face.data:
+        source = tex.TextureSource(data=face.data, label=f"{face.name} (embedded)")
+    else:
+        path = tex.resolve_url(face.url or "", dirs)
+        if path is None:
+            model.warnings.append(f"sky box image '{face.url}' not found")
+            return None
+        source = tex.TextureSource(path=path)
+    try:
+        return tex.load(source)
+    except AtfError as exc:
+        model.warnings.append(f"sky box image skipped: {exc}")
+        return None
 
 
 def _add_skins(model: Model, skinned: list[tuple[AwdNode, AwdSkeleton]],
@@ -629,6 +841,14 @@ def _apply_options(model: Model, options: ConvertOptions) -> None:
         for animation in model.animations:
             for track in animation.tracks:
                 track.translations = track.translations * scale
+        for light in model.lights:
+            light.radius *= options.scale
+            light.fall_off *= options.scale
+        for camera in model.cameras:
+            camera.xmag *= options.scale
+            camera.ymag *= options.scale
+            camera.znear *= options.scale
+            camera.zfar *= options.scale
     if options.origin != "keep" and (bounds := model.bounds()) is not None:
         lo, hi = bounds
         offset = (lo + hi) / 2

@@ -19,6 +19,8 @@ import bpy
 from bpy.props import BoolProperty, CollectionProperty, FloatProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
+from .finish import finish
+
 RECORDED = os.path.join(os.path.dirname(__file__), "command.json")
 
 
@@ -196,7 +198,9 @@ class IMPORT_SCENE_OT_awd(bpy.types.Operator, ImportHelper):
                     self.report({"ERROR"}, f"{os.path.basename(source)}: "
                                            f"{message or 'awd2gltf could not convert it'}")
                     continue
+                before = set(bpy.data.objects)
                 bpy.ops.import_scene.gltf(filepath=target)
+                finish(context.scene, [ob for ob in bpy.data.objects if ob not in before])
                 imported += 1
         finally:
             shutil.rmtree(work, ignore_errors=True)

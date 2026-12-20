@@ -1,42 +1,92 @@
 """Decoder for ATF (Adobe Texture Format) textures, as used by Stage3D/Away3D.
 
-The most common variant is format 2 ("compressed"), which on desktop stores a
-DXT1 texture split into two length-prefixed blocks (big-endian UI32 length each):
-
-    block 0 : raw LZMA stream -> DXT1 colour indices (4 bytes per 4x4 block)
-    block 1 : JPEG-XR image   -> DXT1 colour endpoints, as 2 RGB pixels per block
-              laid out as two stacked planes: top = colour0, bottom = colour1.
-
-Adobe stores the endpoints lossily as full RGB888 (not RGB565), so we decode
-straight to RGBA by interpolating the two endpoints per the 2-bit indices,
-skipping the RGB565 round-trip for better quality.
+An ATF file holds one picture (or the six faces of a cube map) at several mip
+levels, and each level up to four times over, once for every family of
+graphics hardware: DXT, PVRTC, ETC1 and, from version 3, ETC2. The decoder
+uses whichever of them a file carries.
 
 Header: 'ATF', then either
     new (data[6] == 0xFF): u8 version at 7, u32 BE length at 8, and at offset 12
-        format(u8; bit 7 = cubemap), width(log2 u8), height(log2 u8), mip count(u8);
+        format(u8; bit 7 = cube map), width(log2 u8), height(log2 u8), mip count(u8);
         data blocks are prefixed with a UI32 big-endian length.
     old: UI24 length at 3 and the same four fields at offset 6; data blocks are
         prefixed with a UI24 big-endian length.
+
+After the header come the faces, each with all its mip levels, largest first.
+A level is a fixed number of length-prefixed blocks; a codec the file was not
+made for leaves its blocks empty. By format:
+
+    0, 1    one JPEG-XR picture (RGB, RGBA)
+    3, 5    the plain blocks of DXT1/DXT5, PVRTC, ETC1 (and ETC2)
+    2, 12   DXT1 as LZMA + JPEG-XR, then PVRTC and ETC1 (and ETC2) as
+            LZMA + LZMA + JPEG-XR
+    4, 13   DXT5 as two LZMA + JPEG-XR pairs (alpha, colour), then the others
+
+The "LZMA + JPEG-XR" forms split every block in two: the per-pixel choices are
+packed with LZMA and the block colours are kept as a small picture, one pixel
+for a block. Adobe stores the DXT colours as full RGB888 rather than RGB565,
+so those are decoded straight to RGBA, without the RGB565 round trip.
 """
 from __future__ import annotations
 
 import lzma
 import struct
-from collections.abc import Iterator
-from itertools import islice
+from dataclasses import dataclass
 
 import imagecodecs
 import numpy as np
 
 from ..errors import AtfError
+from . import blocks as mobile
 
 ATF_SIG = b"ATF"
 _NEW_HEADER_LEN = 16
 _OLD_HEADER_LEN = 10
 
+_PLAIN = (0, 1)                 # one JPEG-XR picture a level
+_RAW = (3, 5)                   # plain blocks of every codec
+_ALPHA = (1, 4, 5, 13)          # formats with an alpha channel
 
-def _parse_header(d: bytes) -> tuple[int, int, int, int, int]:
-    """Return (format, width, height, mip count, data offset)."""
+FORMAT_NAMES = {0: "RGB", 1: "RGBA", 2: "compressed", 3: "compressed (raw)",
+                4: "compressed with alpha", 5: "compressed with alpha (raw)",
+                12: "compressed (lossy)", 13: "compressed with alpha (lossy)"}
+
+#: the faces of a cube map, in the order an ATF file stores them
+FACES = ("negx", "posx", "negy", "posy", "negz", "posz")
+
+
+@dataclass(frozen=True)
+class Header:
+    """The fixed fields at the start of an ATF file."""
+    format: int
+    width: int
+    height: int
+    mips: int
+    cube: bool = False
+    version: int = 0
+    offset: int = _OLD_HEADER_LEN       # where the data blocks start
+    prefix: int = 3                     # bytes of a block's length
+
+    @property
+    def faces(self) -> int:
+        return 6 if self.cube else 1
+
+    @property
+    def alpha(self) -> bool:
+        return self.format in _ALPHA
+
+    @property
+    def level_blocks(self) -> int:
+        """How many blocks one mip level takes."""
+        etc2 = self.version >= 3
+        if self.format in _PLAIN:
+            return 1
+        if self.format in _RAW:
+            return 4 if etc2 else 3
+        return (10 if self.alpha else 8) + (3 if etc2 else 0)
+
+
+def read_header(d: bytes) -> Header:
     if d[:3] != ATF_SIG:
         raise AtfError(f"not an ATF file (sig={d[:3]!r})")
     if len(d) < _OLD_HEADER_LEN:
@@ -45,43 +95,89 @@ def _parse_header(d: bytes) -> tuple[int, int, int, int, int]:
     if new and len(d) < _NEW_HEADER_LEN:
         raise AtfError(f"truncated ATF header ({len(d)} bytes)")
     base = 12 if new else 6
-    fmt = d[base] & 0x7F
-    width = 1 << d[base + 1]
-    height = 1 << d[base + 2]
-    mips = d[base + 3]
-    return fmt, width, height, mips, base + 4
+    return Header(format=d[base] & 0x7F, width=1 << d[base + 1], height=1 << d[base + 2],
+                  mips=d[base + 3], cube=bool(d[base] & 0x80), version=d[7] if new else 0,
+                  offset=base + 4, prefix=4 if new else 3)
 
 
-FORMAT_NAMES = {0: "RGB", 1: "RGBA", 2: "DXT1 (compressed)", 3: "DXT1 (raw)",
-                4: "DXT5 (compressed)", 5: "DXT5 (raw)"}
+def _spans(d: bytes, head: Header) -> list[tuple[int, int]]:
+    """Start and length of every data block. A block may be empty."""
+    spans = []
+    at = head.offset
+    while at + head.prefix <= len(d):
+        length = int.from_bytes(d[at:at + head.prefix], "big")
+        at += head.prefix
+        if at + length > len(d):
+            break
+        spans.append((at, length))
+        at += length
+    return spans
+
+
+def _levels(d: bytes, head: Header) -> list[list[tuple[int, int]]]:
+    """The block spans of every mip level, face after face."""
+    spans = _spans(d, head)
+    size = head.level_blocks
+    count = head.faces * head.mips
+    # version 3 files are rare and their layout less certain: trust the file
+    if head.version >= 3 and count and len(spans) % count == 0 and len(spans) >= count:
+        size = len(spans) // count
+    return [spans[i:i + size] for i in range(0, len(spans), size)]
+
+
+def _level(d: bytes, head: Header, face: int, mip: int | None) -> tuple[list[bytes], int]:
+    """The blocks of one mip level of one face, and which level it is.
+
+    Without ``mip`` it is the largest level the file has data for: a file can
+    leave its first levels empty, to be streamed in later.
+    """
+    levels = _levels(d, head)
+    wanted = range(head.mips) if mip is None else [mip]
+    if mip is not None and not 0 <= mip < max(1, head.mips):
+        raise AtfError(f"no mip level {mip} (the file has {head.mips})")
+    for level in wanted:
+        index = face * head.mips + level
+        spans = levels[index] if index < len(levels) else []
+        if any(length for _, length in spans):
+            return [d[start:start + length] for start, length in spans], level
+    if mip is None:
+        raise AtfError("the file holds no image data")
+    raise AtfError(f"mip level {mip} holds no image data")
 
 
 def info(raw: bytes) -> dict:
-    """Header facts of an ATF file: format, size, mip count, cube map."""
-    fmt, width, height, mips, _ = _parse_header(raw)
-    base = 12 if _is_new_header(raw) else 6
-    return {"format": FORMAT_NAMES.get(fmt, f"unknown ({fmt})"), "width": width,
-            "height": height, "mipmaps": mips, "cubemap": bool(raw[base] & 0x80)}
+    """Header facts of an ATF file: format, size, mip count, cube map, codecs.
+
+    The codecs can only be told from the whole file; the header alone is
+    enough for the rest.
+    """
+    head = read_header(raw)
+    return {"format": FORMAT_NAMES.get(head.format, f"unknown ({head.format})"),
+            "width": head.width, "height": head.height, "mipmaps": head.mips,
+            "cubemap": head.cube, "version": head.version, "codecs": _codecs(raw, head)}
 
 
-def _is_new_header(d: bytes) -> bool:
-    return d[6] == 0xFF
+def _parts(head: Header, level: list[bytes]) -> dict[str, list[bytes]]:
+    """The blocks of a level by codec, empty ones included."""
+    level = level + [b""] * 16
+    dxt = "DXT5" if head.alpha else "DXT1"
+    if head.format in _RAW:
+        return {dxt: level[0:1], "PVRTC": level[1:2], "ETC1": level[2:3], "ETC2": level[3:4]}
+    first = 4 if head.alpha else 2
+    return {dxt: level[:first], "PVRTC": level[first:first + 3],
+            "ETC1": level[first + 3:first + 6], "ETC2": level[first + 6:first + 9]}
 
 
-def _blocks(d: bytes, off: int, prefix: int = 4) -> Iterator[bytes]:
-    """Yield each big-endian length-prefixed block payload (UI32, or UI24 if prefix=3)."""
-    while off + prefix <= len(d):
-        blen = int.from_bytes(d[off:off + prefix], "big")
-        if blen == 0 or off + prefix + blen > len(d):
-            break
-        yield d[off + prefix:off + prefix + blen]
-        off += prefix + blen
-
-
-def _first_blocks(d: bytes, off: int, count: int, prefix: int = 4) -> list[bytes]:
-    """The first `count` blocks only: later mips/platform blocks aren't decoded,
-    so don't copy them out of the file."""
-    return list(islice(_blocks(d, off, prefix), count))
+def _codecs(raw: bytes, head: Header) -> list[str]:
+    if head.format not in FORMAT_NAMES:
+        return []
+    if head.format in _PLAIN:
+        return ["JPEG-XR"]
+    try:
+        level, _ = _level(raw, head, 0, None)
+    except AtfError:
+        return []
+    return [name for name, parts in _parts(head, level).items() if all(parts)]
 
 
 def _lzma_raw(block: bytes, max_out: int) -> bytes:
@@ -255,6 +351,71 @@ def _decode_dxt1_raw(data: bytes, width: int, height: int) -> np.ndarray:
     return _blocks_to_image(px.reshape(bh, bw, 16, 4), width, height).astype(np.uint8)
 
 
+def _five_bits(image: np.ndarray) -> np.ndarray:
+    """The 5-bit values of a JPEG-XR picture that was stored as BGR555."""
+    if image.ndim == 2:
+        image = np.repeat(image[..., None], 3, axis=2)
+    shift = 8 * image.dtype.itemsize - 5
+    return (image[..., :3] >> shift).astype(np.int32)
+
+
+def _split_parts(parts: list[bytes], count: int, what: str) -> tuple[bytes, bytes, np.ndarray]:
+    """Unpack the LZMA + LZMA + JPEG-XR form of an ETC1 or PVRTC level."""
+    flags = _lzma_raw(parts[0], count + 16)
+    choices = _lzma_raw(parts[1], count * 4 + 16)
+    if len(flags) < count or len(choices) < count * 4:
+        raise AtfError(f"{what} data too short for {count} blocks")
+    return flags, choices, _five_bits(_jxr_decode(parts[2]))
+
+
+def _opaque(rgb: np.ndarray) -> np.ndarray:
+    return np.dstack([rgb[..., :3], np.full(rgb.shape[:2], 255, np.uint8)])
+
+
+def _decode_etc(data: np.ndarray, width: int, height: int, alpha: bool,
+                etc2: bool = False) -> np.ndarray:
+    """ETC blocks -> RGBA.
+
+    ETC1 has no alpha of its own: ATF keeps it as a second picture after the
+    first, with the alpha as its brightness. ETC2 pairs every colour block
+    with an alpha block before it.
+    """
+    bw, bh = _block_grid(width, height)
+    count = bw * bh
+
+    def picture(texels: np.ndarray) -> np.ndarray:
+        return _blocks_to_image(texels.reshape((bh, bw) + texels.shape[1:]), width, height)
+
+    if not alpha:
+        return _opaque(picture(mobile.decode_etc(data[:count], etc2)))
+    if etc2:
+        pairs = data[:count * 2].reshape(count, 16)
+        rgb = picture(mobile.decode_etc(pairs[:, 8:], etc2=True))
+        return np.dstack([rgb, picture(mobile.decode_eac(pairs[:, :8]))])
+    rgb = picture(mobile.decode_etc(data[:count]))
+    return np.dstack([rgb, picture(mobile.decode_etc(data[count:count * 2]))[..., 1]])
+
+
+def _etc_blocks(data: bytes, width: int, height: int, alpha: bool) -> np.ndarray:
+    bw, bh = _block_grid(width, height)
+    need = bw * bh * (16 if alpha else 8)
+    if len(data) < need:
+        raise AtfError(f"ETC data too short ({len(data)} bytes, need {need} "
+                       f"for {width}x{height})")
+    return np.frombuffer(data, np.uint8, count=need).reshape(-1, 8)
+
+
+def _pvrtc_size(width: int, height: int) -> tuple[int, int]:
+    """PVRTC pictures are never smaller than 8 pixels a side."""
+    return max(8, width), max(8, height)
+
+
+def _decode_pvrtc(data: bytes, width: int, height: int, alpha: bool) -> np.ndarray:
+    wide, high = _pvrtc_size(width, height)
+    rgba = mobile.decode_pvrtc(data, wide, high)[::high // height, ::wide // width]
+    return rgba if alpha else _opaque(rgba)
+
+
 def _decode_dxt5_raw(data: bytes, width: int, height: int) -> np.ndarray:
     """Standard (interleaved) DXT5/BC3 decode: 16 bytes per 4x4 block -> RGBA."""
     bw, bh = _block_grid(width, height)
@@ -267,93 +428,179 @@ def _decode_dxt5_raw(data: bytes, width: int, height: int) -> np.ndarray:
     return _blocks_to_image(px.reshape(bh, bw, 16, 4), width, height).astype(np.uint8)
 
 
-def decode(raw: bytes) -> np.ndarray:
-    """Decode ATF bytes into an (H, W, 4) RGBA uint8 array (mip 0).
+def _decode_plain(block: bytes, alpha: bool) -> np.ndarray:
+    """Formats 0 and 1: the level is one JPEG-XR picture."""
+    if not block:
+        raise AtfError("the mip level holds no image data")
+    img = _jxr_decode(block)
+    if img.ndim == 2:
+        img = np.repeat(img[..., None], 3, axis=2)
+    if alpha and img.shape[2] >= 4:
+        return np.ascontiguousarray(img[..., :4])
+    return _opaque(img)
 
-    format 0/1 = raw RGB/RGBA (JPEG-XR per mip).
-    format 2 = DXT1 (2 blocks: colour indices + endpoints).
-    format 3 = raw DXT1 (first block is plain BC1 data).
-    format 4 = DXT5 (4 blocks: alpha/colour indices + endpoints).
-    format 5 = raw DXT5 (first block is plain BC3 data).
+
+def _decode_raw(head: Header, parts: dict[str, list[bytes]], width: int,
+                height: int) -> np.ndarray:
+    """Formats 3 and 5: the plain blocks of the first codec the level has."""
+    dxt = parts["DXT5" if head.alpha else "DXT1"][0]
+    if dxt:
+        return (_decode_dxt5_raw if head.alpha else _decode_dxt1_raw)(dxt, width, height)
+    if parts["ETC2"][0]:
+        data = _etc_blocks(parts["ETC2"][0], width, height, head.alpha)
+        return _decode_etc(data, width, height, head.alpha, etc2=True)
+    if parts["ETC1"][0]:
+        data = _etc_blocks(parts["ETC1"][0], width, height, head.alpha)
+        return _decode_etc(data, width, height, head.alpha)
+    if parts["PVRTC"][0]:
+        return _decode_pvrtc(parts["PVRTC"][0], width, height, head.alpha)
+    raise AtfError("the mip level holds no image data")
+
+
+def _decode_split(head: Header, parts: dict[str, list[bytes]], width: int,
+                  height: int) -> np.ndarray:
+    """Formats 2, 4, 12 and 13: the first codec the level has, put back together."""
+    bw, bh = _block_grid(width, height)
+    n = bw * bh
+    dxt = parts["DXT5" if head.alpha else "DXT1"]
+    if all(dxt):
+        rgb = _decode_dxt1(_color_endpoints(dxt[-1]),
+                           _strip_index(_lzma_raw(dxt[-2], n * 4 + 16), n * 4), width, height)
+        if not head.alpha:
+            return _opaque(rgb)
+        alpha = _decode_alpha(_jxr_decode(dxt[1]),
+                              _strip_index(_lzma_raw(dxt[0], n * 6 + 16), n * 6),
+                              width, height)
+        return np.dstack([rgb, alpha])
+    if all(parts["ETC1"]):
+        count = n * (2 if head.alpha else 1)
+        data = mobile.join_etc1(*_split_parts(parts["ETC1"], count, "ETC1"), count)
+        return _decode_etc(data, width, height, head.alpha)
+    if all(parts["PVRTC"]):
+        wide, high = _pvrtc_size(width, height)
+        across, down = wide // 4, high // 4
+        data = mobile.join_pvrtc(*_split_parts(parts["PVRTC"], across * down, "PVRTC"),
+                                 across, down)
+        return _decode_pvrtc(data, width, height, head.alpha)
+    if any(parts["ETC2"]):
+        raise AtfError("the file only holds ETC2 in its packed form, which is not supported "
+                       "(plain ETC2 blocks, DXT, ETC1 and PVRTC are)")
+    if any(any(blocks) for blocks in parts.values()):
+        raise AtfError("the mip level is incomplete: some of its blocks are missing")
+    raise AtfError("the mip level holds no image data")
+
+
+def _decode_face(raw: bytes, head: Header, face: int, mip: int | None) -> np.ndarray:
+    if head.format not in FORMAT_NAMES:
+        raise AtfError(f"unsupported ATF format {head.format} "
+                       f"(supported: {', '.join(map(str, FORMAT_NAMES))})")
+    level, mip = _level(raw, head, face, mip)
+    width, height = max(1, head.width >> mip), max(1, head.height >> mip)
+    if head.format in _PLAIN:
+        return _decode_plain(level[0], head.alpha)
+    parts = _parts(head, level)
+    if head.format in _RAW:
+        return _decode_raw(head, parts, width, height)
+    return _decode_split(head, parts, width, height)
+
+
+def decode_faces(raw: bytes, mip: int | None = None) -> dict[str, np.ndarray]:
+    """Decode the six faces of a cube map, by name (see :data:`FACES`).
+
+    Raises AtfError if the file is not a cube map.
+    """
+    head = read_header(raw)
+    if not head.cube:
+        raise AtfError("not a cube map")
+    return {name: _decode_face(raw, head, face, mip) for face, name in enumerate(FACES)}
+
+
+def cross(faces: dict[str, np.ndarray]) -> np.ndarray:
+    """Lay the six faces of a cube map out as one picture, an unfolded cube:
+
+            posy
+        negx posz posx negz
+            negy
+    """
+    size = faces["posz"].shape[0]
+    out = np.zeros((size * 3, size * 4, 4), np.uint8)
+    places = {"posy": (0, 1), "negx": (1, 0), "posz": (1, 1), "posx": (1, 2),
+              "negz": (1, 3), "negy": (2, 1)}
+    for name, (row, column) in places.items():
+        face = faces[name][:size, :size]
+        out[row * size:row * size + face.shape[0],
+            column * size:column * size + face.shape[1]] = face
+    return out
+
+
+def decode(raw: bytes, mip: int | None = None) -> np.ndarray:
+    """Decode ATF bytes into an (H, W, 4) RGBA uint8 array.
+
+    ``mip`` picks a mip level, 0 being the largest; without it the largest
+    level the file has data for is decoded. A cube map comes back as one
+    picture with its faces unfolded (see :func:`cross`); :func:`decode_faces`
+    gives the faces one by one.
 
     Raises AtfError for non-ATF, unsupported or malformed input.
     """
-    fmt, width, height, mips, off = _parse_header(raw)
-    prefix = 4 if _is_new_header(raw) else 3
-
-    if fmt in (3, 5):
-        first = _first_blocks(raw, off, 1, prefix)
-        if not first:
-            raise AtfError(f"format {fmt} has no data block")
-        if fmt == 3:
-            return _decode_dxt1_raw(first[0], width, height)
-        return _decode_dxt5_raw(first[0], width, height)
-
-    blocks = _first_blocks(raw, off, 4, prefix)
-    bw, bh = _block_grid(width, height)
-    n = bw * bh
-
-    if fmt in (0, 1):
-        # raw RGB(888) / RGBA(8888): each block is one mip stored as JPEG-XR
-        if not blocks:
-            raise AtfError("format 0/1 has no image block")
-        img = _jxr_decode(blocks[0])
-        if img.ndim == 2:
-            img = np.repeat(img[..., None], 3, axis=2)
-        if fmt == 1 and img.shape[2] >= 4:
-            return np.dstack([img[..., :3], img[..., 3]])
-        rgb = img[..., :3]
-        alpha = np.full(rgb.shape[:2], 255, np.uint8)
-        return np.dstack([rgb, alpha])
-
-    if fmt == 2:
-        if len(blocks) < 2:
-            raise AtfError(f"expected 2 blocks, got {len(blocks)}")
-        rgb = _decode_dxt1(_color_endpoints(blocks[1]),
-                           _strip_index(_lzma_raw(blocks[0], n * 4 + 16), n * 4),
-                           width, height)
-        alpha = np.full((height, width), 255, np.uint8)
-    elif fmt == 4:
-        if len(blocks) < 4:
-            raise AtfError(f"expected 4 blocks for DXT5, got {len(blocks)}")
-        rgb = _decode_dxt1(_color_endpoints(blocks[3]),
-                           _strip_index(_lzma_raw(blocks[2], n * 4 + 16), n * 4),
-                           width, height)
-        alpha = _decode_alpha(_jxr_decode(blocks[1]),
-                              _strip_index(_lzma_raw(blocks[0], n * 6 + 16), n * 6),
-                              width, height)
-    else:
-        raise AtfError(f"unsupported ATF format {fmt} (supported: 0-5)")
-
-    return np.dstack([rgb, alpha])
+    head = read_header(raw)
+    if head.cube:
+        return cross(decode_faces(raw, mip))
+    return _decode_face(raw, head, 0, mip)
 
 
 def is_atf(raw: bytes) -> bool:
     return raw[:3] == ATF_SIG
 
 
-def decode_file(path) -> np.ndarray:
-    """Read and decode an .atf file from disk (see :func:`decode`)."""
+def _read(path) -> bytes:
     try:
         with open(path, "rb") as f:
-            raw = f.read()
+            return f.read()
     except OSError as exc:
         raise AtfError(f"cannot read {path}: {exc.strerror or exc}") from exc
+
+
+def decode_file(path, mip: int | None = None) -> np.ndarray:
+    """Read and decode an .atf file from disk (see :func:`decode`)."""
     try:
-        return decode(raw)
+        return decode(_read(path), mip)
     except AtfError as exc:
         raise AtfError(f"{path}: {exc}") from exc
 
 
-def to_image(raw: bytes):
+def to_image(raw: bytes, mip: int | None = None):
     """Decode ATF bytes into a Pillow RGBA image."""
     from PIL import Image
-    return Image.fromarray(decode(raw), "RGBA")
+    return Image.fromarray(decode(raw, mip), "RGBA")
 
 
-def atf_to_png(in_path, out_path) -> tuple[int, int]:
-    """Decode an ATF file and write it as a PNG. Returns ``(width, height)``."""
+def atf_to_png(in_path, out_path, mip: int | None = None) -> tuple[int, int]:
+    """Decode an ATF file and write it as a PNG. Returns ``(width, height)``.
+
+    A cube map is written as one picture with its faces unfolded.
+    """
     from PIL import Image
-    rgba = decode_file(in_path)
+    rgba = decode_file(in_path, mip)
     Image.fromarray(rgba, "RGBA").save(out_path)
     return rgba.shape[1], rgba.shape[0]
+
+
+def atf_to_face_pngs(in_path, out_dir, mip: int | None = None) -> list:
+    """Write the six faces of a cube map as ``<name>_<face>.png`` in a folder.
+
+    Returns the paths written, in the order of :data:`FACES`.
+    """
+    from pathlib import Path
+
+    from PIL import Image
+    try:
+        faces = decode_faces(_read(in_path), mip)
+    except AtfError as exc:
+        raise AtfError(f"{in_path}: {exc}") from exc
+    written = []
+    for name, rgba in faces.items():
+        target = Path(out_dir) / f"{Path(in_path).stem}_{name}.png"
+        Image.fromarray(rgba, "RGBA").save(target)
+        written.append(target)
+    return written

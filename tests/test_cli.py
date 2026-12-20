@@ -170,3 +170,39 @@ def test_render_hdri_option(tmp_path, monkeypatch, value, expected):
         assert hdri == str((tmp_path / "sky.exr").resolve())
     else:
         assert hdri == expected   # otherwise a Blender studio light name
+
+
+def test_info_names_the_particle_nodes_it_does_not_simulate(tmp_path, capsys):
+    effect = json.loads(effect_json())
+    effect["animationDatas"][0]["data"]["nodes"].append(
+        {"id": "ParticleWarpNodeSubParser", "data": {}})
+    (tmp_path / "boom.awp").write_text(json.dumps(effect))
+    assert main(["info", str(tmp_path / "boom.awp")]) == 0
+    assert "      not simulated: ParticleWarpNodeSubParser" in capsys.readouterr().out
+    (tmp_path / "plain.awp").write_text(effect_json())
+    assert main(["info", str(tmp_path / "plain.awp")]) == 0
+    assert "not simulated" not in capsys.readouterr().out
+
+
+def test_textures_command_takes_cube_maps_and_mip_levels(tmp_path, capsys):
+    from PIL import Image
+
+    from tests.builders import atf_blocks_file
+    red, blue = dxt1_block(0xF800, 0, [0] * 16), dxt1_block(0x001F, 0, [0] * 16)
+    faces = [[red, b"", b""]] * 6
+    (tmp_path / "sky.atf").write_bytes(atf_blocks_file(3, 4, 4, faces, cube=True))
+    (tmp_path / "wall.atf").write_bytes(
+        atf_blocks_file(3, 8, 8, [[red * 4, b"", b""], [blue, b"", b""]]))
+    out = tmp_path / "png"
+    assert main(["textures", str(tmp_path / "sky.atf"), "-o", str(out), "--json"]) == 0
+    item = json.loads(capsys.readouterr().out)
+    assert [name.rsplit("_", 1)[-1] for name in item["faces"]] == [
+        f"{face}.png" for face in ("negx", "posx", "negy", "posy", "negz", "posz")]
+    assert (out / "sky_posz.png").is_file() and not (out / "sky.png").exists()
+    assert main(["textures", str(tmp_path / "sky.atf"), "-o", str(out), "--cross"]) == 0
+    assert "(16x12)" in capsys.readouterr().out
+    assert main(["textures", str(tmp_path / "wall.atf"), "-o", str(out), "--mip", "1"]) == 0
+    with Image.open(out / "wall.png") as image:
+        assert image.size == (4, 4) and image.getpixel((0, 0))[:3] == (0, 0, 255)
+    assert main(["textures", str(tmp_path / "wall.atf"), "-o", str(out), "--mip", "5"]) == 1
+    assert "no mip level 5" in capsys.readouterr().err
