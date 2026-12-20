@@ -60,7 +60,9 @@ see [docs/desktop.md](docs/desktop.md#building-it).
   (`AwdBuilder`, `atf_file`, `effect_json`, ...) instead of adding binary
   assets. Never commit third-party models, textures or effects.
 - **README images** come from `python tools/make_readme_images.py` (needs
-  Blender); regenerate them rather than editing the PNGs.
+  Blender); regenerate them rather than editing the PNGs. The pictures of the
+  web interface show the folder that `python tools/make_ui_demo.py <folder>`
+  writes, never real project files.
 - **Add a test with every fix or feature**, next to the module it covers
   (`test_awd_parser.py`, `test_convert.py`, `test_cli.py`, ...).
 - **Keep the stages separate**: parsing in `awd/`, the Away3D → glTF mapping in
