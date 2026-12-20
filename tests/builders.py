@@ -360,3 +360,36 @@ def dxt5_block(a0: int, a1: int, alpha_sel, c0: int, c1: int, color_sel) -> byte
     """One BC3 block: BC4 alpha (2 endpoints + 16 3-bit selectors) + BC1 colour."""
     abits = sum((s & 7) << (3 * i) for i, s in enumerate(alpha_sel))
     return bytes([a0, a1]) + abits.to_bytes(6, "little") + dxt1_block(c0, c1, color_sel)
+
+
+def atf_blocks_file(fmt: int, width: int, height: int, levels: list[list[bytes]],
+                    version: int = 2, cube: bool = False, new_header: bool = True) -> bytes:
+    """ATF from ready-made blocks: one list of blocks for every mip level.
+
+    A cube map takes the levels of its six faces one after the other.
+    """
+    mips = len(levels) // (6 if cube else 1)
+    fields = bytes([fmt | (0x80 if cube else 0), width.bit_length() - 1,
+                    height.bit_length() - 1, mips])
+    out = b"ATF" + (bytes([0, 0, 0, 0xFF, version, 0, 0, 0, 0]) if new_header
+                    else bytes([0, 0, 0])) + fields
+    for level in levels:
+        for block in level:
+            out += len(block).to_bytes(4 if new_header else 3, "big") + block
+    return out
+
+
+def etc1_block(first, second=None, tables=(0, 0), flip: bool = False,
+               selectors: bytes = bytes(4)) -> bytes:
+    """One ETC1 block with a colour for each half, 4 bits a channel ("individual")."""
+    second = first if second is None else second
+    colours = bytes((a >> 4) << 4 | b >> 4 for a, b in zip(first, second, strict=True))
+    return colours + bytes([tables[0] << 5 | tables[1] << 2 | int(flip)]) + selectors
+
+
+def pvrtc_block(first, second=None, blend: int = 0) -> bytes:
+    """One opaque PVRTC block: two colours of 5 bits a channel and 32 blend bits."""
+    second = first if second is None else second
+    one = 0x8000 | first[0] << 10 | first[1] << 5 | (first[2] & 0x1E)
+    two = 0x8000 | second[0] << 10 | second[1] << 5 | second[2]
+    return struct.pack("<IHH", blend, one, two)
