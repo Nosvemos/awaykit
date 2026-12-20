@@ -88,9 +88,9 @@ def test_plain_dxt5_blocks():
 
 
 def test_packed_dxt1_blocks_are_put_back_together():
-    """Colours from the picture, choices from the stream; a block whose first
-    colour is the smaller one would have a transparent colour on a graphics
-    card, so it is turned round."""
+    """Colours from the picture, choices from the stream, both as the file has
+    them: a block whose first colour is not the larger one has three colours,
+    here and on a graphics card, so nothing is turned round."""
     ends = np.array([[[0, 0, 0], [31, 0, 0], [9, 9, 9]],          # first colours of three blocks
                      [[31, 63, 31], [0, 0, 31], [9, 9, 9]]])      # their second colours
     rows = bytes([0b00000000, 0b01010101, 0b10101010, 0b11111111])
@@ -101,16 +101,22 @@ def test_packed_dxt1_blocks_are_put_back_together():
     assert what == {"width": 16, "height": 4, "levels": 1, "encoding": "DXT1"}
     blocks = np.frombuffer(data[128:], np.uint8).reshape(4, 8)
     first, second = blocks[:, :2].copy().view("<u2")[:, 0], blocks[:, 2:4].copy().view("<u2")[:, 0]
-    assert first[0] == WHITE and second[0] == BLACK                # turned round
-    assert blocks[0, 4:].tolist() == [0b01010101, 0b00000000, 0b11111111, 0b10101010]
-    assert first[1] == RED and second[1] == BLUE                   # already in order
-    assert blocks[1, 4:].tobytes() == rows
-    assert first[2] == second[2] and not blocks[2, 4:].any()       # one colour: no choice left
+    assert first[0] == BLACK and second[0] == WHITE                # the smaller one first: kept
+    assert first[1] == RED and second[1] == BLUE
+    assert first[2] == second[2] == 9 << 11 | 9 << 5 | 9
+    assert all(block[4:].tobytes() == rows for block in blocks)
     ours = atf.decode(raw)
+    theirs = read_dds(data).astype(int)
+    assert np.abs(theirs[..., :3] - ours[..., :3]).max() <= 1
+    # the fourth colour of a three-colour block is black; a DDS reader also
+    # shows it transparent, which a texture without alpha is not
     assert (ours[..., 3] == 255).all()
-    assert np.abs(read_dds(data).astype(int) - ours).max() <= 1
+    assert (theirs[:3, :, 3] == 255).all() and (theirs[3, 4:8, 3] == 255).all()
+    assert not theirs[3, :4, 3].any() and not theirs[3, 8:, 3].any()
     assert ours[:, 0].tolist() == [[0, 0, 0, 255], [255, 255, 255, 255],
-                                   [85, 85, 85, 255], [170, 170, 170, 255]]
+                                   [127, 127, 127, 255], [0, 0, 0, 255]]
+    assert ours[:, 4].tolist() == [[255, 0, 0, 255], [0, 0, 255, 255],
+                                   [170, 0, 85, 255], [85, 0, 170, 255]]
 
 
 def test_packed_dxt5_blocks_are_put_back_together():

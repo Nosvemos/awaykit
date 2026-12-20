@@ -24,7 +24,13 @@ made for leaves its blocks empty. By format:
 
 The "LZMA + JPEG-XR" forms split every block in two: the per-pixel choices are
 packed with LZMA and the block colours are kept as a small picture, one pixel
-for a block: 5-6-5 bits for DXT, 5-5-5 for the others.
+for a block: 5-6-5 bits for DXT, 5-5-5 for the others. The DXT colours keep
+their order, which says whether a DXT1 block has four colours or three.
+
+A file is not trusted for the sizes it gives: a side is at most 4096 pixels,
+a JPEG-XR picture has to be the size its level needs, and an LZMA stream gets
+no more dictionary than that level can fill. Whatever is wrong with a file
+comes out as an AtfError.
 """
 from __future__ import annotations
 
@@ -42,6 +48,7 @@ ATF_SIG = b"ATF"
 _NEW_HEADER_LEN = 16
 _OLD_HEADER_LEN = 10
 
+_MAX_LOG2 = 12                  # 4096 pixels a side: the largest texture an ATF file holds
 _PLAIN = (0, 1)                 # one JPEG-XR picture a level
 _RAW = (3, 5)                   # plain blocks of every codec
 _ALPHA = (1, 4, 5, 13)          # formats with an alpha channel
@@ -94,6 +101,11 @@ def read_header(d: bytes) -> Header:
     if new and len(d) < _NEW_HEADER_LEN:
         raise AtfError(f"truncated ATF header ({len(d)} bytes)")
     base = 12 if new else 6
+    # The sizes are powers of two. Everything read later is sized from them, so
+    # a file that claims more than the format allows is turned away here.
+    if d[base + 1] > _MAX_LOG2 or d[base + 2] > _MAX_LOG2:
+        raise AtfError(f"the header gives a size of 2^{d[base + 1]} x 2^{d[base + 2]} pixels; "
+                       f"an ATF texture is at most {1 << _MAX_LOG2} pixels a side")
     return Header(format=d[base] & 0x7F, width=1 << d[base + 1], height=1 << d[base + 2],
                   mips=d[base + 3], cube=bool(d[base] & 0x80), version=d[7] if new else 0,
                   offset=base + 4, prefix=4 if new else 3)
@@ -124,6 +136,16 @@ def _levels(d: bytes, head: Header) -> list[list[tuple[int, int]]]:
     return [spans[i:i + size] for i in range(0, len(spans), size)]
 
 
+def _level_blocks(d: bytes, head: Header, levels: list[list[tuple[int, int]]], face: int,
+                  level: int) -> list[bytes]:
+    """The blocks of one mip level of one face: none where the file has no data for it."""
+    index = face * head.mips + level
+    spans = levels[index] if index < len(levels) else []
+    if not any(length for _, length in spans):
+        return []
+    return [d[start:start + length] for start, length in spans]
+
+
 def _level(d: bytes, head: Header, face: int, mip: int | None) -> tuple[list[bytes], int]:
     """The blocks of one mip level of one face, and which level it is.
 
@@ -135,10 +157,9 @@ def _level(d: bytes, head: Header, face: int, mip: int | None) -> tuple[list[byt
     if mip is not None and not 0 <= mip < max(1, head.mips):
         raise AtfError(f"no mip level {mip} (the file has {head.mips})")
     for level in wanted:
-        index = face * head.mips + level
-        spans = levels[index] if index < len(levels) else []
-        if any(length for _, length in spans):
-            return [d[start:start + length] for start, length in spans], level
+        blocks = _level_blocks(d, head, levels, face, level)
+        if blocks:
+            return blocks, level
     if mip is None:
         raise AtfError("the file holds no image data")
     raise AtfError(f"mip level {mip} holds no image data")
@@ -180,20 +201,26 @@ def _codecs(raw: bytes, head: Header) -> list[str]:
 
 
 def _lzma_raw(block: bytes, max_out: int) -> bytes:
-    """Decode an ATF raw-LZMA block: 1 prop byte + 4-byte dict size + stream."""
+    """Decode an ATF raw-LZMA block: 1 prop byte + 4-byte dict size + stream.
+
+    No more than ``max_out`` bytes are read out of it.
+    """
     if len(block) < 5:
         raise AtfError(f"LZMA block too short ({len(block)} bytes)")
     props = block[0]
     if props >= 9 * 5 * 5:
         raise AtfError(f"invalid LZMA properties byte 0x{props:02x}")
-    dict_size = struct.unpack_from("<I", block, 1)[0]
+    # The decoder sets aside as much memory as the dictionary size says, and
+    # the file says it: up to 4 GB. A stream cannot reach back further than
+    # the bytes it has given, so what is read out is all the dictionary it needs.
+    dict_size = min(struct.unpack_from("<I", block, 1)[0], max(max_out, 4096))
     filt = [{"id": lzma.FILTER_LZMA1, "dict_size": dict_size,
              "lc": (props % 45) % 9, "lp": (props % 45) // 9, "pb": props // 45}]
     try:
         dec = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filt)
         return dec.decompress(block[5:], max_out)
-    except (lzma.LZMAError, ValueError) as exc:
-        raise AtfError(f"corrupt LZMA block: {exc}") from exc
+    except (lzma.LZMAError, ValueError, MemoryError) as exc:
+        raise AtfError(f"corrupt LZMA block: {str(exc) or type(exc).__name__}") from exc
 
 
 # The two JPEG-XR pixel formats that pack a pixel into 16 bits: 5 bits a channel,
@@ -204,8 +231,12 @@ _JXR_FORMAT, _JXR_WIDTH, _JXR_IMAGE = 0xBC01, 0xBC80, 0xBCC0
 
 
 def _jxr_tags(block: bytes) -> dict[int, tuple[int, int]]:
-    """The entries of a JPEG-XR container: tag -> (its value, where that is written)."""
-    if block[:4] != b"II\xbc\x01":
+    """The entries of a JPEG-XR container: tag -> (its value, where that is written).
+
+    Nothing comes back for a container that cannot be read, or that has an
+    entry twice: which of the two counts is then anyone's guess.
+    """
+    if block[:3] != b"II\xbc" or block[3:4] not in (b"\0", b"\x01"):
         return {}
     tags = {}
     try:
@@ -213,10 +244,29 @@ def _jxr_tags(block: bytes) -> dict[int, tuple[int, int]]:
         count = struct.unpack_from("<H", block, at)[0]
         for entry in range(at + 2, at + 2 + 12 * count, 12):
             tag, kind, _, value = struct.unpack_from("<HHII", block, entry)
-            tags[tag] = (value & 0xFFFF if kind == 3 else value, entry + 8)
+            if tag in tags:
+                return {}
+            # a 16-bit value may have anything after it; where the picture
+            # starts is read as 32 bits whatever its kind, as the library does
+            tags[tag] = (value & 0xFFFF if kind == 3 and tag != _JXR_IMAGE else value, entry + 8)
     except struct.error:
         return {}
     return tags
+
+
+def _jxr_size(block: bytes) -> tuple[int, int] | None:
+    """Width and height of a JPEG-XR picture, or ``None`` if it has no readable header.
+
+    They are read from the picture itself, not from the container around it:
+    the container repeats them, but the JPEG-XR library goes by the picture's
+    own header and makes an array of that size whatever else the file says.
+    """
+    start = _jxr_tags(block).get(_JXR_IMAGE, (0, 0))[0]
+    if not start or block[start:start + 8] != b"WMPHOTO\0" or len(block) < start + 20:
+        return None
+    size = ">HH" if block[start + 10] & 0x80 else ">II"
+    width, height = struct.unpack_from(size, block, start + 12)
+    return width + 1, height + 1
 
 
 def _jxr_format(block: bytes) -> bytes:
@@ -253,14 +303,40 @@ def _jxr_widened(block: bytes) -> bytes | None:
     return bytes(out)
 
 
-def _jxr_decode(block: bytes) -> np.ndarray:
+def _jxr_decode(block: bytes, width: int, height: int) -> np.ndarray:
+    """A JPEG-XR picture of 8 bits a channel that must be ``width`` x ``height``.
+
+    The size is checked before anything is decoded: the picture states its own,
+    and a file could have a few bytes ask for gigabytes of memory, or put a
+    picture of another size where the header promised this one. It comes back
+    as (height, width) for a grey picture and (height, width, 3 or more) otherwise.
+    """
+    size = _jxr_size(block)
+    if size is None:
+        raise AtfError("corrupt JPEG-XR block: no picture header")
+    if size != (width, height):
+        raise AtfError(f"a JPEG-XR picture is {size[0]}x{size[1]} where the mip level "
+                       f"needs {width}x{height}")
     wider = _jxr_widened(block)
     try:
         if wider is not None:
-            return imagecodecs.jpegxr_decode(wider)[:, :-1]
-        return imagecodecs.jpegxr_decode(block)
+            image = imagecodecs.jpegxr_decode(wider)[:, :-1]
+        else:
+            image = imagecodecs.jpegxr_decode(block)
     except Exception as exc:  # imagecodecs raises its own JpegxrError hierarchy
         raise AtfError(f"corrupt JPEG-XR block: {exc}") from exc
+    if image.dtype != np.uint8:
+        # ATF only has pictures of 8 bits a channel (or 16 bits a pixel, which
+        # come back as 8 a channel); JPEG-XR itself can also hold 16-bit and
+        # floating-point ones
+        raise AtfError(f"a JPEG-XR picture has {image.dtype} values; ATF pictures have "
+                       "8 bits a channel")
+    if image.shape[:2] != (height, width) or image.ndim not in (2, 3) \
+            or (image.ndim == 3 and image.shape[2] < 3):
+        shape = "x".join(map(str, image.shape))
+        raise AtfError(f"a JPEG-XR picture decoded to {shape} values where the mip level "
+                       f"needs {height}x{width} pixels")
+    return image
 
 
 def _block_grid(width: int, height: int) -> tuple[int, int]:
@@ -276,50 +352,20 @@ def _blocks_to_image(px: np.ndarray, width: int, height: int) -> np.ndarray:
     return img.reshape((bh * 4, bw * 4) + tail)[:height, :width]
 
 
-def _check_endpoints(ep: np.ndarray, bw: int, bh: int, what: str) -> None:
-    if ep.shape[0] < 2 * bh or ep.shape[1] < bw:
-        raise AtfError(f"{what} endpoint image {ep.shape[1]}x{ep.shape[0]} too small "
-                       f"for {bw}x{bh} blocks (need {bw}x{2 * bh})")
+def _dxt_colours(jxr_block: bytes, bw: int, bh: int) -> np.ndarray:
+    """The two colours of every DXT block, as the 16-bit 5-6-5 values a block holds.
 
-
-def _decode_dxt1(endpoints: np.ndarray, index_bytes: bytes,
-                 width: int, height: int) -> np.ndarray:
-    """Rebuild an RGB image from DXT1 endpoint planes + colour indices.
-
-    endpoints : (2*bh, bw, 3) uint8 — stacked colour0 / colour1 planes.
-    index_bytes: bw*bh*4 bytes — 4 bytes per block, one per pixel row, 2 bits/pixel.
+    They come back as (2 * bh, bw): the first colours above the second ones.
+    The picture is a 5-6-5 one, which the JPEG-XR library hands over with its
+    values shifted up to 8 bits, so shifting them down again gives exactly
+    what was stored. A picture of another kind is cut down to the same bits: a
+    DXT block has no room for more.
     """
-    bw, bh = _block_grid(width, height)
-    _check_endpoints(endpoints, bw, bh, "colour")
-    if len(index_bytes) < bw * bh * 4:
-        raise AtfError(f"colour index stream too short ({len(index_bytes)} bytes, "
-                       f"need {bw * bh * 4})")
-    c0 = endpoints[:bh, :bw].astype(np.int32)       # (bh, bw, 3)
-    c1 = endpoints[bh:2 * bh, :bw].astype(np.int32)
-    # palette per block: [c0, c1, (2c0+c1)/3, (c0+2c1)/3]
-    pal = np.stack([c0, c1, (2 * c0 + c1) // 3, (c0 + 2 * c1) // 3], axis=2)  # (bh,bw,4,3)
-
-    idx = np.frombuffer(index_bytes, np.uint8, count=bw * bh * 4).reshape(bh, bw, 4)
-    sel = (idx[..., None] >> np.array([0, 2, 4, 6], np.uint8)) & 3   # (bh,bw,4rows,4cols)
-    sel = sel.reshape(bh, bw, 16)                                    # row-major in block
-
-    px = np.take_along_axis(pal, sel[..., None], axis=2)   # (bh, bw, 16, 3)
-    return _blocks_to_image(px, width, height).astype(np.uint8)
-
-
-def _color_endpoints(jxr_block: bytes) -> np.ndarray:
-    """The two colours of every DXT block, as 8-bit red, green and blue."""
-    ep = _jxr_decode(jxr_block)
+    ep = _jxr_decode(jxr_block, bw, 2 * bh)
     if ep.ndim == 2:
         ep = np.repeat(ep[..., None], 3, axis=2)
-    ep = ep[..., :3]
-    if _jxr_format(jxr_block) != _JXR_565:
-        return ep
-    # A 5-6-5 picture comes back with its values shifted up, which leaves white
-    # at 248: spread them over the whole range, as a DXT decoder does.
-    ep = ep.astype(np.int32)
-    return np.stack([(ep[..., 0] >> 3) * 255 // 31, (ep[..., 1] >> 2) * 255 // 63,
-                     (ep[..., 2] >> 3) * 255 // 31], axis=-1)
+    ep = ep.astype(np.uint16)
+    return (ep[..., 0] >> 3) << 11 | (ep[..., 1] >> 2) << 5 | ep[..., 2] >> 3
 
 
 def _strip_index(raw_bytes: bytes, n: int) -> bytes:
@@ -330,6 +376,39 @@ def _strip_index(raw_bytes: bytes, n: int) -> bytes:
     payload always starts at byte 0.
     """
     return raw_bytes[:n]
+
+
+def _choices(block: bytes, count: int, what: str) -> np.ndarray:
+    """The ``count`` bytes of per-pixel choices an LZMA block unpacks to."""
+    data = _strip_index(_lzma_raw(block, count + 16), count)
+    if len(data) < count:
+        raise AtfError(f"{what} index stream too short ({len(data)} bytes, need {count})")
+    return np.frombuffer(data, np.uint8)
+
+
+def _packed_dxt(head: Header, dxt: list[bytes], width: int, height: int) -> np.ndarray:
+    """The DXT blocks of a packed level, put back together as a graphics card takes them.
+
+    One row for a block: 8 bytes of DXT1 (two 5-6-5 colours and 32 choice
+    bits), or 16 of DXT5 (two alpha values and 48 choice bits, then the same
+    8 bytes of colour). Nothing is changed on the way: the order of the two
+    colours is the file's, and in DXT1 it has a meaning (see `_bc1_colors`).
+    """
+    bw, bh = _block_grid(width, height)
+    count = bw * bh
+    out = np.empty((count, 16 if head.alpha else 8), np.uint8)
+    colours = _dxt_colours(dxt[-1], bw, bh).astype("<u2")
+    out[:, -8:-4] = np.stack([colours[:bh].reshape(-1), colours[bh:].reshape(-1)],
+                             axis=1).view(np.uint8)
+    out[:, -4:] = _choices(dxt[-2], count * 4, "colour").reshape(count, 4)
+    if head.alpha:
+        ends = _jxr_decode(dxt[1], bw, 2 * bh)
+        if ends.ndim == 3:
+            ends = ends[..., 0]
+        out[:, 0] = ends[:bh].reshape(-1)
+        out[:, 1] = ends[bh:].reshape(-1)
+        out[:, 2:8] = _choices(dxt[0], count * 6, "alpha").reshape(count, 6)
+    return out
 
 
 def _alpha_palette(a0: np.ndarray, a1: np.ndarray) -> np.ndarray:
@@ -353,25 +432,6 @@ def _alpha_selectors(index6: np.ndarray) -> np.ndarray:
     return ((val[..., None] >> shifts) & np.uint64(7)).astype(np.int64)
 
 
-def _decode_alpha(alpha_ep: np.ndarray, index_bytes: bytes,
-                  width: int, height: int) -> np.ndarray:
-    """BC4-style alpha: 2 endpoints/block + 3-bit indices (6 bytes/block)."""
-    bw, bh = _block_grid(width, height)
-    if alpha_ep.ndim == 3:
-        alpha_ep = alpha_ep[..., 0]
-    _check_endpoints(alpha_ep, bw, bh, "alpha")
-    if len(index_bytes) < bw * bh * 6:
-        raise AtfError(f"alpha index stream too short ({len(index_bytes)} bytes, "
-                       f"need {bw * bh * 6})")
-    a0 = alpha_ep[:bh, :bw].astype(np.int32)          # (bh, bw)
-    a1 = alpha_ep[bh:2 * bh, :bw].astype(np.int32)
-
-    raw = np.frombuffer(index_bytes, np.uint8, count=bw * bh * 6).reshape(bh, bw, 6)
-    sel = _alpha_selectors(raw)                        # (bh, bw, 16)
-    px = np.take_along_axis(_alpha_palette(a0, a1), sel, axis=2)   # (bh, bw, 16)
-    return _blocks_to_image(px, width, height).astype(np.uint8)
-
-
 def _rgb565_planes(c: np.ndarray) -> np.ndarray:
     """uint16 RGB565 array -> (..., 3) int32 RGB888 (x*255//max expansion)."""
     c = c.astype(np.int32)
@@ -381,10 +441,12 @@ def _rgb565_planes(c: np.ndarray) -> np.ndarray:
 
 
 def _bc1_colors(blk: np.ndarray, punchthrough: bool) -> np.ndarray:
-    """(N, 8) uint8 BC1 colour blocks -> (N, 16, 4) int32 RGBA texels.
+    """(N, 8) uint8 BC1 colour blocks -> (N, 16, 4) uint8 RGBA texels.
 
-    With `punchthrough` (plain DXT1) blocks whose colour0 <= colour1 use the
-    3-colour + transparent-black palette; BC2/BC3 colour blocks never do.
+    With `punchthrough` (DXT1) a block whose first colour is not the larger
+    one, as 16-bit values, has three colours and not four: the third is half
+    way between the two, and the fourth is black and transparent. BC2/BC3
+    colour blocks always have four.
     """
     c0 = blk[:, 0].astype(np.uint16) | (blk[:, 1].astype(np.uint16) << 8)
     c1 = blk[:, 2].astype(np.uint16) | (blk[:, 3].astype(np.uint16) << 8)
@@ -398,8 +460,8 @@ def _bc1_colors(blk: np.ndarray, punchthrough: bool) -> np.ndarray:
         pal[three, 3] = 0
     bits = (blk[:, 4].astype(np.uint32) | (blk[:, 5].astype(np.uint32) << 8)
             | (blk[:, 6].astype(np.uint32) << 16) | (blk[:, 7].astype(np.uint32) << 24))
-    sel = ((bits[:, None] >> np.arange(0, 32, 2, dtype=np.uint32)) & 3).astype(np.int64)
-    return np.take_along_axis(pal, sel[..., None], axis=1)            # (N, 16, 4)
+    sel = ((bits[:, None] >> np.arange(0, 32, 2, dtype=np.uint32)) & 3).astype(np.intp)
+    return np.take_along_axis(pal.astype(np.uint8), sel[..., None], axis=1)   # (N, 16, 4)
 
 
 def _raw_blocks(data: bytes, width: int, height: int, block_size: int) -> np.ndarray:
@@ -411,28 +473,49 @@ def _raw_blocks(data: bytes, width: int, height: int, block_size: int) -> np.nda
     return np.frombuffer(data, np.uint8, count=need).reshape(bw * bh, block_size)
 
 
+def _dxt1_pixels(blk: np.ndarray, width: int, height: int) -> np.ndarray:
+    """(N, 8) DXT1/BC1 blocks -> RGBA."""
+    bw, bh = _block_grid(width, height)
+    px = _bc1_colors(blk, punchthrough=True)
+    return np.ascontiguousarray(_blocks_to_image(px.reshape(bh, bw, 16, 4), width, height))
+
+
+def _dxt5_pixels(blk: np.ndarray, width: int, height: int) -> np.ndarray:
+    """(N, 16) DXT5/BC3 blocks, alpha before colour -> RGBA."""
+    bw, bh = _block_grid(width, height)
+    a0 = blk[:, 0].astype(np.int32)
+    a1 = blk[:, 1].astype(np.int32)
+    alpha = np.take_along_axis(_alpha_palette(a0, a1), _alpha_selectors(blk[:, 2:8]), axis=1)
+    px = _bc1_colors(blk[:, 8:16], punchthrough=False)
+    px[..., 3] = alpha
+    return np.ascontiguousarray(_blocks_to_image(px.reshape(bh, bw, 16, 4), width, height))
+
+
 def _decode_dxt1_raw(data: bytes, width: int, height: int) -> np.ndarray:
     """Standard DXT1/BC1 decode (8 bytes per 4x4 block) -> RGBA."""
-    bw, bh = _block_grid(width, height)
-    px = _bc1_colors(_raw_blocks(data, width, height, 8), punchthrough=True)
-    return _blocks_to_image(px.reshape(bh, bw, 16, 4), width, height).astype(np.uint8)
+    return _dxt1_pixels(_raw_blocks(data, width, height, 8), width, height)
 
 
 def _five_bits(image: np.ndarray) -> np.ndarray:
     """The 5-bit values of a JPEG-XR picture that was stored as BGR555."""
     if image.ndim == 2:
         image = np.repeat(image[..., None], 3, axis=2)
-    shift = 8 * image.dtype.itemsize - 5
-    return (image[..., :3] >> shift).astype(np.int32)
+    return (image[..., :3] >> 3).astype(np.int32)
 
 
-def _split_parts(parts: list[bytes], count: int, what: str) -> tuple[bytes, bytes, np.ndarray]:
-    """Unpack the LZMA + LZMA + JPEG-XR form of an ETC1 or PVRTC level."""
+def _split_parts(parts: list[bytes], across: int, down: int,
+                 what: str) -> tuple[bytes, bytes, np.ndarray]:
+    """Unpack the LZMA + LZMA + JPEG-XR form of an ETC1 or PVRTC level.
+
+    The level has ``across`` x ``down`` blocks; its picture of colours is as
+    wide and twice as high, the first colours above the second ones.
+    """
+    count = across * down
     flags = _lzma_raw(parts[0], count + 16)
     choices = _lzma_raw(parts[1], count * 4 + 16)
     if len(flags) < count or len(choices) < count * 4:
         raise AtfError(f"{what} data too short for {count} blocks")
-    return flags, choices, _five_bits(_jxr_decode(parts[2]))
+    return flags, choices, _five_bits(_jxr_decode(parts[2], across, 2 * down))
 
 
 def _opaque(rgb: np.ndarray) -> np.ndarray:
@@ -486,21 +569,14 @@ def _decode_pvrtc(data: bytes, width: int, height: int, alpha: bool) -> np.ndarr
 
 def _decode_dxt5_raw(data: bytes, width: int, height: int) -> np.ndarray:
     """Standard (interleaved) DXT5/BC3 decode: 16 bytes per 4x4 block -> RGBA."""
-    bw, bh = _block_grid(width, height)
-    blk = _raw_blocks(data, width, height, 16)
-    a0 = blk[:, 0].astype(np.int32)
-    a1 = blk[:, 1].astype(np.int32)
-    alpha = np.take_along_axis(_alpha_palette(a0, a1), _alpha_selectors(blk[:, 2:8]), axis=1)
-    px = _bc1_colors(blk[:, 8:16], punchthrough=False)
-    px[..., 3] = alpha
-    return _blocks_to_image(px.reshape(bh, bw, 16, 4), width, height).astype(np.uint8)
+    return _dxt5_pixels(_raw_blocks(data, width, height, 16), width, height)
 
 
-def _decode_plain(block: bytes, alpha: bool) -> np.ndarray:
+def _decode_plain(block: bytes, alpha: bool, width: int, height: int) -> np.ndarray:
     """Formats 0 and 1: the level is one JPEG-XR picture."""
     if not block:
         raise AtfError("the mip level holds no image data")
-    img = _jxr_decode(block)
+    img = _jxr_decode(block, width, height)
     if img.ndim == 2:
         img = np.repeat(img[..., None], 3, axis=2)
     if alpha and img.shape[2] >= 4:
@@ -529,25 +605,26 @@ def _decode_split(head: Header, parts: dict[str, list[bytes]], width: int,
                   height: int) -> np.ndarray:
     """Formats 2, 4, 12 and 13: the first codec the level has, put back together."""
     bw, bh = _block_grid(width, height)
-    n = bw * bh
     dxt = parts["DXT5" if head.alpha else "DXT1"]
     if all(dxt):
-        rgb = _decode_dxt1(_color_endpoints(dxt[-1]),
-                           _strip_index(_lzma_raw(dxt[-2], n * 4 + 16), n * 4), width, height)
-        if not head.alpha:
-            return _opaque(rgb)
-        alpha = _decode_alpha(_jxr_decode(dxt[1]),
-                              _strip_index(_lzma_raw(dxt[0], n * 6 + 16), n * 6),
-                              width, height)
-        return np.dstack([rgb, alpha])
+        blocks = _packed_dxt(head, dxt, width, height)
+        if head.alpha:
+            return _dxt5_pixels(blocks, width, height)
+        rgba = _dxt1_pixels(blocks, width, height)
+        # These formats have no alpha. The fourth colour of a three-colour
+        # block, transparent on a graphics card, is black here; the encoder
+        # never uses it.
+        rgba[..., 3] = 255
+        return rgba
     if all(parts["ETC1"]):
-        count = n * (2 if head.alpha else 1)
-        data = mobile.join_etc1(*_split_parts(parts["ETC1"], count, "ETC1"), count)
+        # with alpha there is a second picture, and its blocks follow the first one's
+        down = bh * (2 if head.alpha else 1)
+        data = mobile.join_etc1(*_split_parts(parts["ETC1"], bw, down, "ETC1"), bw * down)
         return _decode_etc(data, width, height, head.alpha)
     if all(parts["PVRTC"]):
         wide, high = _pvrtc_size(width, height)
         across, down = wide // 4, high // 4
-        data = mobile.join_pvrtc(*_split_parts(parts["PVRTC"], across * down, "PVRTC"),
+        data = mobile.join_pvrtc(*_split_parts(parts["PVRTC"], across, down, "PVRTC"),
                                  across, down, head.alpha)
         return _decode_pvrtc(data, width, height, head.alpha)
     if any(parts["ETC2"]):
@@ -563,13 +640,21 @@ def _decode_face(raw: bytes, head: Header, face: int, mip: int | None) -> np.nda
         raise AtfError(f"unsupported ATF format {head.format} "
                        f"(supported: {', '.join(map(str, FORMAT_NAMES))})")
     level, mip = _level(raw, head, face, mip)
-    width, height = max(1, head.width >> mip), max(1, head.height >> mip)
+    return _decode_level(head, level, max(1, head.width >> mip), max(1, head.height >> mip))
+
+
+def _decode_level(head: Header, level: list[bytes], width: int, height: int) -> np.ndarray:
+    """The blocks of one mip level as (height, width, 4) RGBA."""
     if head.format in _PLAIN:
-        return _decode_plain(level[0], head.alpha)
-    parts = _parts(head, level)
-    if head.format in _RAW:
-        return _decode_raw(head, parts, width, height)
-    return _decode_split(head, parts, width, height)
+        rgba = _decode_plain(level[0], head.alpha, width, height)
+    elif head.format in _RAW:
+        rgba = _decode_raw(head, _parts(head, level), width, height)
+    else:
+        rgba = _decode_split(head, _parts(head, level), width, height)
+    if rgba.shape != (height, width, 4) or rgba.dtype != np.uint8:
+        raise AtfError(f"the mip level decoded to {'x'.join(map(str, rgba.shape))} "
+                       f"{rgba.dtype} values, not to {width}x{height} pixels")
+    return rgba
 
 
 def decode_faces(raw: bytes, mip: int | None = None) -> dict[str, np.ndarray]:
@@ -708,7 +793,8 @@ def atf_to_dds(in_path, out_path, mip: int | None = None) -> dict:
     DXT blocks go into the file as they are, without being decoded; a file
     without them is written as 32-bit pixels. Returns the ``width`` and
     ``height`` of the first level, the number of ``levels`` and the
-    ``encoding`` (``DXT1``, ``DXT5`` or ``BGRA``). See :mod:`awd2gltf.atf.dds`.
+    ``encoding`` (``DXT1``, ``DXT5`` or ``BGRA``). A level that cannot be read
+    is an AtfError and nothing is written. See :mod:`awd2gltf.atf.dds`.
     """
     from pathlib import Path
 

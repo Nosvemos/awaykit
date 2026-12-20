@@ -5,8 +5,6 @@ import pytest
 from awd2gltf import atf as atf_api
 from awd2gltf.atf import blocks, decoder
 from awd2gltf.atf.decoder import (
-    _decode_alpha,
-    _decode_dxt1,
     _decode_dxt5_raw,
     _lzma_raw,
     decode,
@@ -14,6 +12,16 @@ from awd2gltf.atf.decoder import (
 )
 from awd2gltf.errors import AtfError
 from tests import builders as synth
+
+RED565, BLUE565, WHITE565, BLACK565 = 0xF800, 0x001F, 0xFFFF, 0x0000
+ROWS = bytes([0b00000000, 0b01010101, 0b10101010, 0b11111111])     # a row for each choice
+
+
+def _packed_dxt1(ends, choices: bytes, width: int = 4, height: int = 4, fmt: int = 2) -> bytes:
+    """A packed DXT1 file of one level: the 5-6-5 colours of its blocks, the
+    first ones above the second ones, and four bytes of choices a block."""
+    dxt = [synth.lzma_raw_block(choices), synth.jxr_packed(np.asarray(ends), 565)]
+    return synth.atf_blocks_file(fmt, width, height, [dxt + [b""] * 6])
 
 
 def test_parse_header_new_format():
@@ -38,21 +46,6 @@ def test_parse_header_old_format():
 def test_parse_header_bad_signature():
     with pytest.raises(AtfError):
         read_header(b"XYZ" + b"\x00" * 16)
-
-
-def test_decode_dxt1_palette():
-    # one 4x4 block; c0 / c1 plus the two interpolated palette entries
-    c0, c1 = (40, 40, 40), (160, 160, 160)
-    endpoints = np.array([[c0], [c1]], dtype=np.uint8)  # (2, 1, 3)
-    # each row's byte selects pixels 0,1,2,3 -> palette idx 0,1,2,3
-    row = 0b11_10_01_00  # 0xE4
-    index_bytes = bytes([row, row, row, row])
-    rgb = _decode_dxt1(endpoints, index_bytes, 4, 4)
-    assert rgb.shape == (4, 4, 3)
-    assert tuple(rgb[0, 0]) == c0
-    assert tuple(rgb[0, 1]) == c1
-    assert tuple(rgb[0, 2]) == (80, 80, 80)    # (2*c0+c1)/3
-    assert tuple(rgb[0, 3]) == (120, 120, 120)  # (c0+2*c1)/3
 
 
 def test_decode_dxt5_raw_block():
@@ -90,9 +83,6 @@ def test_decode_raw_rgb_format0():
     assert rgba.shape == (8, 8, 4)
     assert (rgba[..., 3] == 255).all()           # format 0 -> opaque
     assert np.allclose(rgba[..., 0], 200, atol=12)
-
-
-RED565, BLUE565, WHITE565, BLACK565 = 0xF800, 0x001F, 0xFFFF, 0x0000
 
 
 def test_decode_raw_dxt5_new_header_uses_ui32_length():
@@ -181,30 +171,25 @@ def test_lzma_block_errors():
 
 def test_decode_dxt1_short_index_stream():
     endpoints = np.zeros((2, 1, 3), np.uint8)
-    with pytest.raises(AtfError, match="index stream too short"):
-        _decode_dxt1(endpoints, b"\x00\x00", 4, 4)
-
-
-def test_decode_dxt1_small_endpoint_image():
-    with pytest.raises(AtfError, match="endpoint image"):
-        _decode_dxt1(np.zeros((1, 1, 3), np.uint8), bytes(4), 4, 4)
+    with pytest.raises(AtfError, match="colour index stream too short"):
+        decode(synth.atf_file(4, 4, endpoints, b"\x00\x00"))
 
 
 def test_decode_dxt1_multi_block_layout():
     # 8x4 image: 2 blocks; distinct colour0 per block, all selectors 0
-    endpoints = np.array([[[10, 20, 30], [200, 100, 0]],
-                          [[0, 0, 0], [0, 0, 0]]], np.uint8)        # (2*bh, bw, 3)
-    rgb = _decode_dxt1(endpoints, bytes(8), 8, 4)
-    assert (rgb[:, :4] == (10, 20, 30)).all()
-    assert (rgb[:, 4:] == (200, 100, 0)).all()
+    endpoints = np.array([[[10, 20, 30], [25, 50, 0]],
+                          [[0, 0, 0], [0, 0, 0]]])                  # (2*bh, bw, 3), 5-6-5 bits
+    rgba = decode(_packed_dxt1(endpoints, bytes(8), 8, 4))
+    assert (rgba[:, :4] == (82, 80, 246, 255)).all()                # 10/31, 20/63, 30/31 of 255
+    assert (rgba[:, 4:] == (205, 202, 0, 255)).all()
 
 
 def test_decode_alpha_both_tables():
     # block 0: a0 > a1 (8-step), block 1: a0 <= a1 (6-step + 0/255)
-    alpha_ep = np.array([[70, 0], [0, 100]], np.uint8)              # (2*bh, bw)
     sel = list(range(8)) * 2
-    bits = sum(s << (3 * i) for i, s in enumerate(sel)).to_bytes(6, "little")
-    a = _decode_alpha(alpha_ep, bits + bits, 8, 4)
+    data = (synth.dxt5_block(70, 0, sel, WHITE565, BLACK565, [0] * 16)
+            + synth.dxt5_block(0, 100, sel, WHITE565, BLACK565, [0] * 16))
+    a = _decode_dxt5_raw(data, 8, 4)[..., 3]
     assert a.shape == (4, 8)
     assert list(a[0, :4]) == [70, 0, 60, 50] and list(a[1, :4]) == [40, 30, 20, 10]
     assert list(a[0, 4:]) == [0, 100, 20, 40] and list(a[1, 4:]) == [60, 80, 0, 255]
@@ -421,7 +406,7 @@ def test_packed_colour_pictures_of_any_width(bits, width):
     assert (decoder._jxr_widened(block) is not None) == (width % 2 == 1)
     shifts = (3, 2 if bits == 565 else 3, 3)
     for _ in range(3):
-        assert np.array_equal(decoder._jxr_decode(block) >> shifts, picture)
+        assert np.array_equal(decoder._jxr_decode(block, width, 4) >> shifts, picture)
 
 
 def test_other_pictures_are_read_as_they_are():
@@ -431,7 +416,7 @@ def test_other_pictures_are_read_as_they_are():
     assert decoder._jxr_widened(block) is None
     assert decoder._jxr_widened(b"not a picture") is None
     assert decoder._jxr_widened(b"II\xbc\x01" + bytes(3)) is None
-    assert np.array_equal(decoder._jxr_decode(block), picture)
+    assert np.array_equal(decoder._jxr_decode(block, 1, 4), picture)
 
 
 def test_a_picture_cut_from_a_larger_one_is_left_alone():
@@ -443,12 +428,57 @@ def test_a_picture_cut_from_a_larger_one_is_left_alone():
 
 def test_packed_dxt_colours_reach_full_white():
     """DXT colours are a 5-6-5 picture: its brightest value is white, not 248."""
-    ends = np.array([[[31, 63, 31]], [[0, 0, 0]]])
-    selectors = bytes([0b00000000, 0b01010101, 0b10101010, 0b11111111])
-    dxt = [synth.lzma_raw_block(selectors), synth.jxr_packed(ends, 565)]
-    rgba = decode(synth.atf_blocks_file(2, 4, 4, [dxt + [b""] * 6]))
+    rgba = decode(_packed_dxt1([[[31, 63, 31]], [[0, 0, 0]]], ROWS))
     assert rgba[:, 0].tolist() == [[255, 255, 255, 255], [0, 0, 0, 255],
                                    [170, 170, 170, 255], [85, 85, 85, 255]]
+
+
+def test_packed_dxt1_block_with_three_colours():
+    """A block whose first colour is not the larger one has three colours: the
+    third is half way between the two. The fourth, transparent black in DXT1,
+    is black: the format has no alpha."""
+    rgba = decode(_packed_dxt1([[[0, 0, 0]], [[31, 63, 31]]], ROWS))
+    assert rgba[:, 0].tolist() == [[0, 0, 0, 255], [255, 255, 255, 255],
+                                   [127, 127, 127, 255], [0, 0, 0, 255]]
+    # the same block stored plain reads the same, but for showing the fourth colour through
+    plain = decode(synth.atf_raw_file(3, 4, 4, synth.dxt1_block(
+        BLACK565, WHITE565, [0] * 4 + [1] * 4 + [2] * 4 + [3] * 4)))
+    assert np.array_equal(plain[..., :3], rgba[..., :3])
+    assert plain[:, 0, 3].tolist() == [255, 255, 255, 0]
+
+
+def test_packed_dxt1_colours_are_compared_as_16_bit_values():
+    """Red is the highest bits: a little of it outweighs all the green and blue."""
+    red, cyan = [1, 0, 0], [0, 63, 31]
+    four = decode(_packed_dxt1([[red], [cyan]], ROWS))             # 0x0800 > 0x07FF
+    three = decode(_packed_dxt1([[cyan], [red]], ROWS))
+    assert four[:, 0, :3].tolist() == [[8, 0, 0], [0, 255, 255], [5, 85, 85], [2, 170, 170]]
+    assert three[:, 0, :3].tolist() == [[0, 255, 255], [8, 0, 0], [4, 127, 127], [0, 0, 0]]
+
+
+def test_packed_dxt1_block_of_one_colour():
+    """Two colours the same are not "larger": three choices give that colour."""
+    rgba = decode(_packed_dxt1([[[9, 9, 9]], [[9, 9, 9]]], ROWS))
+    assert rgba[:, 0, :3].tolist() == [[74, 36, 74]] * 3 + [[0, 0, 0]]
+    assert (rgba[..., 3] == 255).all()
+
+
+def test_lossy_packed_dxt1_has_three_colour_blocks_too():
+    ends = [[[0, 0, 0]], [[31, 63, 31]]]
+    assert np.array_equal(decode(_packed_dxt1(ends, ROWS, fmt=12)), decode(_packed_dxt1(ends, ROWS)))
+
+
+@pytest.mark.parametrize("fmt", [4, 13])
+def test_packed_dxt5_colours_always_have_four(fmt):
+    """The colour half of a DXT5 block has four colours whatever their order."""
+    import imagecodecs
+    alpha = [synth.lzma_raw_block(bytes(6)),
+             imagecodecs.jpegxr_encode(np.array([[200], [10]], np.uint8), level=1.0)]
+    colour = [synth.lzma_raw_block(ROWS), synth.jxr_packed(np.array([[[0, 0, 0]], [[31, 63, 31]]]),
+                                                           565)]
+    rgba = decode(synth.atf_blocks_file(fmt, 4, 4, [alpha + colour + [b""] * 6]))
+    assert rgba[:, 0].tolist() == [[0, 0, 0, 200], [255, 255, 255, 200],
+                                   [85, 85, 85, 200], [170, 170, 170, 200]]
 
 
 def test_smallest_levels_of_a_packed_file():
@@ -503,7 +533,7 @@ def test_packed_etc1_file(monkeypatch, alpha):
     count = 8 * (2 if alpha else 1)
     data = _legal_etc1(np.random.default_rng(5), count)
     picture = (_etc1_colour_picture(data, 4) << 3).astype(np.uint8)
-    monkeypatch.setattr(decoder, "_jxr_decode", lambda block: picture)
+    monkeypatch.setattr(decoder, "_jxr_decode", lambda block, *size: picture)
     etc1 = [synth.lzma_raw_block(data[:, 3].tobytes()),
             synth.lzma_raw_block(data[:, 4:].tobytes()), b"colours"]
     empty = [b""] * ((4 if alpha else 2) + 3)
@@ -576,7 +606,8 @@ def test_packed_pvrtc_file(monkeypatch):
     width, height = 16, 8
     data = np.random.default_rng(13).integers(0, 256, (8, 8), dtype=np.uint8)
     flags, blend, picture = _pvrtc_parts(data, 4, 2)
-    monkeypatch.setattr(decoder, "_jxr_decode", lambda block: (picture << 3).astype(np.uint8))
+    monkeypatch.setattr(decoder, "_jxr_decode",
+                        lambda block, *size: (picture << 3).astype(np.uint8))
     pvrtc = [synth.lzma_raw_block(flags), synth.lzma_raw_block(blend), b"colours"]
     raw = synth.atf_blocks_file(4, width, height, [[b""] * 4 + pvrtc + [b""] * 3])
     assert atf_api.info(raw)["codecs"] == ["PVRTC"]
@@ -587,7 +618,8 @@ def test_packed_pvrtc_file_without_alpha(monkeypatch):
     width, height = 16, 8
     data = _opaque(np.random.default_rng(19).integers(0, 256, (8, 8), dtype=np.uint8))
     flags, blend, picture = _pvrtc_parts(data, 4, 2, alpha=False)
-    monkeypatch.setattr(decoder, "_jxr_decode", lambda block: (picture << 3).astype(np.uint8))
+    monkeypatch.setattr(decoder, "_jxr_decode",
+                        lambda block, *size: (picture << 3).astype(np.uint8))
     pvrtc = [synth.lzma_raw_block(flags), synth.lzma_raw_block(blend), b"colours"]
     raw = synth.atf_blocks_file(2, width, height, [[b""] * 2 + pvrtc + [b""] * 3])
     assert atf_api.info(raw)["codecs"] == ["PVRTC"]
@@ -597,7 +629,8 @@ def test_packed_pvrtc_file_without_alpha(monkeypatch):
 
 
 def test_packed_parts_too_short(monkeypatch):
-    monkeypatch.setattr(decoder, "_jxr_decode", lambda block: np.zeros((2, 1, 3), np.uint8))
+    monkeypatch.setattr(decoder, "_jxr_decode",
+                        lambda block, *size: np.zeros((2, 1, 3), np.uint8))
     etc1 = [synth.lzma_raw_block(b""), synth.lzma_raw_block(bytes(4)), b"colours"]
     with pytest.raises(AtfError, match="ETC1 data too short"):
         decode(synth.atf_blocks_file(2, 4, 4, [[b""] * 5 + etc1]))

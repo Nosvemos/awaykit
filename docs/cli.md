@@ -141,7 +141,9 @@ of the ATF file go into the DDS file as they are, with every mip level, so
 nothing is decoded and encoded again and no quality is lost; a cube map
 becomes a DDS cube map in one file. A file without DXT blocks (plain RGB and
 RGBA, or only ETC and PVRTC data) is decoded and written as 32-bit pixels,
-with its mip levels. With `--mip N` the file holds that level alone.
+with its mip levels. With `--mip N` the file holds that level alone. A file
+with a damaged mip level is not written short of it: the error names the
+level, and `--mip N` still takes out one that is whole.
 
 ```bash
 awd2gltf textures textures/ -o dds/ -f dds        # DXT1/DXT5 with mip levels
