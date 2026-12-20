@@ -23,23 +23,19 @@ def data(folder: str, *patterns: str) -> list[tuple[str, str]]:
 # awd2gltf asks imagecodecs for JPEG XR only. Its other codecs are tens of
 # megabytes of libraries this program never loads, so keep just the modules
 # that reading a JPEG XR image brings in. They are compiled, which hides their
-# imports from PyInstaller: ask a Python what it loaded.
-LOADED = json.loads(subprocess.check_output([
+# imports from PyInstaller: ask a Python what it loaded, and where the package is.
+LOADED, CODEC_FOLDER = json.loads(subprocess.check_output([
     sys.executable, "-c",
-    "import json, sys, imagecodecs; imagecodecs.jpegxr_decode; print(json.dumps(sorted(sys.modules)))",
+    "import json, sys, imagecodecs; imagecodecs.jpegxr_decode; "
+    "print(json.dumps([sorted(sys.modules), imagecodecs.__path__[0]]))",
 ]))
-CODECS = {name.split(".")[1] for name in LOADED if name.startswith("imagecodecs._")}
+# Leaving the others out before the analysis also leaves out the libraries
+# they alone need, which on Linux and macOS are separate files.
+COMPILED = {file.name.split(".")[0] for file in Path(CODEC_FOLDER).iterdir()
+            if file.name.startswith("_") and file.suffix in (".pyd", ".so")}
+UNUSED = sorted(f"imagecodecs.{name}" for name in COMPILED if f"imagecodecs.{name}" not in LOADED)
 # Pillow's AVIF reader is its largest part and nothing here reads AVIF.
-UNUSED = {"PIL._avif"}
-
-
-def wanted(entry) -> bool:
-    name = entry[0].replace("\\", "/").replace("/", ".")
-    if name.split(".cp")[0].removesuffix(".pyd") in UNUSED:
-        return False
-    if not name.startswith("imagecodecs._"):
-        return True
-    return name.split(".")[1] in CODECS
+UNUSED.append("PIL._avif")
 
 
 analysis = Analysis(
@@ -49,12 +45,12 @@ analysis = Analysis(
         *data("web", "**/*"),                      # the page
         *data("blender", "*.py", "importer/*"),    # scripts that Blender runs itself
     ],
-    hiddenimports=[name for name in LOADED if not name.startswith(("_", "cython_runtime"))],
-    excludes=["tkinter", "pytest", "IPython", "matplotlib", "scipy", "pandas", "PyQt5", "PyQt6", "PySide6", "numpy.f2py"],
+    # typing.io and typing.re are names in sys.modules, not modules to be found
+    hiddenimports=[name for name in LOADED if not name.startswith(("_", "cython_runtime", "typing."))],
+    excludes=["tkinter", "pytest", "IPython", "matplotlib", "scipy", "pandas", "PyQt5", "PyQt6", "PySide6", "numpy.f2py",
+              *UNUSED],
     noarchive=False,
 )
-analysis.binaries = [entry for entry in analysis.binaries if wanted(entry)]
-analysis.pure = [entry for entry in analysis.pure if wanted(entry)]
 
 pyz = PYZ(analysis.pure)
 exe = EXE(
