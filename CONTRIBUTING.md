@@ -83,3 +83,8 @@ rule does not fit. Please keep unrelated reformatting out of feature changes.
 2. Tag the commit `v<version>` and publish a GitHub release for it.
 3. `.github/workflows/release.yml` builds the package and publishes it to PyPI
    through trusted publishing (see the setup notes at the top of that file).
+
+`legacy/awd2gltf` is the package that keeps the project's former name on
+PyPI and passes on to awaykit. It has a version of its own and is published
+by hand with the *Release awd2gltf* workflow; it needs a new version only if
+awaykit moves or renames what the old name gave.

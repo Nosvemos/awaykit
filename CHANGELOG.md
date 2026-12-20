@@ -126,8 +126,11 @@ All notable changes to this project are documented here. The format follows
   install and to import is `awaykit`, the command is `awaykit`, the error
   every other error derives from is `AwaykitError`, and the folder the web
   interface writes into is `awaykit-out`. The commands, their options and the
-  rest of the Python API keep their names. Version 1.0.0 stays on PyPI as
-  `awd2gltf`; to move, `pip uninstall awd2gltf` and `pip install awaykit`.
+  rest of the Python API keep their names. To move, `pip uninstall awd2gltf`
+  and `pip install awaykit`. The name `awd2gltf` stays on PyPI: its version
+  2.0.0 installs awaykit and passes the `awd2gltf` command and the old import
+  names on to it, with a warning that says where they went, and keeps
+  `awd2gltf.errors.Awd2GltfError` as a name for `AwaykitError`.
   The web interface does not treat a folder named `awd2gltf-out` as its own
   any more, so one left in a workspace is listed like any other folder.
 - The pictures written beside a `.gltf` or `.obj` file are named after that
