@@ -1,3 +1,4 @@
+import { FolderOpen } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { usePanelRef } from 'react-resizable-panels'
 import { actions } from '@/lib/actions'
@@ -6,6 +7,7 @@ import { useApp, useSettings, type Panels, type ViewDirection } from '@/lib/stor
 import { useThemeClass } from '@/lib/theme'
 import { CommandPalette } from '@/components/CommandPalette'
 import { AboutDialog, BatchDialog, SettingsDialog, ShortcutsDialog } from '@/components/Dialogs'
+import { FolderDialog, TexturePicker } from '@/components/Pickers'
 import { FileBrowser } from '@/components/FileBrowser'
 import { Segmented } from '@/components/kit'
 import { Outliner } from '@/components/Outliner'
@@ -13,6 +15,7 @@ import { Properties } from '@/components/Properties'
 import { StatusBar } from '@/components/StatusBar'
 import { Timeline } from '@/components/Timeline'
 import { Logo, TopBar } from '@/components/TopBar'
+import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { Toaster } from '@/components/ui/sonner'
@@ -42,6 +45,11 @@ function onKey(event: KeyboardEvent) {
   if (control && key === ',') {
     event.preventDefault()
     app.open('settings')
+    return
+  }
+  if (control && key === 'o') {
+    event.preventDefault()
+    actions.openFolder()
     return
   }
   if (control && event.key === 'Enter') {
@@ -93,6 +101,8 @@ function onKey(event: KeyboardEvent) {
       return run(actions.nextShading)
     case 'g':
       return run(() => actions.toggleView('grid'))
+    case 'b':
+      return run(() => actions.toggleView('bones'))
     case 't':
       return run(() => actions.toggleView('turntable'))
     case 'h':
@@ -124,6 +134,31 @@ function Welcome() {
   const listing = useApp((s) => s.listing)
   const server = useApp((s) => s.server)
   const empty = listing !== null && listing.counts.model + listing.counts.texture === 0
+  const recent = useSettings((s) => s.recent).filter((path) => path !== server?.root)
+  const openFolder = useApp((s) => s.openFolder)
+  const folders = server?.switchable && (
+    <div className="mt-5 flex flex-col items-center gap-2">
+      <Button size="sm" onClick={actions.openFolder}>
+        <FolderOpen /> Open a folder…
+      </Button>
+      {recent.length > 0 && (
+        <ul className="mt-1 flex max-w-full flex-col items-center gap-0.5 text-white/60">
+          {recent.slice(0, 4).map((path) => (
+            <li key={path} className="max-w-full">
+              <button
+                title={path}
+                onClick={() => void openFolder(path)}
+                className="block max-w-full truncate rounded-sm px-1.5 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-ring/60"
+                dir="rtl"
+              >
+                <bdi>{path}</bdi>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
   return (
     <div className="viewport-slate grid size-full place-items-center p-8">
       <div className="max-w-md animate-rise text-center text-white/85">
@@ -139,9 +174,16 @@ function Welcome() {
           <>
             <h1 className="mt-4 font-heading text-xl font-semibold">No models or textures here</h1>
             <p className="mt-1.5 text-white/65">
-              <span className="break-all">{server?.root}</span> holds no .awd, .atf, .png or .jpg files. Start the program on another
-              folder: <Kbd>awd2gltf ui path/to/assets</Kbd>
+              <span className="break-all">{server?.root}</span> holds no .awd, .atf, .png or .jpg files.{' '}
+              {server?.switchable ? (
+                'Open the folder that holds your models.'
+              ) : (
+                <>
+                  Start the program on another folder: <Kbd>awd2gltf ui path/to/assets</Kbd>
+                </>
+              )}
             </p>
+            {folders}
           </>
         ) : (
           <>
@@ -163,6 +205,7 @@ function Welcome() {
                 <Kbd>?</Kbd> all shortcuts
               </span>
             </p>
+            {folders}
           </>
         )}
       </div>
@@ -291,6 +334,8 @@ export default function App() {
       <ShortcutsDialog />
       <AboutDialog />
       <BatchDialog />
+      <FolderDialog />
+      <TexturePicker />
       <Toaster position="top-center" offset={44} />
     </TooltipProvider>
   )

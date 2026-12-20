@@ -1,7 +1,9 @@
 import {
+  Bone,
   Box,
   Camera,
   Focus,
+  FolderOpen,
   Image,
   Keyboard,
   Layers,
@@ -53,6 +55,7 @@ export function CommandPalette() {
   const viewer = useApp((s) => s.viewer)
   const hasClips = useApp((s) => s.clips.length > 0)
   const canConvert = useApp((s) => s.info !== null && s.info.type !== 'image')
+  const switchable = useApp((s) => s.server?.switchable ?? false)
   const sort = useSettings((s) => s.sort)
   const setView = useSettings((s) => s.setView)
   const togglePanel = useSettings((s) => s.togglePanel)
@@ -63,6 +66,7 @@ export function CommandPalette() {
     action()
   }
   const commands: { label: string; icon: ReactNode; keys?: string; show?: boolean; run: () => void }[] = [
+    { label: 'Open a folder…', icon: <FolderOpen />, keys: 'Ctrl O', show: switchable, run: () => setDialog('folder') },
     { label: 'Convert the open file', icon: <Sparkles />, keys: 'Ctrl Enter', show: canConvert, run: actions.convert },
     { label: 'Convert every listed file…', icon: <Layers />, keys: 'Ctrl Shift Enter', run: actions.batch },
     { label: 'Frame the model', icon: <Focus />, keys: 'F', show: Boolean(viewer), run: () => viewer?.frame() },
@@ -76,6 +80,7 @@ export function CommandPalette() {
     })),
     { label: 'Show or hide the floor grid', icon: <Shapes />, keys: 'G', show: Boolean(viewer), run: () => actions.toggleView('grid') },
     { label: 'Perspective or orthographic', icon: <Shapes />, keys: '5', show: Boolean(viewer), run: () => actions.toggleView('ortho') },
+    { label: 'Show or hide the skeleton', icon: <Bone />, keys: 'B', show: Boolean(viewer), run: () => actions.toggleView('bones') },
     { label: 'Turntable on or off', icon: <Shapes />, keys: 'T', show: Boolean(viewer), run: () => actions.toggleView('turntable') },
     { label: 'Show or hide the file list', icon: <PanelLeft />, keys: '[', run: () => togglePanel('files') },
     { label: 'Show or hide the outliner and properties', icon: <PanelRight />, keys: ']', run: () => togglePanel('side') },

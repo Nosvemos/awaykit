@@ -21,6 +21,25 @@ export interface ServerState {
   root: string
   output: string
   formats: Format[]
+  /** The texture channels a model can carry, in the converter's order. */
+  channels: string[]
+  /** Whether the page may browse the machine's folders and open another one. */
+  switchable: boolean
+}
+
+export interface Place {
+  name: string
+  path: string
+}
+
+export interface Folder {
+  path: string
+  name: string
+  parent: string | null
+  folders: Place[]
+  /** How many .awd files sit directly in this folder. */
+  models: number
+  places: Place[]
 }
 
 export interface TextureRef {
@@ -74,6 +93,10 @@ export interface ConvertRequest {
   double_sided?: boolean
   unlit?: boolean
   max_texture_size?: number
+  /** A file for a texture channel, or null to leave the channel empty. */
+  texture_overrides?: Record<string, string | null>
+  markers?: string[]
+  exclude?: string[]
 }
 
 export interface ConvertResult {
@@ -97,27 +120,44 @@ async function read<T>(response: Response): Promise<T> {
 const query = (params: Record<string, string | number>) =>
   new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString()
 
+const post = <T>(route: string, body: unknown) =>
+  fetch(route, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then(read<T>)
+
+/** How a preview URL spells the options that are not one plain value. */
+const REPEATED: Record<string, string> = { markers: 'marker', exclude: 'exclude' }
+
 export const api = {
   state: () => fetch('api/state').then(read<ServerState>),
+  /** The folders inside a folder of this machine; the open folder when `path` is empty. */
+  browse: (path: string) => fetch(`api/browse?${query({ path })}`).then(read<Folder>),
+  /** Show another folder. A file path opens its folder and comes back in `select`. */
+  open: (path: string) => post<ServerState & { select: string | null }>('api/open', { path }),
   /** Files of one kind, or of every kind when `kind` is empty. */
   files: (kind: Kind | '', q: string, limit = 2000) =>
     fetch(`api/files?${query({ kind, q, limit })}`).then(read<Listing>),
   info: (path: string, signal?: AbortSignal) =>
     fetch(`api/info?${query({ path })}`, { signal }).then(read<Info>),
-  convert: (body: ConvertRequest) =>
-    fetch('api/convert', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }).then(read<ConvertResult>),
+  convert: (body: ConvertRequest) => post<ConvertResult>('api/convert', body),
   /** The model as a GLB, built with the given conversion options. */
-  previewUrl: (path: string, options: Partial<ConvertRequest> = {}) =>
-    `api/preview?${query({
-      path,
-      ...Object.fromEntries(
-        Object.entries(options).map(([key, value]) => [key, typeof value === 'boolean' ? Number(value) : String(value)]),
-      ),
-    })}`,
+  previewUrl: (path: string, options: Partial<ConvertRequest> = {}) => {
+    const params = new URLSearchParams({ path })
+    for (const [key, value] of Object.entries(options)) {
+      if (key === 'texture_overrides') {
+        for (const [channel, file] of Object.entries(value as Record<string, string | null>)) {
+          params.append(`tex.${channel}`, file ?? '')
+        }
+      } else if (key in REPEATED) {
+        for (const item of value as string[]) params.append(REPEATED[key], item)
+      } else {
+        params.append(key, typeof value === 'boolean' ? String(Number(value)) : String(value))
+      }
+    }
+    return `api/preview?${params}`
+  },
   imageUrl: (path: string) => `api/image?${query({ path })}`,
   downloadUrl: (result: ConvertResult) =>
     result.files.length === 1

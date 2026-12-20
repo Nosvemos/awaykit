@@ -31,6 +31,10 @@ export interface ExportOptions {
   findTextures: boolean
   animations: boolean
   skipHidden: boolean
+  /** Name prefixes of the objects written as empty marker nodes, separated by commas. */
+  markers: string
+  /** Name patterns of the objects left out, separated by commas. */
+  exclude: string
 }
 
 export interface ViewOptions {
@@ -40,6 +44,7 @@ export interface ViewOptions {
   gizmo: boolean
   stats: boolean
   bounds: boolean
+  bones: boolean
   backfaces: boolean
   backdrop: Backdrop
   light: number
@@ -68,6 +73,8 @@ const defaults = {
   format: 'glb' as Format,
   sort: 'name' as 'name' | 'size',
   confirmBatch: true,
+  /** Folders opened lately, newest first. */
+  recent: [] as string[],
   export: {
     scale: 1,
     origin: 'keep',
@@ -78,6 +85,8 @@ const defaults = {
     findTextures: true,
     animations: true,
     skipHidden: true,
+    markers: '',
+    exclude: '',
   } as ExportOptions,
   view: {
     shading: 'textured',
@@ -86,6 +95,7 @@ const defaults = {
     gizmo: true,
     stats: true,
     bounds: false,
+    bones: false,
     backfaces: false,
     backdrop: 'slate',
     light: 1,
@@ -119,8 +129,8 @@ export const useSettings = create<SettingsStore>()(
       setView: (patch) => set((s) => ({ view: { ...s.view, ...patch } })),
       setTexture: (patch) => set((s) => ({ texture: { ...s.texture, ...patch } })),
       togglePanel: (panel) => set((s) => ({ panels: { ...s.panels, [panel]: !s.panels[panel] } })),
-      reset: (part) =>
-        set(part ? { [part]: defaults[part] } : { ...defaults }),
+      // The recent folders are not a preference: a reset keeps them.
+      reset: (part) => set((s) => (part ? { [part]: defaults[part] } : { ...defaults, recent: s.recent })),
     }),
     {
       name: 'awd2gltf.settings',
@@ -155,7 +165,7 @@ export function changedExportOptions(options: ExportOptions): number {
 export interface SceneNode {
   id: string
   name: string
-  kind: 'mesh' | 'group'
+  kind: 'mesh' | 'group' | 'bone' | 'marker'
   depth: number
   parent: string | null
   vertices: number
@@ -205,6 +215,10 @@ interface AppStore {
   size: [number, number, number] | null
   selectedNode: string | null
   hidden: Record<string, true>
+  /** Outliner rows whose open or closed state was flipped by hand. */
+  flipped: Record<string, true>
+  /** Texture files chosen by hand for this model, by channel; null leaves the channel empty. */
+  textures: Record<string, string | null>
   clips: ClipInfo[]
   clip: string | null
   skippedClips: Record<string, true>
@@ -219,7 +233,9 @@ interface AppStore {
   convertError: string | null
   batch: BatchState | null
 
-  dialog: 'settings' | 'shortcuts' | 'palette' | 'batch' | 'about' | null
+  dialog: 'settings' | 'shortcuts' | 'palette' | 'batch' | 'about' | 'folder' | 'texture' | null
+  /** The channel the texture picker is choosing a file for. */
+  picking: string | null
 
   boot: () => Promise<void>
   loadFiles: () => Promise<void>
@@ -229,7 +245,12 @@ interface AppStore {
   step: (delta: number) => void
   patch: (patch: Partial<AppStore>) => void
   toggleHidden: (id: string) => void
+  toggleFlipped: (id: string) => void
   toggleClip: (name: string) => void
+  /** Choose a file for a channel, null for none, or undefined to go back to the found one. */
+  setTexture: (channel: string, file: string | null | undefined) => void
+  pickTexture: (channel: string) => void
+  openFolder: (path: string) => Promise<boolean>
   convert: () => Promise<void>
   runBatch: () => Promise<void>
   stopBatch: () => void
@@ -246,6 +267,8 @@ const sceneReset = {
   size: null,
   selectedNode: null,
   hidden: {},
+  flipped: {},
+  textures: {},
   clips: [],
   clip: null,
   skippedClips: {},
@@ -254,13 +277,27 @@ const sceneReset = {
 }
 
 /** The export options that change how the model looks, as the server names them. */
-export function previewOptions(options: ExportOptions): Partial<ConvertRequest> {
+export function previewOptions(
+  options: ExportOptions,
+  textures: Record<string, string | null> = {},
+): Partial<ConvertRequest> {
   const { animations: _animations, ...rest } = optionsOf(options)
-  return rest
+  return Object.keys(textures).length ? { ...rest, texture_overrides: textures } : rest
 }
 
+/** The names in a comma-separated option. */
+export const nameList = (text: string) =>
+  text
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean)
+
 function optionsOf(options: ExportOptions): Partial<ConvertRequest> {
+  const markers = nameList(options.markers)
+  const exclude = nameList(options.exclude)
   return {
+    ...(markers.length ? { markers } : {}),
+    ...(exclude.length ? { exclude } : {}),
     animations: options.animations,
     textures: options.findTextures,
     scale: options.scale,
@@ -295,18 +332,23 @@ export const useApp = create<AppStore>()((set, get) => ({
   convertError: null,
   batch: null,
   dialog: null,
+  picking: null,
 
   boot: async () => {
     try {
-      set({ server: await api.state(), offline: false })
+      const server = await api.state()
+      set({ server, offline: false })
+      remember(server.root)
     } catch {
       set({ offline: true })
       return
     }
-    const wanted = decodeURIComponent(location.hash.slice(1))
+    const wanted = hashPath()
     if (wanted) set({ kind: extension(wanted) === 'awd' ? 'model' : 'texture' })
     await get().loadFiles()
     if (wanted) get().select(wanted)
+    // A link to another file, or the back button, opens that file.
+    window.addEventListener('hashchange', () => get().select(hashPath() || null))
   },
 
   loadFiles: async () => {
@@ -368,6 +410,44 @@ export const useApp = create<AppStore>()((set, get) => ({
       return { hidden }
     }),
 
+  toggleFlipped: (id) =>
+    set((s) => {
+      const flipped = { ...s.flipped }
+      if (flipped[id]) delete flipped[id]
+      else flipped[id] = true
+      return { flipped }
+    }),
+
+  setTexture: (channel, file) =>
+    set((s) => {
+      const textures = { ...s.textures }
+      if (file === undefined) delete textures[channel]
+      else textures[channel] = file
+      return { textures, result: null }
+    }),
+
+  pickTexture: (channel) => set({ picking: channel, dialog: 'texture' }),
+
+  openFolder: async (path) => {
+    try {
+      const { select, ...server } = await api.open(path)
+      infoRequest?.abort()
+      set({
+        server, offline: false, listing: null, query: '', selected: null, info: null, infoError: null,
+        result: null, convertError: null, batch: get().batch?.running ? get().batch : null, ...sceneReset,
+      })
+      history.replaceState(null, '', location.pathname)
+      remember(server.root)
+      if (select) set({ kind: extension(select) === 'awd' ? 'model' : 'texture' })
+      await get().loadFiles()
+      if (select) get().select(select)
+      return true
+    } catch (error) {
+      toast.error('The folder could not be opened', { description: (error as Error).message })
+      return false
+    }
+  },
+
   toggleClip: (name) =>
     set((s) => {
       const skippedClips = { ...s.skippedClips }
@@ -377,7 +457,7 @@ export const useApp = create<AppStore>()((set, get) => ({
     }),
 
   convert: async () => {
-    const { selected, info, converting, nodes, hidden, skippedClips } = get()
+    const { selected, info, converting, nodes, hidden, skippedClips, textures } = get()
     if (!selected || converting || !info) return
     const settings = useSettings.getState()
     let request: ConvertRequest
@@ -389,6 +469,7 @@ export const useApp = create<AppStore>()((set, get) => ({
         else request.animations = false
       }
       if (settings.export.skipHidden) request.skip_nodes = hiddenNames(nodes, hidden)
+      if (Object.keys(textures).length) request.texture_overrides = textures
     } else if (info.type === 'atf') {
       request = { path: selected, format: 'png' }
     } else {
@@ -468,6 +549,20 @@ export const useApp = create<AppStore>()((set, get) => ({
 
   open: (dialog) => set({ dialog }),
 }))
+
+/** Put a folder at the top of the ones opened lately. */
+function remember(root: string) {
+  const settings = useSettings.getState()
+  settings.set({ recent: [root, ...settings.recent.filter((path) => path !== root)].slice(0, 8) })
+}
+
+function hashPath(): string {
+  try {
+    return decodeURIComponent(location.hash.slice(1))
+  } catch {
+    return ''
+  }
+}
 
 export function sortedFiles(listing: Listing | null, sort: 'name' | 'size') {
   if (!listing) return []

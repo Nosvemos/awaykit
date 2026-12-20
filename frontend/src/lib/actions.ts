@@ -8,6 +8,10 @@ export const actions = {
   convert: () => void useApp.getState().convert(),
   batch: () => useApp.getState().open('batch'),
   refresh: () => void useApp.getState().loadFiles(),
+  openFolder: () => {
+    const app = useApp.getState()
+    if (app.server?.switchable) app.open('folder')
+  },
   focusSearch: () => {
     const settings = useSettings.getState()
     if (!settings.panels.files) settings.togglePanel('files')
@@ -17,7 +21,7 @@ export const actions = {
     const { view, setView } = useSettings.getState()
     setView({ shading: SHADINGS[(SHADINGS.indexOf(view.shading) + 1) % SHADINGS.length] })
   },
-  toggleView: (key: 'grid' | 'axes' | 'gizmo' | 'stats' | 'bounds' | 'backfaces' | 'ortho' | 'turntable') => {
+  toggleView: (key: 'grid' | 'axes' | 'gizmo' | 'stats' | 'bounds' | 'bones' | 'backfaces' | 'ortho' | 'turntable') => {
     const { view, setView } = useSettings.getState()
     setView({ [key]: !view[key] })
   },
