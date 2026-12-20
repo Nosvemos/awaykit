@@ -1,15 +1,15 @@
 # Rendering sprites
 
-`awd2gltf render` turns a 3D model into 2D sprite frames: a camera circles the
+`awaykit render` turns a 3D model into 2D sprite frames: a camera circles the
 model (or the model turns in front of it) and Blender renders one transparent
 PNG per step. That is the classic way to make sprites for 2D and isometric
 games, and a quick way to preview a model.
 
 ```bash
-awd2gltf render ship.awd                                   # 36 frames, 512 px, studio look
-awd2gltf render ship.awd -p away3d --frames 32 --resolution 256
-awd2gltf render ship.awd --animation idle --frames 16 --degrees 0   # animation, fixed view
-awd2gltf render models/ -r -o sprites/ --sheet-columns 8
+awaykit render ship.awd                                   # 36 frames, 512 px, studio look
+awaykit render ship.awd -p away3d --frames 32 --resolution 256
+awaykit render ship.awd --animation idle --frames 16 --degrees 0   # animation, fixed view
+awaykit render models/ -r -o sprites/ --sheet-columns 8
 ```
 
 Blender runs in the background (`--background`), so nothing opens on screen.
@@ -136,8 +136,8 @@ All `convert` texture and scene options (`-t`, `--texture`, `--markers`,
 itself, for a preview, a wiki page or a chat message:
 
 ```bash
-awd2gltf render ship.awd --frames 36 --animated webp --fps 18
-awd2gltf particles explosion.awp --animated gif --matte "#000000"
+awaykit render ship.awd --frames 36 --animated webp --fps 18
+awaykit particles explosion.awp --animated gif --matte "#000000"
 ```
 
 | Format | File             | Good for                                                        |

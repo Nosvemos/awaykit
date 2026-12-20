@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from awd2gltf import blender
-from awd2gltf.blender import Cancelled
-from awd2gltf.server import App, make_server
+from awaykit import blender
+from awaykit.blender import Cancelled
+from awaykit.server import App, make_server
 from tests.builders import atf_raw_file, dxt1_block, quad_file
 
 
@@ -68,9 +68,9 @@ class FakeBlender:
             image.save(folder / name)
             names.append(name)
             if progress:
-                progress(f"[awd2gltf] frame {index}/{job['frames']}")
+                progress(f"[awaykit] frame {index}/{job['frames']}")
         if progress:
-            progress("[awd2gltf] view transform 'Filmic' unavailable")
+            progress("[awaykit] view transform 'Filmic' unavailable")
         (folder / job["raw"]).write_text(json.dumps(
             {"frames": names, "points": {}, "resolution": job["resolution"]}), encoding="utf-8")
 

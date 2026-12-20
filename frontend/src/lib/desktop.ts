@@ -31,11 +31,11 @@ export function listenToDesktop(open: (path: string) => void) {
       .then((path) => path && open(path))
       .catch(() => {})
   // The application says when a path is waiting; one may also have come while the page loaded.
-  window.addEventListener('awd2gltf:open', take)
+  window.addEventListener('awaykit:open', take)
   take()
   // Where the application saves a download itself, it says how that went: a window
   // has no bar of downloads to show it.
-  window.addEventListener('awd2gltf:download', (event) => {
+  window.addEventListener('awaykit:download', (event) => {
     const { path, saved } = (event as CustomEvent<{ path?: string | null; saved?: boolean }>).detail ?? {}
     if (!saved) {
       toast.error(path ? `${baseName(path)} was not saved` : 'The file was not saved', {

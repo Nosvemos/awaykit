@@ -1,8 +1,8 @@
 {
-  "name": "awd2gltf-desktop",
+  "name": "awaykit-desktop",
   "private": true,
   "version": "1.0.0",
-  "description": "The awd2gltf desktop application: the web interface in a window of its own",
+  "description": "The awaykit desktop application: the web interface in a window of its own",
   "license": "MIT",
   "scripts": {
     "tauri": "tauri",

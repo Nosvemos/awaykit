@@ -1,4 +1,4 @@
-//! The part of awd2gltf that reads files: the Python program, started as a
+//! The part of awaykit that reads files: the Python program, started as a
 //! local server that this application shows in its window.
 
 use std::io::{BufRead, BufReader, Read};
@@ -37,27 +37,27 @@ impl Backend {
     }
 }
 
-/// The command that runs awd2gltf, without its arguments.
+/// The command that runs awaykit, without its arguments.
 ///
-/// `AWD2GLTF_BACKEND` names one for testing. An installed application carries
+/// `AWAYKIT_BACKEND` names one for testing. An installed application carries
 /// its own in `bundled`. A development build runs the Python sources of this
-/// checkout; anything else falls back to an `awd2gltf` on `PATH`.
+/// checkout; anything else falls back to an `awaykit` on `PATH`.
 fn program(bundled: Option<&Path>) -> Command {
-    if let Some(custom) = std::env::var_os("AWD2GLTF_BACKEND") {
+    if let Some(custom) = std::env::var_os("AWAYKIT_BACKEND") {
         return Command::new(custom);
     }
-    let name = if cfg!(windows) { "awd2gltf-backend.exe" } else { "awd2gltf-backend" };
+    let name = if cfg!(windows) { "awaykit-backend.exe" } else { "awaykit-backend" };
     if let Some(packed) = bundled.map(|folder| folder.join(name)).filter(|file| file.is_file()) {
         return Command::new(packed);
     }
     if cfg!(debug_assertions) {
         let mut python = Command::new(if cfg!(windows) { "python" } else { "python3" });
         python
-            .args(["-m", "awd2gltf"])
+            .args(["-m", "awaykit"])
             .env("PYTHONPATH", concat!(env!("CARGO_MANIFEST_DIR"), "/../../src"));
         return python;
     }
-    Command::new("awd2gltf")
+    Command::new("awaykit")
 }
 
 /// Our port, or 0 (any free one) when another program keeps it.

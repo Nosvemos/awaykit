@@ -24,8 +24,8 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from tests.builders import AwdBuilder, matrix  # noqa: E402
 
-from awd2gltf.convert import convert  # noqa: E402
-from awd2gltf.render import RenderOptions, render  # noqa: E402
+from awaykit.convert import convert  # noqa: E402
+from awaykit.render import RenderOptions, render  # noqa: E402
 
 DEMO = ROOT / "docs" / "images" / "demo"
 HERO = ROOT / "docs" / "images" / "hero.png"
@@ -97,7 +97,7 @@ def paint_textures(size: int = 512) -> tuple[Image.Image, Image.Image]:
 def build_demo() -> Path:
     DEMO.mkdir(parents=True, exist_ok=True)
     builder = AwdBuilder()
-    builder.metadata("awd2gltf demo", "tools/make_readme_images.py")
+    builder.metadata("awaykit demo", "tools/make_readme_images.py")
     pos, uv, nrm, tri = lathe()
     body = builder.geometry("body", pos.ravel(), tri, uv.ravel(), nrm.ravel())
     fpos, fuv, ftri = fins()

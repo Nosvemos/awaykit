@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from awd2gltf import animated, blender
-from awd2gltf.errors import BlenderError, OptionError
-from awd2gltf.render import (
+from awaykit import animated, blender
+from awaykit.errors import BlenderError, OptionError
+from awaykit.render import (
     PRESETS,
     RenderOptions,
     check_sheet,
@@ -205,7 +205,7 @@ def turntable(monkeypatch):
                         types.SimpleNamespace(world_to_camera_view=None))
     monkeypatch.setitem(sys.modules, "mathutils", types.SimpleNamespace(Vector=_Vector))
     path = Path(blender.__file__).parent / "render_turntable.py"
-    spec = importlib.util.spec_from_file_location("awd2gltf_turntable_under_test", path)
+    spec = importlib.util.spec_from_file_location("awaykit_turntable_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

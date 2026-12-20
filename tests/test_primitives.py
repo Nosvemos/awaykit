@@ -2,8 +2,8 @@
 import numpy as np
 import pytest
 
-from awd2gltf import awd
-from awd2gltf.awd import primitives
+from awaykit import awd
+from awaykit.awd import primitives
 from tests.builders import CAPSULE, CONE, CUBE, CYLINDER, PLANE, SPHERE, TORUS, AwdBuilder
 
 

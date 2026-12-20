@@ -175,10 +175,10 @@ function Welcome() {
             <h1 className="mt-4 font-heading text-xl font-semibold">The server is not answering</h1>
             <p className="mt-1.5 text-white/65">
               {desktop ? (
-                'The part of awd2gltf that reads your files has stopped. Close the application and start it again.'
+                'The part of awaykit that reads your files has stopped. Close the application and start it again.'
               ) : (
                 <>
-                  This page talks to the awd2gltf program on your computer. Start it again with <Kbd>awd2gltf ui</Kbd> and reload.
+                  This page talks to the awaykit program on your computer. Start it again with <Kbd>awaykit ui</Kbd> and reload.
                 </>
               )}
             </p>
@@ -201,7 +201,7 @@ function Welcome() {
                 'Open the folder that holds your models.'
               ) : (
                 <>
-                  Start the program on another folder: <Kbd>awd2gltf ui path/to/assets</Kbd>
+                  Start the program on another folder: <Kbd>awaykit ui path/to/assets</Kbd>
                 </>
               )}
             </p>
@@ -353,7 +353,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    document.title = selected ? `${baseName(selected)} – awd2gltf` : 'awd2gltf'
+    document.title = selected ? `${baseName(selected)} – awaykit` : 'awaykit'
   }, [selected])
 
   return (

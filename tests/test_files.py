@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from awd2gltf import files
-from awd2gltf.convert import convert
-from awd2gltf.files import FileNames, distinct_stems, write_atomic
+from awaykit import files
+from awaykit.convert import convert
+from awaykit.files import FileNames, distinct_stems, write_atomic
 from tests.builders import QUAD_INDICES, QUAD_POSITIONS, QUAD_UVS, AwdBuilder
 
 

@@ -10,8 +10,8 @@ from urllib.parse import quote
 import pytest
 from PIL import Image
 
-from awd2gltf.errors import OptionError
-from awd2gltf.server import App, RequestError, _preview_params, serve
+from awaykit.errors import OptionError
+from awaykit.server import App, RequestError, _preview_params, serve
 from tests.builders import quad_file
 
 
@@ -76,7 +76,7 @@ def test_converted_files_are_not_listed_as_sources(workspace):
     app = App(workspace)
     app.convert(workspace / "textures" / "panel.atf", {})
     assert (app.output / "textures" / "panel.png").is_file()
-    assert all("awd2gltf-out" not in f["path"] for f in app.files()["files"])
+    assert all("awaykit-out" not in f["path"] for f in app.files()["files"])
 
 
 def test_target_mirrors_the_source_folder(workspace, tmp_path):
@@ -133,11 +133,11 @@ def test_preview_params_read_a_query_like_a_request_body():
 
 def test_index_and_state(server, workspace):
     status, page = call(server, "GET", "/")
-    assert status == 200 and b"<title>awd2gltf</title>" in page
+    assert status == 200 and b"<title>awaykit</title>" in page
     status, state = call(server, "GET", "/api/state")
     assert status == 200
     assert state["root"] == str(workspace.resolve())
-    assert state["output"] == str((workspace / "awd2gltf-out").resolve())
+    assert state["output"] == str((workspace / "awaykit-out").resolve())
     assert state["formats"] == ["glb", "gltf", "obj"]
 
 
@@ -292,7 +292,7 @@ def test_convert_to_glb(server, workspace):
     status, result = convert(server, "models/quad.awd")
     assert status == 200
     assert result["files"][0]["path"] == "@out/models/quad.glb"
-    assert result["folder"] == str((workspace / "awd2gltf-out" / "models").resolve())
+    assert result["folder"] == str((workspace / "awaykit-out" / "models").resolve())
     assert result["summary"]["vertices"] == 4 and result["summary"]["animations"] == ["idle"]
     response, body = call(server, "GET", "/api/file?download=1&path=" + quote("@out/models/quad.glb"),
                           raw=True)
@@ -317,13 +317,13 @@ def test_convert_to_obj(server, workspace):
     status, result = convert(server, "models/quad.awd", format="obj")
     assert status == 200
     assert {f["name"] for f in result["files"]} >= {"quad.obj", "quad.mtl"}
-    assert (workspace / "awd2gltf-out" / "models" / "quad" / "quad.obj").is_file()
+    assert (workspace / "awaykit-out" / "models" / "quad" / "quad.obj").is_file()
 
 
 def test_convert_without_animations(server, workspace):
     status, result = convert(server, "models/quad.awd", format="gltf", animations=False)
     assert status == 200 and result["summary"]["animations"] == []
-    document = json.loads((workspace / "awd2gltf-out" / "models" / "quad" / "quad.gltf").read_text())
+    document = json.loads((workspace / "awaykit-out" / "models" / "quad" / "quad.gltf").read_text())
     assert "animations" not in document
 
 
@@ -332,7 +332,7 @@ def test_convert_with_shaping_options(server, workspace):
                              recompute_normals=True, double_sided=True, unlit=True,
                              max_texture_size=2, skip_nodes=[])
     assert status == 200
-    folder = workspace / "awd2gltf-out" / "models" / "quad"
+    folder = workspace / "awaykit-out" / "models" / "quad"
     document = json.loads((folder / "quad.gltf").read_text())
     assert document["extensionsUsed"] == ["KHR_materials_unlit"]
     assert document["materials"][0]["doubleSided"] is True
@@ -351,7 +351,7 @@ def test_convert_atf_to_png(server, workspace):
     assert status == 200
     assert result["files"][0]["path"] == "@out/textures/panel.png"
     assert result["summary"] == {"width": 4, "height": 4}
-    assert Image.open(workspace / "awd2gltf-out" / "textures" / "panel.png").size == (4, 4)
+    assert Image.open(workspace / "awaykit-out" / "textures" / "panel.png").size == (4, 4)
 
 
 @pytest.mark.parametrize(("body", "status"), [
@@ -463,13 +463,13 @@ def test_open_shows_another_folder(server, workspace, tmp_path):
     status, state = call(server, "POST", "/api/open", {"path": str(other)})
     assert status == 200 and state["select"] is None
     assert state["root"] == str(other.resolve())
-    assert state["output"] == str(other.resolve() / "awd2gltf-out")
+    assert state["output"] == str(other.resolve() / "awaykit-out")
     status, listing = call(server, "GET", "/api/files?kind=model")
     assert [f["path"] for f in listing["files"]] == ["ship.awd"]
     assert call(server, "GET", "/api/preview?path=models/quad.awd")[0] == 404
 
     status, result = convert(server, "ship.awd")
-    assert status == 200 and (other / "awd2gltf-out" / "ship.glb").is_file()
+    assert status == 200 and (other / "awaykit-out" / "ship.glb").is_file()
 
 
 def test_open_a_file_opens_its_folder_and_names_the_file(server, workspace, tmp_path):
@@ -515,7 +515,7 @@ def test_convert_with_a_chosen_texture(server, workspace, tmp_path):
     status, result = convert(server, "models/quad.awd", format="gltf",
                              texture_overrides={"diffuse": "textures/green.png"})
     assert status == 200
-    folder = workspace / "awd2gltf-out" / "models" / "quad"
+    folder = workspace / "awaykit-out" / "models" / "quad"
     [texture] = folder.glob("*.png")
     assert Image.open(texture).size == (8, 8)
 
@@ -584,7 +584,7 @@ def test_convert_a_cube_map_writes_its_six_faces(server, workspace):
     assert [item["path"] for item in result["files"]] == [
         f"@out/textures/sky/sky_{name}.png" for name in ("negx", "posx", "negy", "posy",
                                                          "negz", "posz")]
-    out = workspace / "awd2gltf-out" / "textures"
+    out = workspace / "awaykit-out" / "textures"
     assert Image.open(out / "sky" / "sky_posy.png").size == (4, 4)
     # A texture named like one of the faces is another file, not that face.
     (workspace / "textures" / "sky_posy.atf").write_bytes(
@@ -596,7 +596,7 @@ def test_convert_a_cube_map_writes_its_six_faces(server, workspace):
 
 
 def test_convert_atf_to_other_formats(server, workspace):
-    out = workspace / "awd2gltf-out" / "textures"
+    out = workspace / "awaykit-out" / "textures"
     for fmt, name in (("webp", "panel.webp"), ("jpg", "panel.jpg"), ("tga", "panel.tga")):
         status, result = convert(server, "textures/panel.atf", format=fmt, quality=80)
         assert status == 200 and result["files"][0]["path"] == f"@out/textures/{name}"
@@ -719,7 +719,7 @@ def test_effect_frames_are_drawn_as_a_job(server, workspace):
     job = _finished(server, job)
     assert job["state"] == "done" and job["done"] == job["total"] == 4, job
     result = job["result"]
-    out = workspace / "awd2gltf-out" / "fx" / "boom_frames"
+    out = workspace / "awaykit-out" / "fx" / "boom_frames"
     assert result["ref"] == "@out/fx/boom_frames" and result["name"] == "boom"
     assert result["frames"][0] == "@out/fx/boom_frames/boom_0001.png" and len(result["frames"]) == 4
     assert result["sheet"] == "@out/fx/boom_frames/boom_sheet.png" and (out / "boom_sheet.png").is_file()
@@ -743,7 +743,7 @@ def test_effect_frames_are_drawn_as_a_job(server, workspace):
     assert job["result"]["name"] == "b" and job["result"]["sheet"] is None
     # The effects of a pack get a folder of the pack's, clear of others named the same.
     assert job["result"]["ref"] == "@out/fx/pack/b_frames"
-    assert (workspace / "awd2gltf-out" / "fx" / "pack" / "b_frames" / "b_0001.png").is_file()
+    assert (workspace / "awaykit-out" / "fx" / "pack" / "b_frames" / "b_0001.png").is_file()
     job = _finished(server, call(server, "POST", "/api/effect/render", {
         "path": "fx/lonely.awp", "frames": 1, "resolution": 32})[1])
     assert job["warnings"] == ["texture not found: gone.png"]

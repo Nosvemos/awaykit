@@ -7,11 +7,11 @@ import zlib
 import numpy as np
 import pytest
 
-from awd2gltf.awd import parser, read
-from awd2gltf.build import ConvertOptions, build_model
-from awd2gltf.convert import convert
-from awd2gltf.errors import AwdError
-from awd2gltf.gltf import _scrub, _unit, read_glb_json
+from awaykit.awd import parser, read
+from awaykit.build import ConvertOptions, build_model
+from awaykit.convert import convert
+from awaykit.errors import AwdError
+from awaykit.gltf import _scrub, _unit, read_glb_json
 from tests.builders import (
     QUAD_INDICES,
     QUAD_POSITIONS,

@@ -5,10 +5,10 @@ import struct
 import numpy as np
 import pytest
 
-from awd2gltf import awd
-from awd2gltf.build import ConvertOptions, build_model, decompose
-from awd2gltf.convert import convert
-from awd2gltf.errors import Awd2GltfError
+from awaykit import awd
+from awaykit.build import ConvertOptions, build_model, decompose
+from awaykit.convert import convert
+from awaykit.errors import AwaykitError
 from tests.builders import QUAD_INDICES, QUAD_POSITIONS, AwdBuilder, arm_file, matrix
 
 COMPONENTS = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
@@ -154,7 +154,7 @@ def test_animation_options(tmp_path):
     still = model_of(arm_file(), tmp_path, animations=False)
     assert still.animations == [] and len(still.skins) == 1
     assert len(model_of(arm_file(), tmp_path, clips=("wave",)).animations) == 1
-    with pytest.raises(Awd2GltfError, match="no animation named walk"):
+    with pytest.raises(AwaykitError, match="no animation named walk"):
         model_of(arm_file(), tmp_path, clips=("walk",))
 
 

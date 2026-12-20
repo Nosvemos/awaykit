@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from awd2gltf import blender
-from awd2gltf import server as server_module
-from awd2gltf.errors import BlenderError
-from awd2gltf.jobs import CANCELLED, RUNNING
-from awd2gltf.server import App, make_server
+from awaykit import blender
+from awaykit import server as server_module
+from awaykit.errors import BlenderError
+from awaykit.jobs import CANCELLED, RUNNING
+from awaykit.server import App, make_server
 from tests.test_server import call
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
@@ -51,7 +51,7 @@ def test_a_server_can_start_with_no_folder(empty_server, workspace):
     status, opened = call(empty_server, "POST", "/api/open", {"path": str(workspace)})
     assert status == 200
     assert Path(opened["root"]) == workspace
-    assert Path(opened["output"]) == workspace / "awd2gltf-out"
+    assert Path(opened["output"]) == workspace / "awaykit-out"
     status, listing = call(empty_server, "GET", "/api/files?kind=model")
     assert [f["path"] for f in listing["files"]] == ["models/broken.awd", "models/quad.awd"]
 
@@ -73,7 +73,7 @@ def test_reveal_shows_a_file_in_the_file_manager(server, workspace, monkeypatch)
     call(server, "POST", "/api/convert", {"path": "models/quad.awd"})
     status, _ = call(server, "POST", "/api/reveal", {"path": "@out/models"})
     assert status == 200
-    assert shown[-1] == workspace / "awd2gltf-out" / "models"
+    assert shown[-1] == workspace / "awaykit-out" / "models"
 
 
 def test_reveal_refuses_what_it_should_not_show(server, workspace, monkeypatch):
@@ -136,7 +136,7 @@ def test_closing_the_app_stops_a_render(server, fake_blender):
 
 def start(args):
     return subprocess.Popen(
-        [sys.executable, "-m", "awd2gltf", "ui", *args, "--embedded", "--port", "0"],
+        [sys.executable, "-m", "awaykit", "ui", *args, "--embedded", "--port", "0"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env={**os.environ, "PYTHONPATH": SRC})
 
@@ -154,7 +154,7 @@ def test_embedded_server_announces_itself_and_stops_with_its_host():
     process = start([])
     try:
         hello = json.loads(process.stdout.readline())
-        assert set(hello) == {"awd2gltf", "url", "port"}
+        assert set(hello) == {"awaykit", "url", "port"}
         assert hello["url"] == f"http://127.0.0.1:{hello['port']}/"
         status, state = get(hello["port"], "/api/state")
         assert status == 200
@@ -232,7 +232,7 @@ def test_embedded_server_renders_with_blender(workspace):
 
 
 def test_ui_names_a_missing_folder(tmp_path, capsys):
-    from awd2gltf.cli import main
+    from awaykit.cli import main
 
     assert main(["ui", str(tmp_path / "nowhere"), "--no-browser"]) != 0
     assert "no such folder" in capsys.readouterr().err

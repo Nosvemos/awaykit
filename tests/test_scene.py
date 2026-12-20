@@ -7,13 +7,13 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from awd2gltf import awd
-from awd2gltf.build import ConvertOptions, build_model, uv_transform
-from awd2gltf.cli import main
-from awd2gltf.convert import convert
-from awd2gltf.describe import describe
-from awd2gltf.errors import Awd2GltfError
-from awd2gltf.gltf import read_glb_json
+from awaykit import awd
+from awaykit.build import ConvertOptions, build_model, uv_transform
+from awaykit.cli import main
+from awaykit.convert import convert
+from awaykit.describe import describe
+from awaykit.errors import AwaykitError
+from awaykit.gltf import read_glb_json
 from tests.builders import QUAD_INDICES, QUAD_POSITIONS, QUAD_UVS, AwdBuilder, matrix
 
 LOOK_DOWN = [1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 500, 0]     # +Z of the object points down
@@ -109,10 +109,10 @@ def test_lights_reach_the_gltf(tmp_path):
     # a light that shines along +Z in Away3D shines along -Z of its glTF node
     assert "matrix" not in nodes["sun"]            # it needs no turn at all
     assert nodes["lamp"]["matrix"][12:15] == [1.0, 2.0, -3.0]
-    assert nodes["lamp"]["extras"]["awd2gltf_light"] == {
+    assert nodes["lamp"]["extras"]["awaykit_light"] == {
         "diffuse": 1.0, "specular": 0.5, "ambient": 0.0, "ambientColor": [1.0, 1.0, 1.0],
         "castsShadows": True, "radius": 200.0, "fallOff": 600.0}
-    assert "radius" not in nodes["sun"]["extras"]["awd2gltf_light"]
+    assert "radius" not in nodes["sun"]["extras"]["awaykit_light"]
 
 
 def test_a_light_of_an_unknown_kind_is_counted_as_skipped():
@@ -136,8 +136,8 @@ def test_light_pickers_name_the_lights_of_a_material(tmp_path):
     assert scene.light_pickers[picker].light_ids == [lamp, sun, 999]
     gltf = glb_of(builder, tmp_path)
     lit, free = gltf["materials"]
-    assert lit["extras"]["awd2gltf_lights"] == ["lamp", "sun"]
-    assert "awd2gltf_lights" not in free.get("extras", {})
+    assert lit["extras"]["awaykit_lights"] == ["lamp", "sun"]
+    assert "awaykit_lights" not in free.get("extras", {})
 
 
 def test_a_command_puts_a_light_somewhere_else():
@@ -189,7 +189,7 @@ def test_cameras_reach_the_gltf(tmp_path):
     quad(builder)
     gltf = glb_of(builder, tmp_path)
     main_camera, top, side, broken = gltf["cameras"]
-    assert main_camera == {"name": "main", "type": "perspective", "extras": {"awd2gltf_active": True},
+    assert main_camera == {"name": "main", "type": "perspective", "extras": {"awaykit_active": True},
                            "perspective": {"yfov": pytest.approx(np.radians(50.0), abs=1e-6),
                                            "znear": 10.0, "zfar": 5000.0}}
     assert top == {"name": "top", "type": "orthographic",
@@ -235,10 +235,10 @@ def test_texture_projectors_become_named_empties(tmp_path):
     [projector, _blind] = awd.parse(builder.build()).projectors
     assert (projector.texture_id, projector.aspect_ratio, projector.fov) == (slide, 1.5, 40.0)
     nodes = {node["name"]: node for node in glb_of(builder, tmp_path)["nodes"]}
-    assert nodes["beamer"]["extras"]["awd2gltf_projector"] == {
+    assert nodes["beamer"]["extras"]["awaykit_projector"] == {
         "texture": "slide.png", "aspectRatio": 1.5, "fieldOfView": 40.0}
     assert nodes["beamer"]["matrix"][12:15] == [1.0, 2.0, -3.0]
-    assert nodes["blind"]["extras"]["awd2gltf_projector"]["texture"] is None
+    assert nodes["blind"]["extras"]["awaykit_projector"]["texture"] is None
 
 
 # --- sky boxes --------------------------------------------------------------
@@ -286,7 +286,7 @@ def test_sky_box_reaches_every_gltf_form(tmp_path):
     builder.sky_box("", cube)
     quad(builder, materials=[textured(builder)])
     gltf = glb_of(builder, tmp_path)
-    assert gltf["scenes"][0]["extras"]["awd2gltf_skybox"] == {
+    assert gltf["scenes"][0]["extras"]["awaykit_skybox"] == {
         "name": "sky", "textures": [1, 2, 3, 4, 5, 6]}
     assert len(gltf["images"]) == 7 and len(gltf["textures"]) == 7
     convert(tmp_path / "scene.awd", tmp_path / "loose" / "scene.gltf", "gltf")
@@ -333,8 +333,8 @@ def test_blend_mode_reaches_the_gltf(tmp_path):
     scene = awd.parse(builder.build())
     assert [m.blend_mode for m in scene.materials.values()] == ["add", "normal"]
     glow, odd = glb_of(builder, tmp_path)["materials"]
-    assert glow["extras"]["awd2gltf_blend"] == "add"
-    assert "awd2gltf_blend" not in odd.get("extras", {})
+    assert glow["extras"]["awaykit_blend"] == "add"
+    assert "awaykit_blend" not in odd.get("extras", {})
 
 
 def test_methods_a_material_can_show_are_used():
@@ -470,7 +470,7 @@ def test_uv_animations_follow_the_animation_options(tmp_path):
     quad(builder, materials=[textured(builder)])
     builder.uv_clip("scroll", [IDENTITY, (1, 0, 0, 1, 1, 0)])
     assert model_of(builder, tmp_path, animations=False).animations == []
-    with pytest.raises(Awd2GltfError, match=r"no animation named other \(available: scroll\)"):
+    with pytest.raises(AwaykitError, match=r"no animation named other \(available: scroll\)"):
         model_of(builder, tmp_path, clips=["other"])
     assert [a.name for a in model_of(builder, tmp_path, clips=["scroll"]).animations] == ["scroll"]
 

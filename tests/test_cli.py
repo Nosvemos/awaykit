@@ -6,8 +6,8 @@ import sys
 import pytest
 from PIL import Image
 
-from awd2gltf import __version__
-from awd2gltf.cli import main
+from awaykit import __version__
+from awaykit.cli import main
 from tests.builders import arm_file, atf_raw_file, dxt1_block, effect_json, quad_file, text_file
 
 
@@ -26,7 +26,7 @@ def test_version(capsys):
 
 
 def test_module_entry_point():
-    out = subprocess.run([sys.executable, "-m", "awd2gltf", "--help"], capture_output=True,
+    out = subprocess.run([sys.executable, "-m", "awaykit", "--help"], capture_output=True,
                          text=True, check=True, env={"PYTHONPATH": "src", **_env()}).stdout
     for command in ("convert", "render", "particles", "textures", "info", "ui", "doctor"):
         assert command in out
@@ -104,7 +104,7 @@ def test_usage_errors_exit_with_2(argv, capsys):
 @pytest.mark.parametrize("argv", [[], ["--origin", "bottom-left"]])
 def test_render_origin_is_not_the_model_origin(argv):
     """``render --origin`` picks a corner for the marker coordinates."""
-    from awd2gltf.cli import _convert_options, build_parser
+    from awaykit.cli import _convert_options, build_parser
 
     args = build_parser().parse_args(["render", "model.awd", *argv])
     assert _convert_options(args).origin == "keep"
@@ -183,7 +183,7 @@ def test_particles_command_draws_a_part_from_another_height(tmp_path, capsys):
 
 
 def test_render_takes_the_animated_options():
-    from awd2gltf.cli import _render_options, build_parser
+    from awaykit.cli import _render_options, build_parser
 
     options = _render_options(build_parser().parse_args(["render", "model.awd"]))
     assert options.animated is None and options.fps == 12.0 and options.loop
@@ -198,14 +198,14 @@ def test_render_takes_the_animated_options():
 
 def test_doctor_runs(capsys):
     assert main(["doctor"]) in (0, 1)
-    assert "awd2gltf" in capsys.readouterr().out
+    assert "awaykit" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("value", "expected"), [
     ("none", None), ("NONE", None), ("city.exr", "city.exr"), ("sky.exr", "<file>"),
 ])
 def test_render_hdri_option(tmp_path, monkeypatch, value, expected):
-    from awd2gltf.cli import _render_options, build_parser
+    from awaykit.cli import _render_options, build_parser
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sky.exr").write_bytes(b"x")

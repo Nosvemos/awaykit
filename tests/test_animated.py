@@ -2,8 +2,8 @@
 import pytest
 from PIL import Image, ImageDraw, ImageSequence
 
-from awd2gltf import animated
-from awd2gltf.errors import OptionError
+from awaykit import animated
+from awaykit.errors import OptionError
 
 
 def _frames(folder, count=4, size=(24, 16)):

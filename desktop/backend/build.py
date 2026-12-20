@@ -1,10 +1,10 @@
-"""Pack awd2gltf and its Python into ``backend/dist/awd2gltf-backend/``.
+"""Pack awaykit and its Python into ``backend/dist/awaykit-backend/``.
 
     python backend/build.py
 
 The desktop application ships that folder and runs the program in it, so the
 people who install the application need no Python. This needs PyInstaller and
-awd2gltf's own dependencies in the Python that runs it:
+awaykit's own dependencies in the Python that runs it:
 
     pip install pyinstaller numpy Pillow imagecodecs
 """
@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-PROGRAM = HERE / "dist" / "awd2gltf-backend" / ("awd2gltf-backend.exe" if sys.platform == "win32" else "awd2gltf-backend")
+PROGRAM = HERE / "dist" / "awaykit-backend" / ("awaykit-backend.exe" if sys.platform == "win32" else "awaykit-backend")
 
 
 def check() -> None:
@@ -57,7 +57,7 @@ def main() -> None:
     subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
          "--distpath", str(HERE / "dist"), "--workpath", str(HERE / "build"),
-         str(HERE / "awd2gltf-backend.spec")],
+         str(HERE / "awaykit-backend.spec")],
         check=True,
     )
     check()

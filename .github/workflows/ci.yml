@@ -57,7 +57,7 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      # Type-checks and builds into src/awd2gltf/web/.
+      # Type-checks and builds into src/awaykit/web/.
       - name: Build
         run: npm run build
 
@@ -67,7 +67,7 @@ jobs:
         run: npm run check-bundle
 
       - name: Check the page has every file it asks for
-        working-directory: src/awd2gltf/web
+        working-directory: src/awaykit/web
         run: |
           for file in $(grep -o 'assets/[^"]*' index.html); do
             test -s "$file" || { echo "::error::index.html asks for $file, which is missing"; exit 1; }
@@ -104,10 +104,10 @@ jobs:
       # The Blender scripts run inside Blender, where `bpy` exists; here they
       # are only byte-compiled to catch syntax errors.
       - name: Byte-compile the Blender scripts
-        run: python -m compileall -q src/awd2gltf/blender
+        run: python -m compileall -q src/awaykit/blender
 
       - name: Command line smoke test
-        run: awd2gltf --version
+        run: awaykit --version
 
       - name: Run tests
         run: python -m pytest --cov --cov-report=term
@@ -135,8 +135,8 @@ jobs:
           python - <<'PY'
           import glob, zipfile
           names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
-          for needed in ("awd2gltf/web/index.html", "awd2gltf/web/assets/app.js",
-                         "awd2gltf/web/assets/index.css", "awd2gltf/blender/render_turntable.py"):
+          for needed in ("awaykit/web/index.html", "awaykit/web/assets/app.js",
+                         "awaykit/web/assets/index.css", "awaykit/blender/render_turntable.py"):
               assert needed in names, needed
           PY
 

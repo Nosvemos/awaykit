@@ -1,4 +1,4 @@
-// Says whether the page that is committed, in src/awd2gltf/web, is what
+// Says whether the page that is committed, in src/awaykit/web, is what
 // `npm run build` just wrote there. Run it after a build: it fails, naming the
 // files, when a change to the sources was committed without the page it makes.
 //
@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const PAGE = 'src/awd2gltf/web'
+const PAGE = 'src/awaykit/web'
 /** How far a number of the stylesheet with a decimal point may be from the committed one. */
 const GIVE = 1e-5
 

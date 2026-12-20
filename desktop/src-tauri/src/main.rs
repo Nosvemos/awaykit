@@ -1,4 +1,4 @@
-//! The awd2gltf desktop application.
+//! The awaykit desktop application.
 //!
 //! It starts the Python program as a local server (see `backend`), shows the
 //! server's page in one window and gives the page what a browser cannot: the
@@ -79,7 +79,7 @@ fn offer(app: &AppHandle, path: PathBuf) {
         *opened = Some(path);
     }
     if let Some(window) = app.get_webview_window(WINDOW) {
-        let _ = window.eval("window.dispatchEvent(new Event('awd2gltf:open'))");
+        let _ = window.eval("window.dispatchEvent(new Event('awaykit:open'))");
     }
 }
 
@@ -145,7 +145,7 @@ fn save_download(webview: Webview, event: DownloadEvent<'_>) -> bool {
             let path = path.or(kept).map(|path| path.to_string_lossy().into_owned());
             let detail = serde_json::json!({ "path": path, "saved": success });
             let _ = webview.eval(format!(
-                "window.dispatchEvent(new CustomEvent('awd2gltf:download', {{ detail: {detail} }}))"
+                "window.dispatchEvent(new CustomEvent('awaykit:download', {{ detail: {detail} }}))"
             ));
             true
         }
@@ -179,7 +179,7 @@ fn launch(app: AppHandle, start: Option<PathBuf>) {
                 *problem = Some(reason);
             }
             // A starting screen that has not loaded yet asks when it has.
-            let _ = window.eval("window.dispatchEvent(new Event('awd2gltf:failed'))");
+            let _ = window.eval("window.dispatchEvent(new Event('awaykit:failed'))");
         }
     }
 }
@@ -207,7 +207,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![pick_folder, open_external, take_opened, startup_problem])
         .setup(|app| {
             let mut window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
-                .title("awd2gltf")
+                .title("awaykit")
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(760.0, 520.0)
                 .center() // the first time; later it returns to where it was left

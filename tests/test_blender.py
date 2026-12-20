@@ -17,12 +17,12 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from awd2gltf import blender
-from awd2gltf.blender import extension
-from awd2gltf.cli import main
-from awd2gltf.errors import Awd2GltfError, BlenderError, OptionError
-from awd2gltf.jobs import CANCELLED, DONE, FAILED, RUNNING, Busy, Jobs
-from awd2gltf.server import App, RequestError, _render_options
+from awaykit import blender
+from awaykit.blender import extension
+from awaykit.cli import main
+from awaykit.errors import AwaykitError, BlenderError, OptionError
+from awaykit.jobs import CANCELLED, DONE, FAILED, RUNNING, Busy, Jobs
+from awaykit.server import App, RequestError, _render_options
 from tests.builders import quad_file
 from tests.test_server import call
 
@@ -88,7 +88,7 @@ def test_render_job_writes_frames_into_the_output_folder(server, workspace, fake
     assert result["sheet"] == "@out/models/quad_render/quad_sheet.png"
     assert result["points"] is None and result["blend"] is None
     assert "view transform 'Filmic' unavailable" in job["warnings"]
-    folder = workspace / "awd2gltf-out" / "models" / "quad_render"
+    folder = workspace / "awaykit-out" / "models" / "quad_render"
     assert result["folder"] == str(folder)
     assert not list(folder.glob(".*"))           # Blender's frame list is cleaned up
 
@@ -122,7 +122,7 @@ def test_render_job_can_be_cancelled(server, workspace, fake_blender):
     assert status == 200 and stopping["message"] == "stopping"
     job = wait_for(server, job["id"])
     assert job["state"] == CANCELLED and job["result"] is None and job["error"] is None
-    assert not list((workspace / "awd2gltf-out" / "models" / "quad_render").glob("*.png"))
+    assert not list((workspace / "awaykit-out" / "models" / "quad_render").glob("*.png"))
 
     # cancelling again changes nothing; the next render may start
     assert call(server, "POST", "/api/job/cancel", {"id": job["id"]})[1]["state"] == CANCELLED
@@ -194,7 +194,7 @@ def test_unknown_jobs(server):
 def test_archive_of_a_folder_is_for_results_only(server, workspace):
     assert call(server, "GET", "/api/archive?folder=models")[0] == 404
     assert call(server, "GET", "/api/archive?folder=@out/none")[0] == 404
-    (workspace / "awd2gltf-out" / "empty").mkdir(parents=True)
+    (workspace / "awaykit-out" / "empty").mkdir(parents=True)
     assert call(server, "GET", "/api/archive?folder=@out/empty")[0] == 400
     assert call(server, "GET", "/api/archive?folder=@out/../..")[0] == 403
 
@@ -245,7 +245,7 @@ def test_open_in_blender_converts_to_a_temporary_glb(server, fake_blender):
     job = json.loads(Path(cmd[-1]).read_text(encoding="utf-8"))
     (glb,) = map(Path, job["files"])
     assert glb.name == "quad.glb" and glb.read_bytes()[:4] == b"glTF"
-    assert glb.parent == Path(job["work"]) and glb.parent.name.startswith("awd2gltf-")
+    assert glb.parent == Path(job["work"]) and glb.parent.name.startswith("awaykit-")
     shutil.rmtree(job["work"])      # Blender would have done this
 
 
@@ -303,7 +303,7 @@ def test_open_models_leaves_no_folder_behind_when_it_fails(tmp_path, fake_blende
     (tmp_path / "quad.awd").write_bytes(quad_file())
     (tmp_path / "broken.awd").write_bytes(b"this is no model")
     # the second model cannot be converted: the first one's GLB goes with the folder
-    with pytest.raises(Awd2GltfError):
+    with pytest.raises(AwaykitError):
         blender.open_models([tmp_path / "quad.awd", tmp_path / "broken.awd"])
     assert len(made) == 1 and not made[0].exists()
     assert fake_blender.started == []
@@ -326,17 +326,17 @@ def test_start_detached_reports_a_missing_program(tmp_path):
 
 def test_addon_package_holds_the_command_of_this_installation(tmp_path):
     package = extension.build(tmp_path / "packages")
-    assert package.name == f"{extension.ADDON_ID}-{__import__('awd2gltf').__version__}.zip"
+    assert package.name == f"{extension.ADDON_ID}-{__import__('awaykit').__version__}.zip"
     with zipfile.ZipFile(package) as archive:
         assert sorted(archive.namelist()) == ["__init__.py", "blender_manifest.toml",
                                               "command.json", "finish.py"]
         recorded = json.loads(archive.read("command.json"))
         manifest = archive.read("blender_manifest.toml").decode()
         source = archive.read("__init__.py").decode()
-    assert recorded["command"] == [sys.executable, "-m", "awd2gltf"]
-    assert (Path(recorded["pythonpath"]) / "awd2gltf" / "__init__.py").is_file()
-    assert f'version = "{__import__("awd2gltf").__version__}"' in manifest
-    assert 'id = "awd2gltf_importer"' in manifest
+    assert recorded["command"] == [sys.executable, "-m", "awaykit"]
+    assert (Path(recorded["pythonpath"]) / "awaykit" / "__init__.py").is_file()
+    assert f'version = "{__import__("awaykit").__version__}"' in manifest
+    assert 'id = "awaykit_importer"' in manifest
     assert 'bl_idname = "import_scene.awd"' in source
     compile(source, "importer/__init__.py", "exec")            # it is at least valid Python
     assert extension.build(tmp_path / "named.zip") == tmp_path / "named.zip"
@@ -408,7 +408,7 @@ def test_addon_install_from_the_page(server, fake_blender, monkeypatch):
 
 def test_cli_addon_zip_and_install(tmp_path, monkeypatch, capsys):
     assert main(["addon", "zip", "-o", str(tmp_path)]) == 0
-    assert list(tmp_path.glob("awd2gltf_importer-*.zip"))
+    assert list(tmp_path.glob("awaykit_importer-*.zip"))
     assert "Install from Disk" in capsys.readouterr().out
 
     monkeypatch.setattr(extension, "install",
@@ -433,7 +433,7 @@ def test_cli_open_and_doctor(tmp_path, fake_blender, monkeypatch, capsys):
 
 def test_cli_ui_passes_the_blender_option(tmp_path, monkeypatch):
     seen = {}
-    monkeypatch.setattr("awd2gltf.server.serve", lambda **kwargs: seen.update(kwargs))
+    monkeypatch.setattr("awaykit.server.serve", lambda **kwargs: seen.update(kwargs))
     assert main(["ui", str(tmp_path), "--blender", "/apps/blender", "--no-browser"]) == 0
     assert seen["blender_exe"] == "/apps/blender" and seen["open_browser"] is False
 
@@ -465,7 +465,7 @@ def importer(monkeypatch):
     monkeypatch.setitem(sys.modules, "bpy_extras.io_utils",
                         types.SimpleNamespace(ImportHelper=Browser))
     monkeypatch.setitem(sys.modules, "mathutils", types.SimpleNamespace(Vector=_Vector))
-    name = "awd2gltf_importer_under_test"
+    name = "awaykit_importer_under_test"
     folder = Path(extension.__file__).parent / "importer"
     spec = importlib.util.spec_from_file_location(name, folder / "__init__.py",
                                                   submodule_search_locations=[str(folder)])
@@ -610,7 +610,7 @@ def finish_step(monkeypatch):
     import types
     monkeypatch.setitem(sys.modules, "mathutils", types.SimpleNamespace(Vector=_Vector))
     path = Path(extension.__file__).parent / "importer" / "finish.py"
-    spec = importlib.util.spec_from_file_location("awd2gltf_finish_under_test", path)
+    spec = importlib.util.spec_from_file_location("awaykit_finish_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -632,16 +632,16 @@ def test_light_strengths_match_what_blender_measures(finish_step):
 
 def test_finish_sets_up_lights_and_the_active_camera(finish_step):
     sun = _Object("LIGHT", data=_Data("SUN"),
-                  awd2gltf_light={"diffuse": 1.5, "specular": 0.75, "castsShadows": True})
+                  awaykit_light={"diffuse": 1.5, "specular": 0.75, "castsShadows": True})
     lamp = _Object("LIGHT", at=(0, 0, 4), data=_Data("POINT"),
-                   awd2gltf_light={"diffuse": 2.0, "radius": 3.0})
-    spot = _Object("LIGHT", data=_Data("SPOT", energy=7.0), awd2gltf_light={"diffuse": 1.0})
+                   awaykit_light={"diffuse": 2.0, "radius": 3.0})
+    spot = _Object("LIGHT", data=_Data("SPOT", energy=7.0), awaykit_light={"diffuse": 1.0})
     foreign = _Object("LIGHT", data=_Data("SUN", energy=3.0))      # not from an AWD file
-    old = _Object("LIGHT", data=_Data("SUN", energy=3.0), awd2gltf_light={"specular": 1.0})
-    dark = _Object("LIGHT", data=_Data("SUN"), awd2gltf_light={"diffuse": 0.0})
+    old = _Object("LIGHT", data=_Data("SUN", energy=3.0), awaykit_light={"specular": 1.0})
+    dark = _Object("LIGHT", data=_Data("SUN"), awaykit_light={"diffuse": 0.0})
     mesh = _Object("MESH", at=(0, 0, 0))
     idle = _Object("CAMERA", data=_Data())
-    active = _Object("CAMERA", data=_Data(awd2gltf_active=True))
+    active = _Object("CAMERA", data=_Data(awaykit_active=True))
     scene = type("Scene", (), {"camera": None})()
     finish_step.finish(scene, [sun, lamp, spot, foreign, old, dark, mesh, idle, active])
     assert sun.data.energy == pytest.approx(1.5 * math.pi)
@@ -653,7 +653,7 @@ def test_finish_sets_up_lights_and_the_active_camera(finish_step):
     assert dark.data.energy == 0.0 and dark.data.specular_factor == 0.0
     assert scene.camera is active
 
-    other = _Object("CAMERA", data=_Data(awd2gltf_active=True))
+    other = _Object("CAMERA", data=_Data(awaykit_active=True))
     finish_step.finish(scene, [other])                     # the scene keeps the camera it has
     assert scene.camera is active
     finish_step.finish(scene, [other], take_camera=True)
@@ -661,8 +661,8 @@ def test_finish_sets_up_lights_and_the_active_camera(finish_step):
 
 
 def test_a_light_without_a_model_is_matched_at_its_radius(finish_step):
-    lamp = _Object("LIGHT", data=_Data("POINT"), awd2gltf_light={"diffuse": 1.0, "radius": 5.0})
-    bare = _Object("LIGHT", data=_Data("POINT"), awd2gltf_light={"diffuse": 1.0})
+    lamp = _Object("LIGHT", data=_Data("POINT"), awaykit_light={"diffuse": 1.0, "radius": 5.0})
+    bare = _Object("LIGHT", data=_Data("POINT"), awaykit_light={"diffuse": 1.0})
     assert finish_step.centre_of([lamp, bare]) is None
     finish_step.finish(type("Scene", (), {"camera": None})(), [lamp, bare])
     assert lamp.data.energy == pytest.approx(4 * math.pi ** 2 * 25.0)
@@ -728,7 +728,7 @@ def _png(pixels) -> bytes:
 
 
 def _sky_scene(tmp_path, form="glb"):
-    from awd2gltf.convert import convert
+    from awaykit.convert import convert
     from tests.builders import QUAD_INDICES, QUAD_POSITIONS, QUAD_UVS, AwdBuilder
     builder = AwdBuilder()
     builder.sky_box("heaven", builder.cube_texture("sky", images=[_png(f) for f in _sky_faces()]))
@@ -792,8 +792,8 @@ def test_files_without_a_sky_box(finish_step, tmp_path):
 
 
 def test_sky_box_of_a_file_with_webp_textures(finish_step, tmp_path):
-    from awd2gltf.build import ConvertOptions
-    from awd2gltf.convert import convert
+    from awaykit.build import ConvertOptions
+    from awaykit.convert import convert
     source = _sky_scene(tmp_path).parent.parent / "scene.awd"
     convert(source, tmp_path / "small.glb", options=ConvertOptions(texture_format="webp"))
     name, pictures = finish_step.sky_images(tmp_path / "small.glb")

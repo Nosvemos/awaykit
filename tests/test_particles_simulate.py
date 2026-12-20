@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from awd2gltf.errors import OptionError
-from awd2gltf.particles import awp
-from awd2gltf.particles import simulate as fxr
+from awaykit.errors import OptionError
+from awaykit.particles import awp
+from awaykit.particles import simulate as fxr
 from tests.builders import effect_document, effect_layer, effect_node
 
 

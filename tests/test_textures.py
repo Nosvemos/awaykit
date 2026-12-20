@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from awd2gltf import textures as tex
-from awd2gltf.errors import AtfError, OptionError
+from awaykit import textures as tex
+from awaykit.errors import AtfError, OptionError
 
 
 def _image(path, size=(4, 4), color=(255, 255, 255)):

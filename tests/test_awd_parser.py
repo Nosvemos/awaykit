@@ -4,8 +4,8 @@ import struct
 import numpy as np
 import pytest
 
-from awd2gltf import awd
-from awd2gltf.errors import AwdError
+from awaykit import awd
+from awaykit.errors import AwdError
 from tests.builders import QUAD_INDICES, QUAD_POSITIONS, QUAD_UVS, AwdBuilder, matrix, quad_file
 
 
