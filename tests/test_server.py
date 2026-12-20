@@ -401,3 +401,156 @@ def test_post_to_an_unknown_route(server):
 def test_serve_needs_an_existing_folder(tmp_path):
     with pytest.raises(OptionError, match="no such folder"):
         serve(root=tmp_path / "missing", open_browser=False)
+
+
+# --- opening another folder ----------------------------------------------------
+
+def test_state_names_the_channels_and_whether_folders_can_be_opened(server, workspace):
+    status, state = call(server, "GET", "/api/state")
+    assert status == 200 and state["switchable"] is True
+    assert state["channels"][0] == "diffuse" and "normal" in state["channels"]
+    assert App(workspace, switchable=False).state()["switchable"] is False
+
+
+def test_browse_lists_the_folders_of_a_folder(server, workspace):
+    (workspace / ".hidden").mkdir()
+    (workspace / "node_modules").mkdir()
+    status, here = call(server, "GET", "/api/browse")
+    assert status == 200
+    assert here["path"] == str(workspace.resolve()) and here["name"] == "assets"
+    assert here["parent"] == str(workspace.resolve().parent)
+    assert [f["name"] for f in here["folders"]] == ["models", "textures"]
+    assert here["models"] == 0
+    assert here["places"][0]["name"] == "Home"
+
+    status, models = call(server, "GET", "/api/browse?path=" + quote(here["folders"][0]["path"]))
+    assert status == 200 and models["models"] == 2 and models["folders"] == []
+
+
+@pytest.mark.parametrize("path, status", [
+    ("models", 400),                       # not absolute
+    ("{root}/nowhere", 404),
+    ("{root}/notes.txt", 404),             # a file, not a folder
+])
+def test_browse_refuses_what_is_not_a_folder(server, workspace, path, status):
+    path = path.format(root=workspace.as_posix())
+    assert call(server, "GET", "/api/browse?path=" + quote(path))[0] == status
+
+
+def test_open_shows_another_folder(server, workspace, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "ship.awd").write_bytes(quad_file("ship"))
+    assert call(server, "GET", "/api/preview?path=models/quad.awd")[0] == 200
+
+    status, state = call(server, "POST", "/api/open", {"path": str(other)})
+    assert status == 200 and state["select"] is None
+    assert state["root"] == str(other.resolve())
+    assert state["output"] == str(other.resolve() / "awd2gltf-out")
+    status, listing = call(server, "GET", "/api/files?kind=model")
+    assert [f["path"] for f in listing["files"]] == ["ship.awd"]
+    assert call(server, "GET", "/api/preview?path=models/quad.awd")[0] == 404
+
+    status, result = convert(server, "ship.awd")
+    assert status == 200 and (other / "awd2gltf-out" / "ship.glb").is_file()
+
+
+def test_open_a_file_opens_its_folder_and_names_the_file(server, workspace, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "ship.awd").write_bytes(quad_file("ship"))
+    status, state = call(server, "POST", "/api/open", {"path": str(other / "ship.awd")})
+    assert status == 200 and state["root"] == str(other.resolve()) and state["select"] == "ship.awd"
+
+
+def test_open_keeps_an_output_folder_given_at_the_start(workspace, tmp_path):
+    out = tmp_path / "out"
+    app = App(workspace, out)
+    app.open(str(workspace / "models"))
+    assert app.root == (workspace / "models").resolve() and app.output == out.resolve()
+
+
+@pytest.mark.parametrize("body, status", [
+    ({}, 400),
+    ({"path": 3}, 400),
+    ({"path": "models"}, 400),
+    ({"path": "{root}/nowhere"}, 404),
+])
+def test_open_rejects_bad_requests(server, workspace, body, status):
+    body = {k: v.format(root=workspace.as_posix()) if isinstance(v, str) else v for k, v in body.items()}
+    assert call(server, "POST", "/api/open", body)[0] == status
+
+
+def test_a_server_others_can_reach_shows_one_folder_only(workspace, tmp_path):
+    app = App(workspace, switchable=False)
+    for action in (lambda: app.browse(""), lambda: app.open(str(tmp_path))):
+        with pytest.raises(RequestError) as refused:
+            action()
+        assert refused.value.status == 403
+    with pytest.raises(RequestError):
+        app.texture(str(tmp_path / "secret.txt"))
+
+
+# --- textures chosen by hand, markers and objects left out ------------------------
+
+def test_convert_with_a_chosen_texture(server, workspace, tmp_path):
+    Image.new("RGB", (8, 8), (10, 200, 10)).save(workspace / "textures" / "green.png")
+    status, result = convert(server, "models/quad.awd", format="gltf",
+                             texture_overrides={"diffuse": "textures/green.png"})
+    assert status == 200
+    folder = workspace / "awd2gltf-out" / "models" / "quad"
+    [texture] = folder.glob("*.png")
+    assert Image.open(texture).size == (8, 8)
+
+    # a file anywhere on the machine, while the page may open any folder
+    Image.new("RGB", (16, 16), (10, 10, 200)).save(tmp_path / "blue.png")
+    status, result = convert(server, "models/quad.awd", format="gltf",
+                             texture_overrides={"color": str(tmp_path / "blue.png")})
+    assert status == 200 and Image.open(texture).size == (16, 16)
+
+    status, result = convert(server, "models/quad.awd", texture_overrides={"diffuse": None})
+    assert status == 200 and result["summary"]["textures"] == 0
+
+
+@pytest.mark.parametrize("chosen, status", [
+    ("diffuse", 400),
+    ({"diffuse": 3}, 400),
+    ({"shine": "textures/panel.atf"}, 400),
+    ({"diffuse": "textures/nothing.png"}, 404),
+    ({"diffuse": "notes.txt"}, 400),
+])
+def test_convert_rejects_bad_texture_choices(server, chosen, status):
+    assert convert(server, "models/quad.awd", texture_overrides=chosen)[0] == status
+
+
+def test_preview_takes_chosen_textures_markers_and_exclusions(server, workspace):
+    def preview(query=""):
+        status, data = call(server, "GET", "/api/preview?path=models/quad.awd" + query)
+        assert status == 200
+        return glb_json(data)
+
+    assert len(preview().get("images", [])) == 1
+    assert "images" not in preview("&tex.diffuse=")
+    assert len(preview("&tex.diffuse=textures/panel.atf")["images"]) == 1
+    assert call(server, "GET", "/api/preview?path=models/quad.awd&tex.shine=x.png")[0] == 400
+
+    marked = preview("&marker=qu")
+    [node] = [n for n in marked["nodes"] if n.get("name") == "quad"]
+    assert "mesh" not in node and node["extras"] == {"marker": True}
+    assert "meshes" not in preview("&exclude=qu*&exclude=other")
+
+
+def test_preview_params_read_repeated_names_and_texture_choices():
+    assert _preview_params({"tex.diffuse": "a.png", "tex.normal": ""},
+                           {"marker": ["gun_", ""], "exclude": ["*_shadow", "hull"]}) == {
+        "markers": ["gun_"], "exclude": ["*_shadow", "hull"],
+        "texture_overrides": {"diffuse": "a.png", "normal": None},
+    }
+
+
+def test_a_chosen_texture_that_changes_makes_a_new_preview(workspace):
+    app = App(workspace)
+    source = workspace / "models" / "quad.awd"
+    chosen = {"texture_overrides": {"diffuse": "textures/panel.atf"}}
+    first = app.preview(source, chosen)
+    assert app.preview(source, chosen) is first and app.preview(source) is not first

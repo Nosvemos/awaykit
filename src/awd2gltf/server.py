@@ -6,7 +6,10 @@ inside the root unless told otherwise, mirroring the root's folder layout.
 
 Only the standard library is used. The server is meant for the local machine:
 it rejects foreign ``Host`` headers (DNS rebinding), cross-origin writes and
-any path outside the root and output folders.
+any path outside the root and output folders. While it listens on the local
+machine only, the page may also browse the machine's folders and open another
+one as the root; a server bound to a network address keeps the folder it was
+started with.
 """
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import string
 import tempfile
 import threading
 import time
@@ -21,6 +25,7 @@ import traceback
 import webbrowser
 import zipfile
 from collections import OrderedDict
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -41,6 +46,7 @@ PREVIEW_CACHE_BYTES = 256 << 20
 LISTED = {".awd": "model", ".atf": "texture", ".png": "texture", ".jpg": "texture",
           ".jpeg": "texture"}
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv"}
+PLACES = ("Desktop", "Documents", "Downloads")
 OUT_PREFIX = "@out/"
 ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
                ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png"}
@@ -56,10 +62,13 @@ class App:
     """State shared by every request: the folders and two small caches."""
 
     def __init__(self, root: Path, output: Path | None = None,
-                 texture_dirs: list[Path] | None = None):
+                 texture_dirs: list[Path] | None = None, *, switchable: bool = True):
         self.root = root.resolve()
+        self.fixed_output = output is not None
         self.output = (output or self.root / "awd2gltf-out").resolve()
         self.texture_dirs = [d.resolve() for d in texture_dirs or ()]
+        #: whether the page may browse folders and open another one as the root
+        self.switchable = switchable
         self.lock = threading.Lock()
         self.preview_lock = threading.Lock()
         self._listing: tuple[float, list[dict]] | None = None
@@ -93,6 +102,76 @@ class App:
             return path.relative_to(self.root).as_posix()
         return None
 
+    def texture(self, ref: str) -> Path:
+        """An image file chosen for a texture channel.
+
+        A path inside the served folders, or any image on the machine while
+        the page may open folders anyway.
+        """
+        if not isinstance(ref, str) or not ref or "\0" in ref:
+            raise RequestError(400, "missing texture path")
+        path = Path(ref) if self.switchable and Path(ref).is_absolute() else self.resolve(ref)
+        if path.suffix.lower() not in tex.IMAGE_EXTENSIONS:
+            raise OptionError(f"not an image file: {ref}")
+        if not path.is_file():
+            raise RequestError(404, f"no such file: {ref}")
+        return path
+
+    def state(self) -> dict:
+        return {"version": __version__, "root": str(self.root), "output": str(self.output),
+                "formats": list(FORMATS), "channels": list(tex.CHANNELS),
+                "switchable": self.switchable}
+
+    # folders ----------------------------------------------------------------
+    def _need_switchable(self) -> None:
+        if not self.switchable:
+            raise RequestError(403, "this server shows one folder only")
+
+    def browse(self, path: str = "") -> dict:
+        """The folders inside ``path`` (the root when empty), for the folder picker."""
+        self._need_switchable()
+        folder = _folder(path) if path else self.root
+        folders: list[dict] = []
+        models = 0
+        try:
+            with os.scandir(folder) as entries:
+                for entry in sorted(entries, key=lambda e: e.name.lower()):
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        continue
+                    if not is_dir:
+                        models += entry.name.lower().endswith(".awd")
+                    elif not entry.name.startswith((".", "$")) and entry.name not in SKIP_DIRS:
+                        folders.append({"name": entry.name, "path": entry.path})
+        except OSError as exc:
+            raise RequestError(403, f"cannot read {folder}: {exc.strerror or exc}") from None
+        parent = folder.parent
+        return {"path": str(folder), "name": folder.name or str(folder),
+                "parent": None if parent == folder else str(parent),
+                "folders": folders, "models": models, "places": _places()}
+
+    def open(self, path: str) -> dict:
+        """Serve another folder. A file opens its folder and is named in ``select``."""
+        self._need_switchable()
+        if not isinstance(path, str) or not path or "\0" in path:
+            raise RequestError(400, "missing path")
+        target = Path(path).expanduser()
+        if not target.is_absolute():
+            raise RequestError(400, "give the full path of a folder")
+        select = None
+        if target.is_file():
+            select, target = target.name, target.parent
+        root = _folder(str(target))
+        with self.lock:
+            self.root = root
+            if not self.fixed_output:
+                self.output = root / "awd2gltf-out"
+            self._listing = None
+        with self.preview_lock:
+            self._previews.clear()
+        return {**self.state(), "select": select}
+
     def search_dirs(self, source: Path) -> list[Path]:
         dirs = [*self.texture_dirs]
         for candidate in (self.root / "textures", self.root):
@@ -107,8 +186,9 @@ class App:
         with self.lock:
             if self._listing is not None and now - self._listing[0] < LISTING_TTL:
                 return self._listing[1]
+            root = self.root
         out: list[dict] = []
-        stack = [(str(self.root), "")]
+        stack = [(str(root), "")]
         while stack and len(out) < MAX_FILES:
             folder, rel = stack.pop()
             try:
@@ -134,7 +214,8 @@ class App:
                 out.append({"path": rel + entry.name, "kind": kind, "size": size})
             stack.extend(reversed(subdirs))
         with self.lock:
-            self._listing = (time.monotonic(), out)
+            if root == self.root:   # the folder may have been switched meanwhile
+                self._listing = (time.monotonic(), out)
         return out
 
     def files(self, kind: str = "", query: str = "", limit: int = 500) -> dict:
@@ -170,9 +251,11 @@ class App:
         from .build import build_model
         from .gltf import write_glb
 
-        options = _options(params or {}, self.search_dirs(source))
+        options = _options(params or {}, self.search_dirs(source), self.texture)
         stat = source.stat()
-        key = (str(source), stat.st_mtime_ns, stat.st_size,
+        chosen = tuple(sorted((channel, str(path), path.stat().st_mtime_ns if path else 0)
+                              for channel, path in options.texture_overrides.items()))
+        key = (str(source), stat.st_mtime_ns, stat.st_size, chosen,
                tuple(getattr(options, name) for name in PREVIEW_OPTIONS))
         with self.preview_lock:
             if key in self._previews:
@@ -219,7 +302,7 @@ class App:
             raise OptionError(f"format must be one of {', '.join(FORMATS)}")
         from .convert import convert
 
-        options = _options(params, self.search_dirs(source))
+        options = _options(params, self.search_dirs(source), self.texture)
         result = convert(source, self.target(source, fmt), fmt, options)
         summary = result.summary()
         facts = {key: summary[key] for key in ("meshes", "vertices", "triangles", "materials")}
@@ -246,8 +329,38 @@ class App:
 
 # --- HTTP -------------------------------------------------------------------
 
-def _options(params: dict, texture_dirs: list[Path]) -> ConvertOptions:
-    """The conversion options of a request body, checked for type."""
+def _folder(path: str) -> Path:
+    """An existing folder named by its full path."""
+    folder = Path(path).expanduser()
+    if "\0" in path or not folder.is_absolute():
+        raise RequestError(400, "give the full path of a folder")
+    if not folder.is_dir():
+        raise RequestError(404, f"no such folder: {path}")
+    return folder.resolve()
+
+
+def _places() -> list[dict]:
+    """Starting points for the folder picker: the home folders and the drives."""
+    home = Path.home()
+    places = [{"name": "Home", "path": str(home)}]
+    places += [{"name": name, "path": str(home / name)} for name in PLACES
+               if (home / name).is_dir()]
+    if os.name == "nt":
+        drives = os.listdrives() if hasattr(os, "listdrives") else \
+            [f"{letter}:\\" for letter in string.ascii_uppercase
+             if os.path.isdir(f"{letter}:\\")]
+        places += [{"name": drive.rstrip("\\"), "path": drive} for drive in drives]
+    else:
+        places.append({"name": "/", "path": "/"})
+    return places
+
+
+def _options(params: dict, texture_dirs: list[Path],
+             texture: Callable[[str], Path] = Path) -> ConvertOptions:
+    """The conversion options of a request body, checked for type.
+
+    ``texture`` turns the path a client names for a texture channel into a file.
+    """
 
     def names(key: str) -> tuple[str, ...]:
         value = params.get(key) or []
@@ -264,9 +377,17 @@ def _options(params: dict, texture_dirs: list[Path]) -> ConvertOptions:
     origin = params.get("origin", "keep")
     if not isinstance(origin, str):
         raise OptionError("origin must be text")
+    chosen = params.get("texture_overrides") or {}
+    if not isinstance(chosen, dict) or \
+            not all(v is None or isinstance(v, str) for v in chosen.values()):
+        raise OptionError("texture_overrides must map a channel to a file, or to null")
     return ConvertOptions(
         texture_dirs=texture_dirs,
+        texture_overrides={tex.parse_channel(channel): None if ref is None else texture(ref)
+                           for channel, ref in chosen.items()},
         find_textures=bool(params.get("textures", True)),
+        markers=names("markers"),
+        exclude=names("exclude"),
         clips=names("clips"),
         animations=bool(params.get("animations", True)),
         skip_nodes=names("skip_nodes"),
@@ -280,13 +401,26 @@ def _options(params: dict, texture_dirs: list[Path]) -> ConvertOptions:
 
 
 #: The options a preview request may carry, by their ConvertOptions names.
-PREVIEW_OPTIONS = ("find_textures", "scale", "origin", "recompute_normals", "double_sided",
-                   "unlit", "max_texture_size")
+PREVIEW_OPTIONS = ("find_textures", "markers", "exclude", "scale", "origin",
+                   "recompute_normals", "double_sided", "unlit", "max_texture_size")
+#: How a preview URL names a texture channel: ``tex.diffuse=<file>``, empty to drop it.
+TEXTURE_PARAM = "tex."
 
 
-def _preview_params(query: dict[str, str]) -> dict:
-    """The options in a preview URL, as the body of a convert request would give them."""
+def _preview_params(query: dict[str, str], lists: dict[str, list[str]] | None = None) -> dict:
+    """The options in a preview URL, as the body of a convert request would give them.
+
+    ``lists`` holds every value of the parameters that repeat (``marker``, ``exclude``).
+    """
     params: dict = {}
+    for key, name in (("marker", "markers"), ("exclude", "exclude")):
+        values = [v for v in (lists or {}).get(key, []) if v]
+        if values:
+            params[name] = values
+    chosen = {key[len(TEXTURE_PARAM):]: value or None
+              for key, value in query.items() if key.startswith(TEXTURE_PARAM)}
+    if chosen:
+        params["texture_overrides"] = chosen
     for key in ("textures", "recompute_normals", "double_sided", "unlit"):
         if key in query:
             params[key] = query[key] not in ("", "0", "false")
@@ -308,6 +442,16 @@ def _host_allowed(host: str, bound: str) -> bool:
         return True
     try:
         return ipaddress.ip_address(name).is_loopback or name == bound
+    except ValueError:
+        return False
+
+
+def _local_only(host: str) -> bool:
+    """Whether a server bound to ``host`` can be reached from this machine only."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
 
@@ -393,7 +537,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._check()
             url = urlsplit(self.path)
-            lists = parse_qs(url.query)
+            lists = parse_qs(url.query, keep_blank_values=True)
             query = {k: v[-1] for k, v in lists.items()}
             route = url.path
             app = self.app
@@ -403,11 +547,12 @@ class Handler(BaseHTTPRequestHandler):
             if route.startswith("/assets/"):
                 return self._asset(route[len("/assets/"):])
             if route == "/api/state":
-                return self._send(200, {"version": __version__, "root": str(app.root),
-                                        "output": str(app.output), "formats": list(FORMATS)})
+                return self._send(200, app.state())
+            if route == "/api/browse":
+                return self._send(200, app.browse(query.get("path", "")))
             if route == "/api/files":
                 try:
-                    limit = min(max(int(query.get("limit", 500)), 1), 5000)
+                    limit = min(max(int(query.get("limit") or 500), 1), 5000)
                 except ValueError:
                     raise RequestError(400, "limit must be a number") from None
                 return self._send(200, app.files(query.get("kind", ""), query.get("q", ""), limit))
@@ -421,7 +566,7 @@ class Handler(BaseHTTPRequestHandler):
                 path = app.source(query.get("path", ""))
                 if path.suffix.lower() != ".awd":
                     return self._send_path(path)
-                return self._send(200, app.preview(path, _preview_params(query)),
+                return self._send(200, app.preview(path, _preview_params(query, lists)),
                                   "model/gltf-binary")
             if route == "/api/archive":
                 name, data = app.archive(lists.get("path", []))
@@ -434,11 +579,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._check()
             body = self._body()
-            if urlsplit(self.path).path != "/api/convert":
-                raise RequestError(404, "not found")
+            route = urlsplit(self.path).path
             app = self.app
-            result = app.convert(app.source(body.get("path", "")), body)
-            return self._send(200, result)
+            if route == "/api/convert":
+                return self._send(200, app.convert(app.source(body.get("path", "")), body))
+            if route == "/api/open":
+                return self._send(200, app.open(body.get("path", "")))
+            raise RequestError(404, "not found")
         except Exception as exc:
             self._fail(exc)
 
@@ -474,7 +621,7 @@ def serve(host: str = "127.0.0.1", port: int = 8765, root: Path = Path("."),
     root = Path(root)
     if not root.is_dir():
         raise OptionError(f"no such folder: {root}")
-    app = App(root, output, texture_dirs)
+    app = App(root, output, texture_dirs, switchable=_local_only(host))
     try:
         server = make_server(app, host, port)
     except OSError as exc:
