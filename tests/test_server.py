@@ -582,9 +582,17 @@ def test_convert_a_cube_map_writes_its_six_faces(server, workspace):
     assert status == 200
     assert result["summary"] == {"width": 4, "height": 4, "faces": 6}
     assert [item["path"] for item in result["files"]] == [
-        f"@out/textures/sky_{name}.png" for name in ("negx", "posx", "negy", "posy",
-                                                     "negz", "posz")]
-    assert Image.open(workspace / "awd2gltf-out" / "textures" / "sky_posy.png").size == (4, 4)
+        f"@out/textures/sky/sky_{name}.png" for name in ("negx", "posx", "negy", "posy",
+                                                         "negz", "posz")]
+    out = workspace / "awd2gltf-out" / "textures"
+    assert Image.open(out / "sky" / "sky_posy.png").size == (4, 4)
+    # A texture named like one of the faces is another file, not that face.
+    (workspace / "textures" / "sky_posy.atf").write_bytes(
+        atf_blocks_file(3, 8, 8, [[dxt1_block(0x07E0, 0x001F, [0] * 16) * 4, b"", b"", b""]]))
+    status, result = convert(server, "textures/sky_posy.atf")
+    assert status == 200 and result["files"][0]["path"] == "@out/textures/sky_posy.png"
+    assert Image.open(out / "sky_posy.png").size == (8, 8)
+    assert Image.open(out / "sky" / "sky_posy.png").size == (4, 4)
 
 
 def test_convert_atf_to_other_formats(server, workspace):

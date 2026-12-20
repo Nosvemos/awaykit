@@ -124,7 +124,8 @@ another file.
 ATF textures convert at full size to PNG, WebP, JPEG, TGA or DDS: choose
 the format on the texture's **Export** tab, with a quality for WebP and JPEG.
 PNG, WebP and TGA keep transparency; JPEG does not. A cube map converts to
-six files, one for each face, or to one DDS file. See
+six files, one for each face, in a folder named after it, or to one DDS
+file. See
 [`awd2gltf textures`](cli.md#textures) for what each format holds.
 
 Converted files are saved in `awd2gltf-out/` inside the folder (change it with

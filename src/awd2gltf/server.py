@@ -526,8 +526,12 @@ class App:
                 return self._result([target], atf.atf_to_dds(source, target), [])
             with open(source, "rb") as f:
                 head = atf.read_header(f.read(16))
-            if head.cube:        # six pictures, one for each face
-                faces = atf.atf_to_face_images(source, target.parent, None, fmt, quality)
+            if head.cube:
+                # Six pictures, one for each face, in a folder of the cube map's own:
+                # beside the others, sky_negx.png would also be what sky_negx.atf writes.
+                folder = target.parent / source.stem
+                folder.mkdir(parents=True, exist_ok=True)
+                faces = atf.atf_to_face_images(source, folder, None, fmt, quality)
                 return self._result(faces, {"width": head.width, "height": head.height,
                                             "faces": len(faces)}, [])
             width, height = atf.atf_to_image(source, target, None, fmt, quality)

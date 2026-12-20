@@ -166,6 +166,10 @@ All notable changes to this project are documented here. The format follows
   refused before the frames are drawn, instead of running out of memory.
 - Two renders into one folder no longer trip over each other's temporary
   files.
+- Web interface: the six faces of a cube map are written into a folder of
+  the cube map's name. Beside the other pictures, `sky_negx.png` was also
+  what a texture named `sky_negx.atf` converts to, and one replaced the
+  other.
 - Web interface: the preview of an effect shows every warning a render of it
   gives, not only its missing textures.
 - Blender add-on: **File › Import** imported the last file again without
