@@ -44,6 +44,14 @@ All notable changes to this project are documented here. The format follows
   add-on.
 - `awd2gltf ui --blender` names the Blender the page uses, and `doctor` says
   whether the add-on is installed.
+- A desktop application for Windows, macOS and Linux: the web interface in a
+  window of its own with awd2gltf and its Python inside. It has the system's
+  folder dialog, opens folders and files dropped on it and `.awd` files
+  opened with it, and reopens the last folder.
+- Web interface: **Show in folder** on converted files and rendered sprites
+  opens the file manager there.
+- `awd2gltf ui` takes a file and shows it in its folder, and `--embedded`
+  runs the server for a program that shows the page itself.
 
 ### Fixed
 

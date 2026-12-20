@@ -146,13 +146,24 @@ reported as a warning.
 
 ```
 awd2gltf ui [DIR] [-o DIR] [-t DIR] [--host HOST] [--port PORT] [--no-browser]
-            [--blender EXE]
+            [--blender EXE] [--embedded]
 ```
 
 Serves a web page for the files in `DIR` (default: the current folder) on
 `http://localhost:8765` and opens it in a browser: browse, inspect models and
 textures, set the export options, convert, render sprites and open models in
-Blender. See [web-ui.md](web-ui.md).
+Blender. `DIR` may also be a file: the page then shows its folder with that
+file open. See [web-ui.md](web-ui.md).
+
+`--embedded` is for a program that shows the page itself, as the [desktop
+application](desktop.md) does. The server then opens no browser, starts
+without a folder when `DIR` is left out, prints one line of JSON with its
+address and nothing else, and stops when its standard input closes:
+
+```
+$ awd2gltf ui --embedded --port 0
+{"awd2gltf": "1.0.0", "url": "http://127.0.0.1:51724/", "port": 51724}
+```
 
 ## `open`
 
