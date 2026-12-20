@@ -20,8 +20,39 @@ permissions:
   contents: read
 
 jobs:
+  # The distribution holds the page that is committed. A job of its own
+  # builds the page again to compare, so that what is published stays the
+  # committed files.
+  page:
+    name: Check the committed page is built from the sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Check the committed page is this build
+        run: npm run check-bundle
+
   build:
     name: Build the distribution
+    needs: page
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -47,6 +78,16 @@ jobs:
         run: |
           python -m pip install build
           python -m build
+
+      - name: Check the wheel holds the web UI and the Blender script
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          for needed in ("awd2gltf/web/index.html", "awd2gltf/web/assets/app.js",
+                         "awd2gltf/web/assets/index.css", "awd2gltf/blender/render_turntable.py"):
+              assert needed in names, needed
+          PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
