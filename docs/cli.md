@@ -146,16 +146,44 @@ reported as a warning.
 
 ```
 awd2gltf ui [DIR] [-o DIR] [-t DIR] [--host HOST] [--port PORT] [--no-browser]
+            [--blender EXE]
 ```
 
 Serves a web page for the files in `DIR` (default: the current folder) on
 `http://localhost:8765` and opens it in a browser: browse, inspect models and
-textures, set the export options, convert. See [web-ui.md](web-ui.md).
+textures, set the export options, convert, render sprites and open models in
+Blender. See [web-ui.md](web-ui.md).
+
+## `open`
+
+```
+awd2gltf open INPUT... [-r] [--blender EXE] [convert options]
+```
+
+Converts the models and opens them in one Blender window. Nothing is written
+next to the files: Blender reads a temporary copy and removes it. Inputs are
+`.awd`, `.glb` and `.gltf` files, or folders of `.awd` files. The texture,
+scene and model options of [`convert`](#convert) apply. See
+[blender.md](blender.md).
+
+## `addon`
+
+```
+awd2gltf addon install [--blender EXE]
+awd2gltf addon zip [-o PATH]
+```
+
+`install` puts the AWD import add-on into Blender (4.2 or newer) and turns it
+on: **File › Import › Away3D (.awd)**, and `.awd` files dropped into Blender's
+window. `zip` writes the add-on as a file to install by hand, into the current
+folder or to `PATH` (a folder, or a name ending in `.zip`). The add-on calls
+the awd2gltf installation that made it. See [blender.md](blender.md).
 
 ## `doctor`
 
-Prints the versions of Python, numpy, Pillow and imagecodecs, and where
-Blender was found (or why not). Use it first when something does not work.
+Prints the versions of Python, numpy, Pillow and imagecodecs, where Blender
+was found (or why not) and whether the import add-on is installed in it. Use
+it first when something does not work.
 
 ## Environment variables
 

@@ -51,13 +51,17 @@ src/awd2gltf/
 ├── describe.py           `info` reports
 ├── render.py             render options and presets, cropping, sheets
 ├── blender/
-│   ├── __init__.py       finding and running Blender
+│   ├── __init__.py       finding and running Blender, opening models in it
+│   ├── extension.py      packing and installing the import add-on
+│   ├── importer/         the add-on: runs inside Blender, calls awd2gltf
+│   ├── open_model.py     runs inside Blender: loads converted models
 │   └── render_turntable.py   runs inside Blender (bpy only)
 ├── particles/
 │   ├── awp.py            AWP JSON → Effect, value samplers
 │   └── simulate.py       particle simulation and 2D compositing
 ├── cli.py                the `awd2gltf` command
 ├── server.py             the `awd2gltf ui` HTTP server
+├── jobs.py               long work the server does in the background (renders)
 ├── web/                  the built web interface (made from frontend/, committed)
 └── errors.py             exception hierarchy
 ```

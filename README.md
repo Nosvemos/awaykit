@@ -78,6 +78,10 @@ awd2gltf textures textures/ -o png/
 # 36 turntable frames and a sprite sheet (needs Blender)
 awd2gltf render ship.awd --frames 36 --sheet-columns 6
 
+# let Blender import .awd files itself, or open one in Blender right away
+awd2gltf addon install
+awd2gltf open ship.awd
+
 # a particle effect to PNG frames
 awd2gltf particles explosion.awp --frames 30 --crop
 
@@ -97,11 +101,13 @@ with status 1 at the end.
 |-------------|--------------------------------------------------------------------------------|
 | `convert`   | AWD models to `.glb`, `.gltf` (+ `.bin` and textures) or `.obj` (+ `.mtl`)       |
 | `render`    | Turntable sprite frames, sprite sheets and marker positions, with Blender      |
+| `open`      | Opens models in a Blender window                                               |
+| `addon`     | Installs the add-on that lets Blender import `.awd` files itself               |
 | `particles` | Away3D particle effects (`.awp`, or a `.zip` holding one) to PNG frames          |
 | `textures`  | ATF textures to PNG                                                            |
 | `info`      | Nodes, materials, animations and textures of a model; an ATF's or AWP's layout |
 | `ui`        | A local web page to browse a folder, preview models in 3D and convert them     |
-| `doctor`    | Checks dependencies and looks for Blender                                      |
+| `doctor`    | Checks dependencies and looks for Blender and its add-on                       |
 
 See [docs/cli.md](docs/cli.md) for every option.
 
@@ -164,6 +170,7 @@ See [docs/api.md](docs/api.md).
 
 - [Command line reference](docs/cli.md)
 - [Rendering sprites](docs/rendering.md)
+- [Working with Blender: the import add-on, opening models](docs/blender.md)
 - [Web interface](docs/web-ui.md)
 - [Python API](docs/api.md)
 - [File formats: AWD2, ATF and AWP](docs/formats.md)

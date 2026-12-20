@@ -57,7 +57,7 @@ and a choice of backdrop.
 model: meshes, groups, markers and the joints of a skeleton, each with its own
 icon. Click an object to select it (a box marks it in the view; a joint or a
 marker gets a small set of axes) and click its eye to hide it. Branches fold
-with the arrow before their name; a skeleton starts folded. Below it are three
+with the arrow before their name; a skeleton starts folded. Below it are four
 tabs:
 
 - **Export**: the format and the options in the table below, the **Convert**
@@ -65,6 +65,8 @@ tabs:
   link. Conversions with more than one file download as a zip.
 - **Object**: the selected object's size, transform and materials, or the
   totals of the whole model when nothing is selected.
+- **Render**: sprites of the model, drawn by Blender. See
+  [Rendering and Blender](#rendering-and-blender) below.
 - **File**: the AWD version and compression, the textures that were found for
   each channel, the materials and anything in the file that is not converted.
 
@@ -126,6 +128,40 @@ model gets a folder of its own: `awd2gltf-out/models/ship/ship.gltf`.
 | <kbd>Space</kbd>, <kbd>Home</kbd>            | Play or pause, back to the start    |
 | <kbd>[</kbd>, <kbd>]</kbd>                   | File list, outliner and properties  |
 
+## Rendering and Blender
+
+The **Render** tab needs [Blender](https://www.blender.org/) 4.2 or newer on
+the machine that runs `awd2gltf ui`. It is looked for as the `render` command
+does; `--blender` names another one. When none is found the tab says so, with
+a button to look again after installing it.
+
+**Sprites.** Choose a look (**Studio**, **Unlit** or **Away3D**, the presets
+of [`awd2gltf render`](rendering.md)), the renderer and its samples, the number
+of frames and their size, the animation clip the model plays while it turns,
+the camera, and what is written: cropped frames, a sprite sheet, the Blender
+scene. **Render** starts Blender in the background. The bar shows the frame
+being drawn and can cancel the render; the status bar shows it too, so you can
+go on working on other files. One render runs at a time, and it survives a
+reload of the page.
+
+The model is rendered as the page shows it: with the export options, without
+the objects hidden in the outliner and with the textures chosen on the Export
+tab. When the render ends, its frames play at the top of the tab, with a
+download of everything as a zip. The files are in the output folder, in
+`<model>_render/` next to where the converted model goes.
+
+**Open in Blender** (also in the **File** menu) converts the model to a
+temporary file and opens it in a Blender window, to go on working on it there.
+
+**Install the import add-on** puts *Away3D (.awd)* into Blender's own
+**File › Import** menu, so Blender opens `.awd` files without this page. It
+changes your Blender setup, so it only happens when you press the button. See
+[blender.md](blender.md).
+
+Opening Blender and installing the add-on are for the machine the server runs
+on: a server started with a `--host` that other machines can reach renders,
+but refuses both.
+
 ## Command options
 
 | Option          | Default             | Meaning                               |
@@ -136,6 +172,7 @@ model gets a folder of its own: `awd2gltf-out/models/ship/ship.gltf`.
 | `--host`        | `127.0.0.1`         | Address to listen on                  |
 | `--port`        | `8765`              | Port to listen on                     |
 | `--no-browser`  | off                 | Do not open a browser                 |
+| `--blender EXE` | auto-detect         | The Blender to render and open with   |
 
 The page works offline: its scripts, styles and fonts ship inside the Python
 package and nothing is loaded from another host.
@@ -173,7 +210,15 @@ The page talks to a small JSON API, which scripts can use too:
 | `GET /api/image?path=`             | A texture as PNG                                       |
 | `GET /api/file?path=[&download=1]` | A file from the shown folder or the output folder      |
 | `GET /api/archive?path=&path=`     | Converted files as one zip                             |
+| `GET /api/archive?folder=`         | Every file of a folder of results (`@out/...`) as one zip |
 | `POST /api/convert`                | Convert a file and return what was written             |
+| `GET /api/blender[?refresh=1]`     | Whether Blender was found, its version, whether the add-on is installed, and the render presets with their values |
+| `POST /api/render`                 | Start a sprite render and return its job               |
+| `GET /api/jobs`                    | The latest jobs, oldest first                          |
+| `GET /api/job?id=`                 | One job: its state, progress and result                |
+| `POST /api/job/cancel`             | Stop a running job: `{"id": "..."}`                    |
+| `POST /api/blender/open`           | Open a model in a Blender window; takes the keys of a conversion |
+| `POST /api/blender/addon`          | Install the import add-on into Blender                 |
 
 Paths are relative to the shown folder; converted files are addressed as
 `@out/...`.
@@ -217,6 +262,36 @@ and any warnings:
   "warnings": []
 }
 ```
+
+`POST /api/render` takes the path and the model keys of a conversion, plus
+`preset` (`studio`, `unlit` or `away3d`) and `render`, an object of
+[render options](rendering.md#options) under the names the Python API uses:
+
+```json
+{"path": "models/ship.awd", "preset": "away3d",
+ "render": {"frames": 32, "resolution": 256, "sheet_columns": 8, "animation": "idle"}}
+```
+
+It answers at once with a job, which `GET /api/job?id=` reports on until its
+`state` is no longer `running`:
+
+```json
+{
+  "id": "3f9c1a2b7d4e", "kind": "render", "path": "models/ship.awd",
+  "state": "done", "done": 32, "total": 32, "message": "frame 32 of 32",
+  "warnings": [], "error": null, "seconds": 18.4,
+  "result": {
+    "folder": "/home/me/assets/awd2gltf-out/models/ship_render",
+    "ref": "@out/models/ship_render", "name": "ship",
+    "frames": ["@out/models/ship_render/ship_0001.png", "..."],
+    "size": [212, 180], "sheet": "@out/models/ship_render/ship_sheet.png",
+    "points": null, "blend": null
+  }
+}
+```
+
+`state` is `running`, `done`, `failed` (with `error`) or `cancelled`. A second
+render while one runs answers with status 409, as does opening another folder.
 
 ## Working on the page
 
