@@ -1,6 +1,6 @@
 # File formats
 
-Notes on the Away3D-era formats `awd2gltf` reads, as implemented. They
+Notes on the Away3D-era formats `awaykit` reads, as implemented. They
 complement the official Away3D documentation, which is incomplete in places,
 with what real files contain. All multi-byte AWD values are little-endian; ATF
 uses big-endian.
@@ -66,7 +66,7 @@ u32  length
 | 254  | Namespace           | ignored                                              |
 | 255  | Metadata            | exporter name and version                            |
 
-Every other type is skipped and counted; `awd2gltf info` lists them by name.
+Every other type is skipped and counted; `awaykit info` lists them by name.
 The same happens to a block of types 31 to 92, 121 or 253 that cannot be
 read: a model never fails to convert because of a light or a sky box.
 
@@ -105,7 +105,7 @@ torus. Property keys `101`–`103` are sizes (width, height and depth, or
 radius and height), `301`–`303` segment counts and `701`–`703` switches
 (Y up, closed ends, both sides). Missing properties take Away3D's defaults:
 a 100-unit box, a radius of 50. A capsule's height is its straight part, so
-the whole shape is the height plus two radii. `awd2gltf` builds the triangles
+the whole shape is the height plus two radii. `awaykit` builds the triangles
 itself; a mesh instance uses the block like any other geometry.
 
 **Nodes** (types 22 and 23): `u32 parent id`, a 3×4 matrix (column-major
@@ -153,13 +153,13 @@ shows the scene far too dark; the web interface and the Blender add-on
 translate it. What glTF has no place for is kept in the node's extras:
 
 ```json
-"extras": {"awd2gltf_light": {"diffuse": 2.0, "specular": 1.0, "ambient": 0.0,
+"extras": {"awaykit_light": {"diffuse": 2.0, "specular": 1.0, "ambient": 0.0,
                               "ambientColor": [1, 1, 1], "castsShadows": false,
                               "radius": 200.0, "fallOff": 600.0}}
 ```
 
 A material that uses a light picker lists the names of its lights in its
-extras, as `awd2gltf_lights`.
+extras, as `awaykit_lights`.
 
 **Cameras** (type 42): `u32 parent id`, a 3×4 matrix, name, `u8` active,
 `u16` lens count, `u16` lens kind, the properties of the lens and those of
@@ -168,12 +168,12 @@ vertical field of view in degrees), `5002` orthographic (`101`: height of
 the view) or `5003` off-centre orthographic (`101`–`104`: left, right,
 bottom, top). Each becomes a glTF camera; an off-centre view is written as
 a centred one seen from the middle of its bounds, and the camera a file
-marks as active has `"awd2gltf_active": true` in its extras.
+marks as active has `"awaykit_active": true` in its extras.
 
 A **texture projector** (type 43) is `u32 parent id`, a 3×4 matrix, name,
 `u32` texture id, `f32` aspect ratio and `f32` field of view. glTF cannot
 project a texture, so it becomes an empty node with those values in
-`awd2gltf_projector`.
+`awaykit_projector`.
 
 Lights, cameras and projectors look along their +Z axis in Away3D and along
 −Z in glTF, which the change of coordinate system below brings about by
@@ -186,7 +186,7 @@ texture. glTF has no sky box, so the six images are written as textures and
 named in the scene's extras, already turned for a right-handed cube map:
 
 ```json
-"extras": {"awd2gltf_skybox": {"name": "sky", "textures": [1, 2, 3, 4, 5, 6]}}
+"extras": {"awaykit_skybox": {"name": "sky", "textures": [1, 2, 3, 4, 5, 6]}}
 ```
 
 The textures are in the order +X, −X, +Y, −Y, +Z, −Z of glTF space and laid
@@ -194,7 +194,7 @@ out as WebGL and OpenGL expect cube map faces. Only the first sky box whose
 images are all found is written.
 
 **Materials** carry more than their colour: property `9` is the blend mode
-(`1` add, `10` multiply, `13` screen, ...), written as `awd2gltf_blend` in
+(`1` add, `10` multiply, `13` screen, ...), written as `awaykit_blend` in
 the material's extras when it is not `normal`, and after the properties
 comes a list of shading methods, `u16 kind, properties, attributes` each.
 Methods `999` and `998` stand for a **shared method** block (type 91:
@@ -202,7 +202,7 @@ name, `u16` kind, properties) or a **shadow method** block (type 92: name,
 `u32` light id, `u16` kind, properties). Three kinds change the converted
 material: a light map (`54`, `404`) that multiplies becomes the occlusion
 texture, an alpha mask (`407`) the alpha of the base colour, and a colour
-transform (`402`) multiplies the base colour. `awd2gltf info` names the
+transform (`402`) multiplies the base colour. `awaykit info` names the
 others (rim light, fog, environment map, the shadow kinds, ...); a PBR
 material has no place for them.
 
@@ -219,7 +219,7 @@ animator names it.
 
 ### Coordinate system
 
-Away3D is left-handed with Y up; glTF is right-handed with Y up. `awd2gltf`
+Away3D is left-handed with Y up; glTF is right-handed with Y up. `awaykit`
 mirrors the Z axis (`F = diag(1, 1, -1)`): positions and normals become `F·v`,
 node matrices `F·M·F`, and the triangle winding is reversed so front faces
 stay in front. UVs are unchanged; both put the texture origin top-left.
@@ -296,7 +296,7 @@ their exponents, 12 (4096 pixels) at most.
 A compressed file holds its picture up to four times over, once for every
 family of graphics hardware: DXT (desktop), PVRTC (iOS), ETC1 (Android) and,
 from version 3, ETC2. A file made for one of them leaves the blocks of the
-others empty. `awd2gltf` decodes whichever it finds, in that order.
+others empty. `awaykit` decodes whichever it finds, in that order.
 
 | Format | Name                  | Blocks of one mip level                                    |
 |-------:|-----------------------|------------------------------------------------------------|
@@ -343,7 +343,7 @@ encoder gave them. In real files about one packed block in twenty-five has
 the smaller colour first, and one in four when blocks of a single colour are
 counted. The encoder does not use the fourth choice in such a block (it
 appears nowhere in the 12,500 files this was checked against), and formats 2
-and 12 have no alpha, so `awd2gltf` reads it as opaque black there; in a
+and 12 have no alpha, so `awaykit` reads it as opaque black there; in a
 plain file (format 3) it is transparent. A DDS file (`textures --format
 dds`) gets the blocks exactly as the file has them, so a graphics card shows
 the pixels the PNG has, but for that fourth choice, which it shows
@@ -400,7 +400,7 @@ segmented colour, rotational velocity, rotate-to-heading, rotate-to-position,
 orbit, oscillator, Bézier curve, sprite sheet, UV animation, billboard and
 follow. The follow node ties particles to an object that moves while the
 application runs, so it changes nothing in an effect played on its own.
-`awd2gltf info` names any other node a file uses.
+`awaykit info` names any other node a file uses.
 
 A file that is not an effect, or that holds a value of the wrong kind, is
 refused with a message that names the layer.

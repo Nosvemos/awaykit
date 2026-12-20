@@ -1,6 +1,6 @@
 # Code of Conduct
 
-awd2gltf wants to be a welcoming project for everyone who uses or
+awaykit wants to be a welcoming project for everyone who uses or
 improves it, whatever their experience level, background or identity.
 
 ## Expected behavior

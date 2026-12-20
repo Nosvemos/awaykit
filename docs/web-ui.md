@@ -1,13 +1,13 @@
 # Web interface
 
 ```bash
-awd2gltf ui                 # the current folder
-awd2gltf ui path/to/assets  # another folder
+awaykit ui                 # the current folder
+awaykit ui path/to/assets  # another folder
 ```
 
-![The awd2gltf web interface with a model selected](images/web-ui.jpg)
+![The awaykit web interface with a model selected](images/web-ui.jpg)
 
-`awd2gltf ui` starts a small local web server (Python standard library only)
+`awaykit ui` starts a small local web server (Python standard library only)
 and opens `http://localhost:8765` in your browser. The page is a workspace for
 one job: pick a file, look at it closely, choose how it should be exported,
 convert it.
@@ -24,7 +24,7 @@ time, with a switch at the top.
 the status bar and the button on the start screen open another one: browse
 from your home folder, the drives or a folder opened lately, or paste a path.
 The path of a file opens its folder and shows the file. Converted files then
-go to `awd2gltf-out/` inside the new folder, unless the command named an
+go to `awaykit-out/` inside the new folder, unless the command named an
 output folder with `-o`. While every listed file is being converted, or every
 listed effect drawn, another folder is not opened: stop that, or wait for it
 to end.
@@ -126,12 +126,12 @@ the format on the texture's **Export** tab, with a quality for WebP and JPEG.
 PNG, WebP and TGA keep transparency; JPEG does not. A cube map converts to
 six files, one for each face, in a folder named after it, or to one DDS
 file. See
-[`awd2gltf textures`](cli.md#textures) for what each format holds.
+[`awaykit textures`](cli.md#textures) for what each format holds.
 
-Converted files are saved in `awd2gltf-out/` inside the folder (change it with
+Converted files are saved in `awaykit-out/` inside the folder (change it with
 `-o`), in the same subfolders as their sources: `models/ship.awd` becomes
-`awd2gltf-out/models/ship.glb`. glTF and OBJ write several files, so each
-model gets a folder of its own: `awd2gltf-out/models/ship/ship.gltf`.
+`awaykit-out/models/ship.glb`. glTF and OBJ write several files, so each
+model gets a folder of its own: `awaykit-out/models/ship/ship.gltf`.
 
 ## Keyboard
 
@@ -157,12 +157,12 @@ model gets a folder of its own: `awd2gltf-out/models/ship/ship.gltf`.
 ## Rendering and Blender
 
 The **Render** tab needs [Blender](https://www.blender.org/) 4.2 or newer on
-the machine that runs `awd2gltf ui`. It is looked for as the `render` command
+the machine that runs `awaykit ui`. It is looked for as the `render` command
 does; `--blender` names another one. When none is found the tab says so, with
 a button to look again after installing it.
 
 **Sprites.** Choose a look (**Studio**, **Unlit** or **Away3D**, the presets
-of [`awd2gltf render`](rendering.md)), the renderer and its samples, the number
+of [`awaykit render`](rendering.md)), the renderer and its samples, the number
 of frames and their size, the animation clip the model plays while it turns,
 the camera, and what is written: cropped frames, a sprite sheet, an animated
 picture (GIF, APNG or WebP, with its speed, whether it loops and the colour
@@ -194,7 +194,7 @@ folder path** instead.
 ## Particle effects
 
 The **Effects** tab of the file list holds Away3D particle effects. Opening
-one plays it in the view, drawn by awd2gltf itself: no Blender is needed.
+one plays it in the view, drawn by awaykit itself: no Blender is needed.
 The right panel has two tabs:
 
 - **Frames**: the number of frames one run of the effect is cut into, their
@@ -224,7 +224,7 @@ to the same folder; the second one is reported, since its frames replace the
 first's. It cannot start while a render runs.
 
 An archive with more than one effect shows a list to choose from. Textures
-are looked for as [`awd2gltf particles`](cli.md#particles) does, by file
+are looked for as [`awaykit particles`](cli.md#particles) does, by file
 name: in the archive, next to the effect, in the shown folder and its
 `textures/`, and in the `-t` folders.
 
@@ -233,7 +233,7 @@ name: in the archive, next to the effect, in the shown folder and its
 | Option          | Default             | Meaning                               |
 |-----------------|---------------------|---------------------------------------|
 | `DIR`           | current folder      | Folder whose files are shown, or a file to open in its folder |
-| `-o DIR`        | `DIR/awd2gltf-out`  | Folder for converted files            |
+| `-o DIR`        | `DIR/awaykit-out`   | Folder for converted files            |
 | `-t DIR`        | none                | Extra texture folder (repeatable)     |
 | `--host`        | `127.0.0.1`         | Address to listen on                  |
 | `--port`        | `8765`              | Port to listen on                     |
@@ -272,7 +272,7 @@ The page talks to a small JSON API, which scripts can use too:
 | `GET /api/browse?path=`            | The folders inside a folder of this machine (the shown folder when `path` is empty), with its parent and a few starting places |
 | `POST /api/open`                   | Show another folder: `{"path": "/absolute/folder"}`. The path of a file opens its folder and returns the file in `select` |
 | `GET /api/files?kind=&q=&limit=&offset=[&refresh=1]` | Listed files (`kind`: `model`, `texture`, `effect` or empty for all) and counts; see below |
-| `GET /api/info?path=[&effect=]`    | The `awd2gltf info --json` report of a file; `effect` names one effect of an archive |
+| `GET /api/info?path=[&effect=]`    | The `awaykit info --json` report of a file; `effect` names one effect of an archive |
 | `GET /api/preview?path=[&options]` | A GLB of a model, for previews                         |
 | `GET /api/image?path=`             | A texture as PNG                                       |
 | `GET /api/file?path=[&download=1]` | A file from the shown folder or the output folder      |
@@ -339,7 +339,7 @@ and any warnings:
 ```json
 {
   "files": [{"path": "@out/models/ship.glb", "name": "ship.glb", "size": 48213}],
-  "folder": "/home/me/assets/awd2gltf-out/models",
+  "folder": "/home/me/assets/awaykit-out/models",
   "summary": {"meshes": 3, "vertices": 1840, "triangles": 2912, "materials": 2,
               "textures": 2, "animations": ["idle"]},
   "warnings": []
@@ -364,7 +364,7 @@ It answers at once with a job, which `GET /api/job?id=` reports on until its
   "state": "done", "done": 32, "total": 32, "message": "frame 32 of 32",
   "warnings": [], "error": null, "seconds": 18.4,
   "result": {
-    "folder": "/home/me/assets/awd2gltf-out/models/ship_render",
+    "folder": "/home/me/assets/awaykit-out/models/ship_render",
     "ref": "@out/models/ship_render", "name": "ship",
     "frames": ["@out/models/ship_render/ship_0001.png", "..."],
     "size": [212, 180], "sheet": "@out/models/ship_render/ship_sheet.png",
@@ -387,7 +387,7 @@ with the frames in rows, left to right. Its `X-Effect` header describes it:
 ```
 
 `POST /api/effect/render` writes the frames as files, as
-[`awd2gltf particles`](cli.md#particles) does, and answers with a job like
+[`awaykit particles`](cli.md#particles) does, and answers with a job like
 the one above (its `result` has `points` and `blend` set to `null`):
 
 ```json
@@ -407,19 +407,19 @@ frames play at.
 
 The page is a React app in [`frontend/`](../frontend) (Vite, TypeScript,
 Tailwind CSS, shadcn/ui components, three.js for the 3D view). Its build is
-committed in `src/awd2gltf/web/`, so installing or running awd2gltf never needs
+committed in `src/awaykit/web/`, so installing or running awaykit never needs
 Node.
 
 ```bash
-awd2gltf ui path/to/assets --no-browser   # the API, on port 8765
+awaykit ui path/to/assets --no-browser   # the API, on port 8765
 cd frontend
 npm ci
 npm run dev        # the page with hot reload; /api goes to port 8765
 npm run lint
-npm run build      # type-checks, then writes src/awd2gltf/web/
+npm run build      # type-checks, then writes src/awaykit/web/
 npm run check-bundle   # after a build: is the committed page the built one?
 ```
 
-Commit the rebuilt `src/awd2gltf/web/` together with the source change. CI
+Commit the rebuilt `src/awaykit/web/` together with the source change. CI
 builds the page again and fails when the committed one is not what the
 sources make.

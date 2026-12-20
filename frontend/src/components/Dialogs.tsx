@@ -295,7 +295,7 @@ export function AboutDialog() {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-heading text-lg">
             <Logo className="size-5 text-mark" />
-            awd2gltf <span className="text-sm font-normal text-muted-foreground">{server?.version}</span>
+            awaykit <span className="text-sm font-normal text-muted-foreground">{server?.version}</span>
           </DialogTitle>
           <DialogDescription>
             Converts Away3D models (AWD) to glTF, GLB or OBJ and Adobe textures (ATF) to PNG. Everything runs on this

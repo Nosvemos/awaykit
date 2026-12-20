@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
-    <title>awd2gltf</title>
+    <title>awaykit</title>
     <style>
       /* Shown while the application starts the part that reads files. The same
          slate and amber as the page that follows, so nothing flashes. */
@@ -52,7 +52,7 @@
         <path d="M12 2.6 20.2 7.3v9.4L12 21.4l-8.2-4.7V7.3z" />
         <path d="M3.8 7.3 12 12l8.2-4.7M12 12v9.4" />
       </svg>
-      <h1 id="title">Starting awd2gltf</h1>
+      <h1 id="title">Starting awaykit</h1>
       <p id="text">This takes a moment the first time.</p>
       <pre id="detail" hidden></pre>
     </main>
@@ -63,14 +63,14 @@
         const problem = await window.__TAURI__.core.invoke('startup_problem').catch(() => null)
         if (problem === null) return
         document.body.classList.add('failed')
-        document.getElementById('title').textContent = 'awd2gltf could not start'
+        document.getElementById('title').textContent = 'awaykit could not start'
         document.getElementById('text').textContent =
           'The part that reads your files did not come up. Start the application again; if this stays, reinstall it.'
         const detail = document.getElementById('detail')
         detail.textContent = problem
         detail.hidden = !problem
       }
-      addEventListener('awd2gltf:failed', check)
+      addEventListener('awaykit:failed', check)
       check()
     </script>
   </body>

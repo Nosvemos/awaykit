@@ -38,7 +38,7 @@ functions.
 ## Package layout
 
 ```
-src/awd2gltf/
+src/awaykit/
 ├── awd/                  AWD2 parser and its data model
 │   ├── model.py          Scene, Node, Geometry, Material, Texture, clips, Skeleton
 │   ├── parser.py         AWD2 bytes → Scene
@@ -59,14 +59,14 @@ src/awd2gltf/
 ├── blender/
 │   ├── __init__.py       finding and running Blender, opening models in it
 │   ├── extension.py      packing and installing the import add-on
-│   ├── importer/         the add-on: runs inside Blender, calls awd2gltf
+│   ├── importer/         the add-on: runs inside Blender, calls awaykit
 │   ├── open_model.py     runs inside Blender: loads converted models
 │   └── render_turntable.py   runs inside Blender (bpy only)
 ├── particles/
 │   ├── awp.py            AWP JSON → Effect, value samplers
 │   └── simulate.py       particle simulation and 2D compositing
-├── cli.py                the `awd2gltf` command
-├── server.py             the `awd2gltf ui` HTTP server
+├── cli.py                the `awaykit` command
+├── server.py             the `awaykit ui` HTTP server
 ├── jobs.py               long work the server does in the background (renders)
 ├── web/                  the built web interface (made from frontend/, committed)
 └── errors.py             exception hierarchy
@@ -74,7 +74,7 @@ src/awd2gltf/
 
 The web interface is the one part that is not Python. Its source is a React
 app in `frontend/` (Vite, TypeScript, Tailwind CSS, shadcn/ui, three.js);
-`npm run build` there writes the page into `src/awd2gltf/web/`, which is
+`npm run build` there writes the page into `src/awaykit/web/`, which is
 committed and shipped in the package. `server.py` serves those files and a
 small JSON API; the page builds its 3D view from the same GLB the converter
 writes, with the same options.
@@ -89,7 +89,7 @@ as a local server and shows what it serves. See [desktop.md](desktop.md).
   imagecodecs for JPEG-XR. Blender is optional and only used for rendering, in
   a separate process.
 - **Errors are values the user can act on.** Every problem caused by input
-  raises a subclass of `Awd2GltfError` with a one-line message naming the file;
+  raises a subclass of `AwaykitError` with a one-line message naming the file;
   the CLI prints it without a traceback and moves on to the next input.
 - **No silent guessing.** Where real files disagree with the specification
   (letters as version numbers, padding bytes in clips, property lists outside

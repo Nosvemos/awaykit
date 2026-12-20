@@ -4,7 +4,7 @@ import { kindOf } from './format'
 import { folderHeld, useApp, useSettings, type Shading } from './store'
 
 export const SHADINGS: Shading[] = ['textured', 'solid', 'wireframe', 'normals']
-export const REPOSITORY = 'https://github.com/Nosvemos/awd2gltf'
+export const REPOSITORY = 'https://github.com/Nosvemos/awaykit'
 
 export const actions = {
   /** Convert the open file. An effect is not converted: its frames are drawn, as its Render tab does. */

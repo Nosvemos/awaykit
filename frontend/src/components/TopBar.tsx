@@ -220,7 +220,7 @@ function Menus() {
             </a>
           </MenubarItem>
           <MenubarSeparator />
-          <MenubarItem onSelect={() => open('about')}>About awd2gltf</MenubarItem>
+          <MenubarItem onSelect={() => open('about')}>About awaykit</MenubarItem>
         </MenubarContent>
       </MenubarMenu>
     </Menubar>
@@ -239,7 +239,7 @@ export function TopBar() {
       <div className="flex min-w-0 items-center gap-2">
         <span className="flex items-center gap-1.5 pr-1 pl-0.5">
           <Logo className="size-[1.15rem] text-mark" />
-          <span className="font-heading text-[1.02rem] font-semibold tracking-wide">awd2gltf</span>
+          <span className="font-heading text-[1.02rem] font-semibold tracking-wide">awaykit</span>
         </span>
         <Menus />
       </div>

@@ -12,7 +12,7 @@ All notable changes to this project are documented here. The format follows
   animated picture, a GIF, an APNG or an animated WebP, with `--fps`,
   `--no-loop` and `--matte` for a colour behind it. An effect plays at its
   own speed unless `--fps` says otherwise. In Python: the `animated` options
-  of `RenderOptions` and `particles.render`, and `awd2gltf.animated.write`
+  of `RenderOptions` and `particles.render`, and `awaykit.animated.write`
   for any list of pictures.
 - Web interface: an **Animated picture** choice for rendered models and
   effects, with its speed, loop and background, and a download of the file.
@@ -27,7 +27,7 @@ All notable changes to this project are documented here. The format follows
   models. WebP textures use glTF's `EXT_texture_webp`; a texture with
   transparent pixels stays PNG when JPEG is asked for.
 - Blender: a file's sky box becomes the world of the scene, in the import
-  add-on (an option) and in `awd2gltf open`.
+  add-on (an option) and in `awaykit open`.
 - Web interface: particle effects. A third tab lists the `.awp` effects of
   the folder and the archives that hold one. An effect plays in the view,
   shows its layers and textures, and its frames are drawn as PNG files or a
@@ -61,9 +61,9 @@ All notable changes to this project are documented here. The format follows
   reloading the page.
 - A Blender add-on that imports `.awd` files: **File › Import › Away3D
   (.awd)** and drag and drop, with scale, texture, animation, marker and
-  exclusion options. `awd2gltf addon install` puts it into Blender (4.2 or
-  newer) and `awd2gltf addon zip` writes it as a file.
-- `awd2gltf open` converts models and opens them in a Blender window, without
+  exclusion options. `awaykit addon install` puts it into Blender (4.2 or
+  newer) and `awaykit addon zip` writes it as a file.
+- `awaykit open` converts models and opens them in a Blender window, without
   writing anything next to them.
 - Web interface: a **Render** tab that draws sprites of the open model with
   Blender: looks, renderer, frames, camera, animation clip, sprite sheet;
@@ -71,15 +71,15 @@ All notable changes to this project are documented here. The format follows
   download when it ends.
 - Web interface: **Open in Blender**, and a button that installs the import
   add-on.
-- `awd2gltf ui --blender` names the Blender the page uses, and `doctor` says
+- `awaykit ui --blender` names the Blender the page uses, and `doctor` says
   whether the add-on is installed.
 - A desktop application for Windows, macOS and Linux: the web interface in a
-  window of its own with awd2gltf and its Python inside. It has the system's
+  window of its own with awaykit and its Python inside. It has the system's
   folder dialog, opens folders and files dropped on it and `.awd` files
   opened with it, and reopens the last folder.
 - Web interface: **Show in folder** on converted files and rendered sprites
   opens the file manager there.
-- `awd2gltf ui` takes a file and shows it in its folder, and `--embedded`
+- `awaykit ui` takes a file and shows it in its folder, and `--embedded`
   runs the server for a program that shows the page itself.
 - Lights: point and directional lights become `KHR_lights_punctual` lights,
   with Away3D's own values (specular and ambient strength, radius, fall-off,
@@ -99,7 +99,7 @@ All notable changes to this project are documented here. The format follows
 - A light, camera, sky box, method or UV animation block that cannot be read
   is counted and skipped instead of failing the file.
 - ATF: ETC1, ETC2 and PVRTC textures, cube maps and any mip level.
-  `awd2gltf textures` has `--mip N` and `--cross`, a cube map converts to six
+  `awaykit textures` has `--mip N` and `--cross`, a cube map converts to six
   PNG files, and a file whose largest levels are empty decodes from the
   first level that holds data. `info` lists the block kinds a file carries.
 - AWD1 text files: the texture image an object names, objects drawn from
@@ -113,11 +113,21 @@ All notable changes to this project are documented here. The format follows
   drawn behind it, lights and cameras are marked in the view and listed in
   the outliner, **View** looks through a camera of the file, UV animations
   play in the timeline and materials are drawn with their blend mode.
-- Blender add-on and `awd2gltf open`: light strengths are translated into
+- Blender add-on and `awaykit open`: light strengths are translated into
   Blender's units, and the file's active camera becomes the scene's camera.
 
 ### Changed
 
+- **The project is called awaykit.** It was `awd2gltf`, a name for one of the
+  things it does: it also reads ATF textures and AWP particle effects, draws
+  effects, renders sprites and comes as a desktop application. The package to
+  install and to import is `awaykit`, the command is `awaykit`, the error
+  every other error derives from is `AwaykitError`, and the folder the web
+  interface writes into is `awaykit-out`. The commands, their options and the
+  rest of the Python API keep their names. Version 1.0.0 stays on PyPI as
+  `awd2gltf`; to move, `pip uninstall awd2gltf` and `pip install awaykit`.
+  The web interface does not treat a folder named `awd2gltf-out` as its own
+  any more, so one left in a workspace is listed like any other folder.
 - The pictures written beside a `.gltf` or `.obj` file are named after that
   file, as its `.bin` and `.mtl` are: `-o red.gltf` writes
   `red_base_color.png`. They were named after the model inside the AWD file,
@@ -190,7 +200,7 @@ All notable changes to this project are documented here. The format follows
 - AWD 2.0 files whose streams carry other element types than their data
   (16-bit triangle indices marked as 32-bit, floats marked as something
   else) no longer fail with "triangle indices outside its vertices".
-- `awd2gltf render` on an AWD file stopped with "origin must be one of keep,
+- `awaykit render` on an AWD file stopped with "origin must be one of keep,
   center, base": its `--origin` (the corner the marker coordinates count
   from) was taken for the model origin of `convert`.
 - ATF: about 2% of the pixels of a packed DXT1 texture (LZMA + JPEG-XR, the
@@ -314,5 +324,5 @@ All notable changes to this project are documented here. The format follows
 - A generated demo model in `docs/images/demo/` and a release workflow that
   publishes to PyPI through trusted publishing.
 
-[Unreleased]: https://github.com/Nosvemos/awd2gltf/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/Nosvemos/awd2gltf/releases/tag/v1.0.0
+[Unreleased]: https://github.com/Nosvemos/awaykit/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Nosvemos/awaykit/releases/tag/v1.0.0

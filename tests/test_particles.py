@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from awd2gltf import animated, particles
-from awd2gltf.errors import AwpError, OptionError
-from awd2gltf.particles import awp
+from awaykit import animated, particles
+from awaykit.errors import AwpError, OptionError
+from awaykit.particles import awp
 from tests.builders import effect_document, effect_json, effect_layer, one
 
 
@@ -307,7 +307,7 @@ def test_render_writes_each_frame_as_it_is_drawn(tmp_path):
 
 
 def test_a_render_that_is_stopped_leaves_no_frames(tmp_path):
-    from awd2gltf.blender import Cancelled
+    from awaykit.blender import Cancelled
 
     (tmp_path / "boom.awp").write_text(effect_json())
     out = tmp_path / "out"

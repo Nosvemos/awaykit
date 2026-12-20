@@ -111,7 +111,7 @@ function collectNodes(gltf: GLTF): { nodes: SceneNode[]; objects: Map<string, TH
 function factsOf(object: THREE.Object3D): [string, string][] | undefined {
   const light = object as THREE.PointLight
   if (light.isLight) {
-    const away = (object.userData.awd2gltf_light ?? {}) as { radius?: number; fallOff?: number; castsShadows?: boolean }
+    const away = (object.userData.awaykit_light ?? {}) as { radius?: number; fallOff?: number; castsShadows?: boolean }
     const facts: [string, string][] = [
       ['Light', light.isPointLight ? 'Point' : 'Directional'],
       ['Colour', `#${light.color.getHexString()}`],

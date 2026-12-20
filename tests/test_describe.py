@@ -1,12 +1,12 @@
-"""``awd2gltf info``: describing models, textures, effects and images."""
+"""``awaykit info``: describing models, textures, effects and images."""
 import struct
 import zipfile
 
 import pytest
 from PIL import Image
 
-from awd2gltf.describe import describe, kind_of, version_label
-from awd2gltf.errors import AtfError, Awd2GltfError
+from awaykit.describe import describe, kind_of, version_label
+from awaykit.errors import AtfError, AwaykitError
 from tests.builders import (
     AwdBuilder,
     arm_file,
@@ -99,7 +99,7 @@ def test_describe_atf(tmp_path):
 
 
 def test_describe_unreadable_atf(tmp_path):
-    from awd2gltf.describe import describe_atf
+    from awaykit.describe import describe_atf
     with pytest.raises(AtfError, match="cannot read"):
         describe_atf(tmp_path / "missing.atf")
 
@@ -130,5 +130,5 @@ def test_describe_effect_and_archive(tmp_path):
 def test_describe_rejects_unknown_files(tmp_path):
     path = tmp_path / "notes.txt"
     path.write_bytes(struct.pack("<I", 7))
-    with pytest.raises(Awd2GltfError, match="not an AWD model"):
+    with pytest.raises(AwaykitError, match="not an AWD model"):
         describe(path)

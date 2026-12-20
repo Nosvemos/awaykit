@@ -5,18 +5,18 @@ features are all welcome.
 
 ## Reporting a problem
 
-[Open an issue](https://github.com/Nosvemos/awd2gltf/issues) with:
+[Open an issue](https://github.com/Nosvemos/awaykit/issues) with:
 
 - the command you ran and its full output,
-- `awd2gltf doctor` output,
-- for a file that does not convert: `awd2gltf info --json FILE`, and the file
+- `awaykit doctor` output,
+- for a file that does not convert: `awaykit info --json FILE`, and the file
   itself if you are allowed to share it.
 
 ## Development setup
 
 ```bash
-git clone https://github.com/Nosvemos/awd2gltf
-cd awd2gltf
+git clone https://github.com/Nosvemos/awaykit
+cd awaykit
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
@@ -44,10 +44,10 @@ and only when you change the page:
 cd frontend
 npm ci
 npm run lint
-npm run build       # type-checks, then writes src/awd2gltf/web/
+npm run build       # type-checks, then writes src/awaykit/web/
 ```
 
-The build in `src/awd2gltf/web/` is committed, so commit it together with the
+The build in `src/awaykit/web/` is committed, so commit it together with the
 source change. See [docs/web-ui.md](docs/web-ui.md#working-on-the-page).
 
 The desktop application in `desktop/` is a Tauri shell around that page. It
@@ -66,7 +66,7 @@ see [docs/desktop.md](docs/desktop.md#building-it).
 - **Keep the stages separate**: parsing in `awd/`, the Away3D → glTF mapping in
   `build.py`, writing in `gltf.py`/`obj.py`. See
   [docs/architecture.md](docs/architecture.md).
-- **User-facing errors** raise a subclass of `awd2gltf.errors.Awd2GltfError`
+- **User-facing errors** raise a subclass of `awaykit.errors.AwaykitError`
   with a message that names the file and says what is wrong.
 - **Format discoveries** (new block types, exporter quirks) belong in
   [docs/formats.md](docs/formats.md).
@@ -78,7 +78,7 @@ rule does not fit. Please keep unrelated reformatting out of feature changes.
 
 ## Releases
 
-1. Set `__version__` in `src/awd2gltf/__init__.py` and move the `Unreleased`
+1. Set `__version__` in `src/awaykit/__init__.py` and move the `Unreleased`
    notes in `CHANGELOG.md` under the new version.
 2. Tag the commit `v<version>` and publish a GitHub release for it.
 3. `.github/workflows/release.yml` builds the package and publishes it to PyPI

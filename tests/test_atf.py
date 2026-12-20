@@ -2,15 +2,15 @@
 import numpy as np
 import pytest
 
-from awd2gltf import atf as atf_api
-from awd2gltf.atf import blocks, decoder
-from awd2gltf.atf.decoder import (
+from awaykit import atf as atf_api
+from awaykit.atf import blocks, decoder
+from awaykit.atf.decoder import (
     _decode_dxt5_raw,
     _lzma_raw,
     decode,
     read_header,
 )
-from awd2gltf.errors import AtfError
+from awaykit.errors import AtfError
 from tests import builders as synth
 
 RED565, BLUE565, WHITE565, BLACK565 = 0xF800, 0x001F, 0xFFFF, 0x0000
@@ -215,7 +215,7 @@ def test_decode_format2_missing_blocks():
 def test_atf_to_png_roundtrip(tmp_path):
     from PIL import Image
 
-    from awd2gltf.atf import atf_to_png
+    from awaykit.atf import atf_to_png
     blk = synth.dxt1_block(RED565, BLACK565, [0] * 16)
     src = tmp_path / "t.atf"
     src.write_bytes(synth.atf_raw_file(3, 4, 4, blk))
@@ -245,7 +245,7 @@ def test_full_roundtrip():
 
 
 def test_strip_index_keeps_leading_byte_and_drops_trailing_padding():
-    from awd2gltf.atf.decoder import _strip_index
+    from awaykit.atf.decoder import _strip_index
     assert _strip_index(b"\x55\x01\x02\x03\x00\x00", 4) == b"\x55\x01\x02\x03"
     assert _strip_index(b"\x55\x01", 4) == b"\x55\x01"
 

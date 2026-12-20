@@ -1,12 +1,12 @@
-"""Edge-case tests for the .awp parser and value samplers (awd2gltf/particles/awp.py)."""
+"""Edge-case tests for the .awp parser and value samplers (awaykit/particles/awp.py)."""
 import json
 import math
 import random
 
 import pytest
 
-from awd2gltf.errors import AwpError
-from awd2gltf.particles import awp
+from awaykit.errors import AwpError
+from awaykit.particles import awp
 from tests.builders import effect_document, effect_json, effect_layer, one
 
 
@@ -76,7 +76,7 @@ def test_color_transform_nested_and_offsets():
 
 def test_renderer_segmented_color_flags_and_clamp():
     """The renderer samples a segmented colour curve once per particle."""
-    from awd2gltf.particles import simulate as fxr
+    from awaykit.particles import simulate as fxr
     node = {"usesMultiplier": False, "usesOffset": True,
             "startColor": {"data": {"mr": 0.1, "or": 255}},
             "endColor": {"data": {"mr": 0.9, "or": 0}}}

@@ -1,6 +1,6 @@
 // What a converted scene holds beyond meshes: lights, cameras, a sky box and
 // textures that an animation moves. three.js loads the first two itself; the
-// rest is written by awd2gltf in ways the loader does not read on its own.
+// rest is written by awaykit in ways the loader does not read on its own.
 import * as THREE from 'three'
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 
@@ -41,13 +41,13 @@ const MAPS = [
 const POINTER = /^\/materials\/(\d+)\/.*\/KHR_texture_transform\/(offset|rotation|scale)$/
 
 export function extrasOf(gltf: GLTF): SceneExtras {
-  return gltf.userData.awd2gltf as SceneExtras
+  return gltf.userData.awaykit as SceneExtras
 }
 
 /** Read the parts of a loaded scene that three.js leaves alone. Call once, after loading. */
 export async function prepareExtras(gltf: GLTF): Promise<void> {
   const extras: SceneExtras = { sky: null, drivers: [], lights: [] }
-  gltf.userData.awd2gltf = extras
+  gltf.userData.awaykit = extras
   const meshMaterials = new Map<number, Set<THREE.Material>>()
   gltf.scene.traverse((object) => {
     const light = object as THREE.Light
@@ -73,7 +73,7 @@ export async function prepareExtras(gltf: GLTF): Promise<void> {
 
   const json = gltf.parser.json as {
     animations?: AnimationDef[]
-    scenes?: { extras?: { awd2gltf_skybox?: { textures: number[] } } }[]
+    scenes?: { extras?: { awaykit_skybox?: { textures: number[] } } }[]
   }
   for (const [index, def] of (json.animations ?? []).entries()) {
     const moved = new Set<number>()
@@ -93,7 +93,7 @@ export async function prepareExtras(gltf: GLTF): Promise<void> {
       read(def.samplers[parts.scale].output),
     ])
     const object = new THREE.Object3D()
-    object.name = `awd2gltf_uv_${index}`
+    object.name = `awaykit_uv_${index}`
     gltf.scene.add(object)
     const place: number[] = []
     const stretch: number[] = []
@@ -116,7 +116,7 @@ export async function prepareExtras(gltf: GLTF): Promise<void> {
     extras.drivers.push({ object, textures: [...textures] })
   }
 
-  const sky = json.scenes?.[0]?.extras?.awd2gltf_skybox?.textures
+  const sky = json.scenes?.[0]?.extras?.awaykit_skybox?.textures
   if (sky?.length === 6) {
     const faces = (await Promise.all(sky.map((i) => gltf.parser.getDependency('texture', i)))) as THREE.Texture[]
     extras.sky = new THREE.CubeTexture(faces.map((face) => face.image))
@@ -127,7 +127,7 @@ export async function prepareExtras(gltf: GLTF): Promise<void> {
 
 /** Away3D's blend modes that a browser can draw. */
 function blend(material: THREE.Material) {
-  const mode = material.userData.awd2gltf_blend as string | undefined
+  const mode = material.userData.awaykit_blend as string | undefined
   if (mode === 'add') material.blending = THREE.AdditiveBlending
   else if (mode === 'multiply') material.blending = THREE.MultiplyBlending
   else if (mode === 'screen') {

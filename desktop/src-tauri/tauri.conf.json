@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "awd2gltf",
+  "productName": "awaykit",
   "version": "1.0.0",
-  "identifier": "io.github.nosvemos.awd2gltf",
+  "identifier": "io.github.nosvemos.awaykit",
   "build": {
     "frontendDist": "../splash"
   },
@@ -29,7 +29,7 @@
     "longDescription": "Browse a folder of Away3D models, look at them in 3D, convert them to glTF, GLB or OBJ, render sprites with Blender, decode ATF textures and play Away3D particle effects.",
     "copyright": "Copyright (c) Nosvemos",
     "license": "MIT",
-    "homepage": "https://github.com/Nosvemos/awd2gltf",
+    "homepage": "https://github.com/Nosvemos/awaykit",
     "fileAssociations": [
       {
         "ext": ["awd"],

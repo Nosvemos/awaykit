@@ -7,7 +7,7 @@ from urllib.parse import quote
 import pytest
 from PIL import Image
 
-from awd2gltf.server import (
+from awaykit.server import (
     App,
     RequestError,
     _disposition,

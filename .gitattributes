@@ -7,9 +7,9 @@
 *.ps1 text eol=crlf
 
 # The built web UI: made by `npm run build` in frontend/, not edited by hand.
-src/awd2gltf/web/**         linguist-generated
-src/awd2gltf/web/assets/*.js  -diff
-src/awd2gltf/web/assets/*.css -diff
+src/awaykit/web/**         linguist-generated
+src/awaykit/web/assets/*.js  -diff
+src/awaykit/web/assets/*.css -diff
 frontend/package-lock.json  linguist-generated
 *.woff2 binary
 

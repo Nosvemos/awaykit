@@ -1,10 +1,10 @@
 # Command line reference
 
 ```
-awd2gltf [--version] COMMAND [options] ...
+awaykit [--version] COMMAND [options] ...
 ```
 
-`python -m awd2gltf` works the same way when the `awd2gltf` script is not on
+`python -m awaykit` works the same way when the `awaykit` script is not on
 `PATH`.
 
 Conventions shared by all commands:
@@ -22,7 +22,7 @@ Conventions shared by all commands:
 ## `convert`
 
 ```
-awd2gltf convert INPUT [INPUT ...] [-o PATH] [-f {glb,gltf,obj}] [-r]
+awaykit convert INPUT [INPUT ...] [-o PATH] [-f {glb,gltf,obj}] [-r]
 ```
 
 Converts AWD models to:
@@ -104,19 +104,19 @@ converted and the exit status is 2.
 Examples:
 
 ```bash
-awd2gltf convert ship.awd                       # ship.glb next to the input
-awd2gltf convert models/ -r -o out/ -f gltf     # a whole tree
-awd2gltf convert ship.awd -o ship.obj           # OBJ + MTL
-awd2gltf convert ship.awd -t ../textures --texture specular=none
-awd2gltf convert ship.awd --markers engine_,laser_ --exclude "*_lod1"
-awd2gltf convert ship.awd --scale 0.01 --origin base --max-texture-size 1024
-awd2gltf convert ship.awd --texture-format webp   # a much smaller .glb
+awaykit convert ship.awd                       # ship.glb next to the input
+awaykit convert models/ -r -o out/ -f gltf     # a whole tree
+awaykit convert ship.awd -o ship.obj           # OBJ + MTL
+awaykit convert ship.awd -t ../textures --texture specular=none
+awaykit convert ship.awd --markers engine_,laser_ --exclude "*_lod1"
+awaykit convert ship.awd --scale 0.01 --origin base --max-texture-size 1024
+awaykit convert ship.awd --texture-format webp   # a much smaller .glb
 ```
 
 ## `info`
 
 ```
-awd2gltf info INPUT [--json] [-t DIR]
+awaykit info INPUT [--json] [-t DIR]
 ```
 
 Describes one file:
@@ -133,7 +133,7 @@ Describes one file:
 ## `textures`
 
 ```
-awd2gltf textures INPUT [INPUT ...] [-o DIR] [-r] [-f FORMAT] [--quality N] [--mip N] [--cross]
+awaykit textures INPUT [INPUT ...] [-o DIR] [-r] [-f FORMAT] [--quality N] [--mip N] [--cross]
 ```
 
 Decodes ATF textures to pictures: PNG unless another format is asked for.
@@ -161,14 +161,14 @@ with a damaged mip level is not written short of it: the error names the
 level, and `--mip N` still takes out one that is whole.
 
 ```bash
-awd2gltf textures textures/ -o dds/ -f dds        # DXT1/DXT5 with mip levels
-awd2gltf textures hull.atf -f webp --quality 80
+awaykit textures textures/ -o dds/ -f dds        # DXT1/DXT5 with mip levels
+awaykit textures hull.atf -f webp --quality 80
 ```
 
 ## `render`
 
 ```
-awd2gltf render INPUT [INPUT ...] [-o DIR] [-p {studio,unlit,away3d}] [options]
+awaykit render INPUT [INPUT ...] [-o DIR] [-p {studio,unlit,away3d}] [options]
 ```
 
 Renders turntable sprite frames with Blender. Inputs can be AWD models or any
@@ -178,7 +178,7 @@ camera, light and output options; see [rendering.md](rendering.md).
 ## `particles`
 
 ```
-awd2gltf particles INPUT [INPUT ...] [-o DIR] [--frames N] [--resolution PX]
+awaykit particles INPUT [INPUT ...] [-o DIR] [--frames N] [--resolution PX]
                    [--margin M] [--duration SECONDS] [--elevation DEGREES]
                    [--crop] [--padding PX] [--sheet-columns N]
                    [--animated {gif,apng,webp}] [--fps N] [--no-loop]
@@ -237,7 +237,7 @@ sheet or an animated picture is put together in memory and may hold at most
 ## `ui`
 
 ```
-awd2gltf ui [DIR] [-o DIR] [-t DIR] [--host HOST] [--port PORT] [--no-browser]
+awaykit ui [DIR] [-o DIR] [-t DIR] [--host HOST] [--port PORT] [--no-browser]
             [--blender EXE] [--embedded]
 ```
 
@@ -253,14 +253,14 @@ without a folder when `DIR` is left out, prints one line of JSON with its
 address and nothing else, and stops when its standard input closes:
 
 ```
-$ awd2gltf ui --embedded --port 0
-{"awd2gltf": "1.0.0", "url": "http://127.0.0.1:51724/", "port": 51724}
+$ awaykit ui --embedded --port 0
+{"awaykit": "1.0.0", "url": "http://127.0.0.1:51724/", "port": 51724}
 ```
 
 ## `open`
 
 ```
-awd2gltf open INPUT... [-r] [--blender EXE] [convert options]
+awaykit open INPUT... [-r] [--blender EXE] [convert options]
 ```
 
 Converts the models and opens them in one Blender window. Nothing is written
@@ -272,15 +272,15 @@ scene and model options of [`convert`](#convert) apply. See
 ## `addon`
 
 ```
-awd2gltf addon install [--blender EXE]
-awd2gltf addon zip [-o PATH]
+awaykit addon install [--blender EXE]
+awaykit addon zip [-o PATH]
 ```
 
 `install` puts the AWD import add-on into Blender (4.2 or newer) and turns it
 on: **File › Import › Away3D (.awd)**, and `.awd` files dropped into Blender's
 window. `zip` writes the add-on as a file to install by hand, into the current
 folder or to `PATH` (a folder, or a name ending in `.zip`). The add-on calls
-the awd2gltf installation that made it. See [blender.md](blender.md).
+the awaykit installation that made it. See [blender.md](blender.md).
 
 ## `doctor`
 

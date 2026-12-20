@@ -2,10 +2,10 @@
 import numpy as np
 import pytest
 
-from awd2gltf import awd
-from awd2gltf.awd.text import _unpack
-from awd2gltf.build import ConvertOptions, build_model
-from awd2gltf.errors import AwdError
+from awaykit import awd
+from awaykit.awd.text import _unpack
+from awaykit.build import ConvertOptions, build_model
+from awaykit.errors import AwdError
 from tests.builders import QUAD_INDICES, QUAD_POSITIONS, QUAD_UVS, quad_file, text_file
 
 QUAD_FACES = [(1, 0, 2, 1, 0, 2), (2, 0, 3, 2, 0, 3)]

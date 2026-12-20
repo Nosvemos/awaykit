@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from awd2gltf import awd
-from awd2gltf.build import ConvertOptions, build_model
-from awd2gltf.convert import convert, expand_inputs, output_path
-from awd2gltf.errors import Awd2GltfError, OptionError
-from awd2gltf.gltf import read_glb_json
+from awaykit import awd
+from awaykit.build import ConvertOptions, build_model
+from awaykit.convert import convert, expand_inputs, output_path
+from awaykit.errors import AwaykitError, OptionError
+from awaykit.gltf import read_glb_json
 from tests.builders import QUAD_INDICES, QUAD_POSITIONS, QUAD_UVS, AwdBuilder, matrix, quad_file
 
 
@@ -54,7 +54,7 @@ def test_vertex_animation_becomes_morph_targets(quad):
 def test_animation_options(quad):
     assert model_of(quad, animations=False).animations == []
     assert len(model_of(quad, clips=("idle",)).animations) == 1
-    with pytest.raises(Awd2GltfError, match="no animation named walk"):
+    with pytest.raises(AwaykitError, match="no animation named walk"):
         model_of(quad, clips=("walk",))
 
 
@@ -198,7 +198,7 @@ def test_texture_override_and_missing_override(tmp_path):
     Image.new("RGB", (2, 2), (255, 0, 0)).save(other)
     model = model_of(path, texture_overrides={"diffuse": other})
     assert model.materials[0].sources["diffuse"].endswith("paint.png")
-    with pytest.raises(Awd2GltfError, match="texture not found"):
+    with pytest.raises(AwaykitError, match="texture not found"):
         model_of(path, texture_overrides={"diffuse": tmp_path / "nope.png"})
 
 

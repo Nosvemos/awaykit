@@ -1,4 +1,4 @@
-// The JSON API of `awd2gltf ui` (see docs/web-ui.md).
+// The JSON API of `awaykit ui` (see docs/web-ui.md).
 
 export type Kind = 'model' | 'texture' | 'effect'
 export type Format = 'glb' | 'gltf' | 'obj'
@@ -174,7 +174,7 @@ export interface ConvertResult {
   warnings: string[]
 }
 
-/** The options of a sprite render, as `awd2gltf render` names them. */
+/** The options of a sprite render, as `awaykit render` names them. */
 export interface RenderRequestOptions {
   frames: number
   resolution: number

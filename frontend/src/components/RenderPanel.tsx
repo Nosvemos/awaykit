@@ -108,7 +108,7 @@ function Missing({ blender }: { blender: BlenderState }) {
       <SearchX className="size-6 text-muted-foreground" />
       <p className="font-heading text-[0.95rem] font-semibold">Blender was not found</p>
       <p className="text-muted-foreground">
-        Sprites are rendered by Blender, and models open in it. Install Blender 4.2 or newer, or start awd2gltf with{' '}
+        Sprites are rendered by Blender, and models open in it. Install Blender 4.2 or newer, or start awaykit with{' '}
         <code className="rounded-sm bg-field px-1">--blender</code> and the path of its program.
       </p>
       {blender.error && <p className="text-[0.8rem] break-words text-muted-foreground/80">{blender.error.split('\n')[0]}</p>}
@@ -406,7 +406,7 @@ export function RenderBar() {
   const effectFrames = useSettings((s) => s.effect.frames)
   const output = useApp((s) => s.server?.output)
   const drawing = useApp((s) => Boolean(s.batch?.running && s.batch.kind === 'effect'))
-  // A model is rendered by Blender; the frames of an effect are drawn by awd2gltf itself.
+  // A model is rendered by Blender; the frames of an effect are drawn by awaykit itself.
   const effect = kind === 'effect'
   if (!effect && (kind !== 'awd' || !found)) return null
   const frames = effect ? effectFrames : modelFrames

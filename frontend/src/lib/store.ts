@@ -246,6 +246,20 @@ interface SettingsStore extends SettingsData {
   reset: (part?: 'export' | 'view' | 'render' | 'effect') => void
 }
 
+const SETTINGS = 'awaykit.settings'
+const FORMER_SETTINGS = 'awd2gltf.settings'
+
+// What was saved while the project was called awd2gltf moves to the new name, once.
+try {
+  const former = localStorage.getItem(FORMER_SETTINGS)
+  if (former !== null) {
+    if (localStorage.getItem(SETTINGS) === null) localStorage.setItem(SETTINGS, former)
+    localStorage.removeItem(FORMER_SETTINGS)
+  }
+} catch {
+  // No storage to read: nothing to move.
+}
+
 export const useSettings = create<SettingsStore>()(
   persist(
     (set) => ({
@@ -269,7 +283,7 @@ export const useSettings = create<SettingsStore>()(
         ),
     }),
     {
-      name: 'awd2gltf.settings',
+      name: SETTINGS,
       version: 1,
       // Settings saved by an older page lack newer keys: fill them from the defaults.
       merge: (saved, current) => {

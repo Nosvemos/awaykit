@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-import awd2gltf
+import awaykit
 
 DESKTOP = Path(__file__).resolve().parents[1] / "desktop"
 TAURI = DESKTOP / "src-tauri"
@@ -20,7 +20,7 @@ def read(path: Path) -> str:
 
 def test_the_version_is_the_same_everywhere():
     cargo = re.search(r'^version = "([^"]+)"', read(TAURI / "Cargo.toml"), re.MULTILINE).group(1)
-    lock = re.search(r'name = "awd2gltf-desktop"\nversion = "([^"]+)"', read(TAURI / "Cargo.lock")).group(1)
+    lock = re.search(r'name = "awaykit-desktop"\nversion = "([^"]+)"', read(TAURI / "Cargo.lock")).group(1)
     versions = {
         "desktop/package.json": json.loads(read(DESKTOP / "package.json"))["version"],
         "desktop/package-lock.json": json.loads(read(DESKTOP / "package-lock.json"))["version"],
@@ -28,7 +28,7 @@ def test_the_version_is_the_same_everywhere():
         "desktop/src-tauri/Cargo.toml": cargo,
         "desktop/src-tauri/Cargo.lock": lock,
     }
-    assert versions == dict.fromkeys(versions, awd2gltf.__version__)
+    assert versions == dict.fromkeys(versions, awaykit.__version__)
 
 
 def test_every_command_of_the_page_is_declared_and_granted():
@@ -54,7 +54,7 @@ def test_the_page_is_trusted_on_this_machine_only():
 
 
 def test_the_application_is_offered_for_files_the_page_can_show():
-    from awd2gltf.server import LISTED
+    from awaykit.server import LISTED
 
     config = json.loads(read(TAURI / "tauri.conf.json"))
     offered = [ext for kind in config["bundle"]["fileAssociations"] for ext in kind["ext"]]
@@ -67,9 +67,9 @@ def test_the_application_is_offered_for_files_the_page_can_show():
 
 
 def test_the_packed_backend_carries_the_files_read_at_run_time():
-    spec = read(DESKTOP / "backend" / "awd2gltf-backend.spec")
+    spec = read(DESKTOP / "backend" / "awaykit-backend.spec")
     assert 'data("web", "**/*")' in spec
     assert 'data("blender", "*.py", "importer/*")' in spec
     # the installer takes the backend from where build.py leaves it
     bundle = json.loads(read(TAURI / "tauri.bundle.conf.json"))
-    assert bundle["bundle"]["resources"] == {"../backend/dist/awd2gltf-backend/": "backend/"}
+    assert bundle["bundle"]["resources"] == {"../backend/dist/awaykit-backend/": "backend/"}

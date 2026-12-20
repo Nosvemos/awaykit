@@ -1,18 +1,18 @@
 # Desktop application
 
 The desktop application is the [web interface](web-ui.md) in a window of its
-own, with awd2gltf and its Python packed inside. Nothing else has to be
+own, with awaykit and its Python packed inside. Nothing else has to be
 installed: no Python, no browser, no command line. Blender is still needed
 for rendering sprites and for **Open in Blender**, as everywhere else.
 
 ## Installing it
 
-Installers are attached to each [release](https://github.com/Nosvemos/awd2gltf/releases):
+Installers are attached to each [release](https://github.com/Nosvemos/awaykit/releases):
 
 | System  | File                         | Notes                                              |
 |---------|------------------------------|----------------------------------------------------|
-| Windows | `awd2gltf_x.y.z_x64-setup.exe` | Installs for the current user, no administrator rights needed |
-| macOS   | `awd2gltf_x.y.z_aarch64.dmg`   | Apple silicon                                      |
+| Windows | `awaykit_x.y.z_x64-setup.exe` | Installs for the current user, no administrator rights needed |
+| macOS   | `awaykit_x.y.z_aarch64.dmg`   | Apple silicon                                      |
 | Linux   | `.AppImage` or `.deb`        | Needs WebKitGTK 4.1, which the `.deb` asks for     |
 
 The installers are not signed. Windows SmartScreen and macOS Gatekeeper warn
@@ -21,7 +21,7 @@ right-click the application and choose **Open** on macOS.
 
 The Windows build is the one that is tried by hand before a release. The
 macOS and Linux builds come out of the same sources in CI; please [open an
-issue](https://github.com/Nosvemos/awd2gltf/issues) if one misbehaves.
+issue](https://github.com/Nosvemos/awaykit/issues) if one misbehaves.
 
 ## What it adds to the page
 
@@ -31,7 +31,7 @@ issue](https://github.com/Nosvemos/awd2gltf/issues) if one misbehaves.
   folder dialog.
 - A folder or a file dropped on the window is opened. So is a model
   (`.awd`), a texture (`.atf`) or a particle effect (`.awp`) opened with the
-  application: the installer offers awd2gltf for these file types, and a
+  application: the installer offers awaykit for these file types, and a
   second start hands its file to the window that is already open.
 - **Show in folder** on converted files and rendered sprites opens the file
   manager there.
@@ -49,9 +49,9 @@ workspace, the export options, the keyboard and rendering.
 ```
 desktop/
 ├── splash/             the screen shown while the backend starts
-├── backend/            packs awd2gltf with PyInstaller
+├── backend/            packs awaykit with PyInstaller
 │   ├── main.py         what the packed program runs: the command line
-│   ├── awd2gltf-backend.spec
+│   ├── awaykit-backend.spec
 │   ├── build.py        runs PyInstaller and tries the result
 │   └── icon.py         draws the application icon
 └── src-tauri/          the window: a Tauri 2 application in Rust
@@ -61,7 +61,7 @@ desktop/
     └── tauri.conf.json
 ```
 
-The application starts the packed program as `awd2gltf-backend ui --embedded`
+The application starts the packed program as `awaykit-backend ui --embedded`
 (see [`ui`](cli.md#ui)), reads the address it prints and shows that page. The
 backend listens on `127.0.0.1` only, on port 47810 when that is free (the
 page keeps its settings under its address). When the window closes, the
@@ -77,13 +77,13 @@ The packed program is the whole command line, so the Blender add-on that the
 application installs calls it for conversions, and a terminal can too:
 
 ```
-"C:\Users\you\AppData\Local\awd2gltf\backend\awd2gltf-backend.exe" convert ship.awd
+"C:\Users\you\AppData\Local\awaykit\backend\awaykit-backend.exe" convert ship.awd
 ```
 
 ## Building it
 
 You need [Rust](https://rustup.rs/) 1.93 or newer, Node 22.12 or newer and a
-Python with awd2gltf's dependencies and PyInstaller. On Linux also the
+Python with awaykit's dependencies and PyInstaller. On Linux also the
 [packages Tauri lists](https://tauri.app/start/prerequisites/#linux)
 (WebKitGTK 4.1 and friends).
 
@@ -99,9 +99,9 @@ backend` packs the backend alone and tries it: it must serve the page, stop
 when told and decode a JPEG XR texture.
 
 While working on the application, `npm run dev` starts it without packing
-anything: a development build runs `python -m awd2gltf` from the checkout.
-Set `AWD2GLTF_BACKEND` to the path of another program to run that instead.
-The page is the committed build in `src/awd2gltf/web/`; rebuild it in
+anything: a development build runs `python -m awaykit` from the checkout.
+Set `AWAYKIT_BACKEND` to the path of another program to run that instead.
+The page is the committed build in `src/awaykit/web/`; rebuild it in
 `frontend/` to see a change.
 
 The version is written in `desktop/package.json`,

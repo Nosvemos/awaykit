@@ -4,15 +4,15 @@ Everything the command line does is available from Python. The modules below
 are the supported API; names that start with an underscore are internal.
 
 ```python
-import awd2gltf
-print(awd2gltf.__version__)
+import awaykit
+print(awaykit.__version__)
 ```
 
 ## Converting
 
 ```python
-from awd2gltf.build import ConvertOptions
-from awd2gltf.convert import convert
+from awaykit.build import ConvertOptions
+from awaykit.convert import convert
 
 result = convert("ship.awd", "out/ship.glb", options=ConvertOptions(
     texture_dirs=["textures"],          # extra folders searched for textures
@@ -33,7 +33,7 @@ result = convert("ship.awd", "out/ship.glb", options=ConvertOptions(
 ))
 result.files       # every file written, the main output first
 result.warnings    # e.g. textures that were not found
-result.summary()   # the JSON report `awd2gltf convert --json` prints
+result.summary()   # the JSON report `awaykit convert --json` prints
 ```
 
 An option that cannot be used (a scale of 0, an unknown origin) raises
@@ -46,10 +46,10 @@ GLB. `output` may be a folder.
 The steps can also be run one at a time:
 
 ```python
-from awd2gltf import awd
-from awd2gltf.build import build_model
-from awd2gltf.gltf import write_glb, write_gltf
-from awd2gltf.obj import write_obj
+from awaykit import awd
+from awaykit.build import build_model
+from awaykit.gltf import write_glb, write_gltf
+from awaykit.obj import write_obj
 
 scene = awd.read("ship.awd")                 # parse
 model = build_model(scene, "ship.awd")      # convert to glTF space, find textures
@@ -59,7 +59,7 @@ write_glb(model, "ship.glb")                 # write
 ## Reading AWD files
 
 ```python
-from awd2gltf import awd
+from awaykit import awd
 
 scene = awd.read("ship.awd")          # or awd.parse(raw_bytes)
 scene.version, scene.compression       # (2, 1), "zlib"
@@ -96,7 +96,7 @@ does the conversion to glTF's right-handed space; see
 ## Textures
 
 ```python
-from awd2gltf import atf, textures
+from awaykit import atf, textures
 
 image = atf.to_image(open("ship_diffuse.atf", "rb").read())   # PIL RGBA image
 atf.atf_to_png("ship_diffuse.atf", "ship_diffuse.png")
@@ -120,7 +120,7 @@ textures.find_textures("ship", [Path("models"), Path("textures")])
 ## Rendering
 
 ```python
-from awd2gltf.render import RenderOptions, render
+from awaykit.render import RenderOptions, render
 
 options = RenderOptions.preset("away3d", frames=32, resolution=256, sheet_columns=8)
 result = render("ship.awd", "sprites/", options, progress=print)
@@ -133,13 +133,13 @@ unless `loop=False`, and over the colour `matte="#000000"` when one is
 given; `result.animated` is its path. The same four options work in
 `particles.render` below.
 
-`render` needs Blender (see `awd2gltf doctor`); pass `blender_exe=` to choose
+`render` needs Blender (see `awaykit doctor`); pass `blender_exe=` to choose
 one. A `threading.Event` passed as `cancel=` stops a running render.
 
 ## Particle effects
 
 ```python
-from awd2gltf import particles
+from awaykit import particles
 
 particles.list_effects("effects.zip")       # effect names in an archive
 result = particles.render("explosion.awp", "frames/", frames=30, resolution=256,
@@ -179,10 +179,10 @@ for picture in drawing:
 drawing.warnings, drawing.missing
 ```
 
-Any list of pictures becomes an animated one with `awd2gltf.animated`:
+Any list of pictures becomes an animated one with `awaykit.animated`:
 
 ```python
-from awd2gltf import animated
+from awaykit import animated
 
 animated.write(result.frames, "explosion.webp", fps=24, loop=False)
 animated.write(result.frames, "explosion.gif", matte="#101820")
@@ -194,15 +194,15 @@ from `fmt=`.
 ## Describing files
 
 ```python
-from awd2gltf.describe import describe
+from awaykit.describe import describe
 
-describe("ship.awd")      # the dict that `awd2gltf info --json` prints
+describe("ship.awd")      # the dict that `awaykit info --json` prints
 ```
 
 ## Errors
 
 Every error caused by input or options derives from
-`awd2gltf.errors.Awd2GltfError`:
+`awaykit.errors.AwaykitError`:
 
 | Exception      | Raised when                                        |
 |----------------|----------------------------------------------------|

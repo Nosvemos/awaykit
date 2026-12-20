@@ -7,13 +7,13 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from awd2gltf import atf, pictures
-from awd2gltf.atf import dds
-from awd2gltf.build import ConvertOptions
-from awd2gltf.cli import main
-from awd2gltf.convert import convert
-from awd2gltf.errors import AtfError, OptionError
-from awd2gltf.gltf import read_glb_json
+from awaykit import atf, pictures
+from awaykit.atf import dds
+from awaykit.build import ConvertOptions
+from awaykit.cli import main
+from awaykit.convert import convert
+from awaykit.errors import AtfError, OptionError
+from awaykit.gltf import read_glb_json
 from tests import builders as synth
 from tests.builders import QUAD_INDICES, QUAD_POSITIONS, QUAD_UVS, AwdBuilder
 

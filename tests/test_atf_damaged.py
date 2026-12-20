@@ -10,9 +10,9 @@ import imagecodecs
 import numpy as np
 import pytest
 
-from awd2gltf import atf
-from awd2gltf.atf import dds, decoder
-from awd2gltf.errors import AtfError
+from awaykit import atf
+from awaykit.atf import dds, decoder
+from awaykit.errors import AtfError
 from tests import builders as synth
 
 RED, BLUE, BLACK = 0xF800, 0x001F, 0x0000

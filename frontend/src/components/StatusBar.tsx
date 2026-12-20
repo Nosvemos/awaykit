@@ -63,7 +63,7 @@ export function StatusBar() {
         )}
         <span className="flex items-center gap-1.5" role="status">
           <span className={cn('size-1.5 rounded-full', offline ? 'bg-destructive' : 'bg-ok')} />
-          {offline ? 'The server is not answering' : `awd2gltf ${server?.version ?? ''}`}
+          {offline ? 'The server is not answering' : `awaykit ${server?.version ?? ''}`}
         </span>
       </span>
     </footer>

@@ -7,7 +7,7 @@
 /fx/
 /out/
 /blender_scripts/
-awd2gltf-out/
+awaykit-out/
 *.awd
 *.atf
 *.awp
@@ -42,7 +42,7 @@ venv/
 htmlcov/
 
 # --- Web UI sources (frontend/) ---------------------------------------------------
-# The built page in src/awd2gltf/web/ is committed, so the Python package needs
+# The built page in src/awaykit/web/ is committed, so the Python package needs
 # no Node to install or run.
 node_modules/
 frontend/dist/

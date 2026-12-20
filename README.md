@@ -1,14 +1,15 @@
-# awd2gltf
+# awaykit
 
-[![CI](https://github.com/Nosvemos/awd2gltf/actions/workflows/ci.yml/badge.svg)](https://github.com/Nosvemos/awd2gltf/actions/workflows/ci.yml)
+[![CI](https://github.com/Nosvemos/awaykit/actions/workflows/ci.yml/badge.svg)](https://github.com/Nosvemos/awaykit/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**Convert Away3D AWD meshes and Adobe ATF textures to glTF, no Blender needed.**
+**Convert Away3D AWD models, Adobe ATF textures and AWP particle effects to
+glTF, pictures and sprite sheets, no Blender needed.**
 
 ```bash
-pip install awd2gltf
-awd2gltf convert model.awd          # -> model.glb, textures included
+pip install awaykit
+awaykit convert model.awd          # -> model.glb, textures included
 ```
 
 ![A demo model shown three ways: the original AWD with Away3D-style shading, the converted glTF in a PBR renderer, and an eight-frame sprite sheet](docs/images/hero.png)
@@ -19,7 +20,7 @@ its files are in [`docs/images/demo/`](docs/images/demo/) if you want to try the
 Away3D was the most widely used 3D engine for Flash and AIR (Stage3D). Its
 AWD2 model format, ATF textures and AWP particle effects are still found in
 many old games, web apps and asset archives, but almost nothing reads them
-today. `awd2gltf` does, so Flash-era 3D content can be preserved, studied and
+today. `awaykit` does, so Flash-era 3D content can be preserved, studied and
 opened in Blender, three.js, Godot, Unity, Unreal or any other modern tool. It
 comes with a command line tool, a Python API and a local web interface.
 
@@ -48,64 +49,67 @@ comes with a command line tool, a Python API and a local web interface.
 ## Installation
 
 The [desktop application](docs/desktop.md) has an installer for Windows,
-macOS and Linux on the [releases page](https://github.com/Nosvemos/awd2gltf/releases)
+macOS and Linux on the [releases page](https://github.com/Nosvemos/awaykit/releases)
 and needs nothing else.
 
 The command line and the Python package need Python 3.10 or newer.
 
 ```bash
-pip install awd2gltf
+pip install awaykit
 ```
+
+Version 1.0.0 was published as `awd2gltf`; that package is not updated any
+more.
 
 or, from a clone:
 
 ```bash
-git clone https://github.com/Nosvemos/awd2gltf
-cd awd2gltf
+git clone https://github.com/Nosvemos/awaykit
+cd awaykit
 pip install .
 ```
 
 [Blender](https://www.blender.org/download/) 4.2 or newer (tested with 5.3) is needed for the
 `render` command only. It is found automatically on `PATH`, in the usual
 install folders and in Steam; otherwise pass `--blender PATH` or set the
-`BLENDER` environment variable. Run `awd2gltf doctor` to check your setup.
+`BLENDER` environment variable. Run `awaykit doctor` to check your setup.
 
 ## Quick start
 
 ```bash
 # one model to GLB (written next to the input as ship.glb)
-awd2gltf convert ship.awd
+awaykit convert ship.awd
 
 # a whole folder to glTF with separate textures, into out/
-awd2gltf convert models/ -r -f gltf -o out/
+awaykit convert models/ -r -f gltf -o out/
 
 # what is inside a file?
-awd2gltf info ship.awd
+awaykit info ship.awd
 
 # decode ATF textures to PNG
-awd2gltf textures textures/ -o png/
+awaykit textures textures/ -o png/
 
 # or to DDS, keeping the DXT blocks and mip levels as they are
-awd2gltf textures textures/ -o dds/ --format dds
+awaykit textures textures/ -o dds/ --format dds
 
 # a much smaller model, with WebP textures
-awd2gltf convert ship.awd --texture-format webp
+awaykit convert ship.awd --texture-format webp
 
 # 36 turntable frames and a sprite sheet (needs Blender)
-awd2gltf render ship.awd --frames 36 --sheet-columns 6
+awaykit render ship.awd --frames 36 --sheet-columns 6
 
 # let Blender import .awd files itself, or open one in Blender right away
-awd2gltf addon install
-awd2gltf open ship.awd
+awaykit addon install
+awaykit open ship.awd
 
 # a particle effect to PNG frames
-awd2gltf particles explosion.awp --frames 30 --crop
+awaykit particles explosion.awp --frames 30 --crop
 
 # the same effect as an animated WebP that plays by itself
-awd2gltf particles explosion.awp --animated webp
+awaykit particles explosion.awp --animated webp
 
 # browse, preview and convert a folder in the browser
-awd2gltf ui path/to/assets
+awaykit ui path/to/assets
 ```
 
 ![The web interface: a file list, a 3D view of a model, its objects and the export options](docs/images/web-ui.jpg)
@@ -132,7 +136,7 @@ See [docs/cli.md](docs/cli.md) for every option.
 
 ### Textures
 
-AWD files rarely embed their textures. For a model `ship.awd`, `awd2gltf`
+AWD files rarely embed their textures. For a model `ship.awd`, `awaykit`
 looks next to the model (and in every folder given with `-t/--textures-dir`)
 for files like:
 
@@ -155,7 +159,7 @@ Override or drop a channel with `--texture normal=other.png` or
 ### Rendering sprites
 
 ```bash
-awd2gltf render ship.awd -p away3d --frames 32 --resolution 256 \
+awaykit render ship.awd -p away3d --frames 32 --resolution 256 \
     --animation idle --markers engine_ --sheet-columns 8
 ```
 
@@ -171,9 +175,9 @@ changed on top of a preset. See [docs/rendering.md](docs/rendering.md).
 ## Python API
 
 ```python
-from awd2gltf import awd
-from awd2gltf.build import ConvertOptions
-from awd2gltf.convert import convert
+from awaykit import awd
+from awaykit.build import ConvertOptions
+from awaykit.convert import convert
 
 scene = awd.read("ship.awd")
 print(scene.vertex_count, [clip.name for clip in scene.clips])
@@ -226,8 +230,8 @@ Away3D's lights have no unit, and a few things have no counterpart in glTF;
 [formats.md](docs/formats.md) says what each of them becomes.
 
 Found a file that does not convert? Please [open an
-issue](https://github.com/Nosvemos/awd2gltf/issues) and, if you can, attach the
-file or the output of `awd2gltf info --json`.
+issue](https://github.com/Nosvemos/awaykit/issues) and, if you can, attach the
+file or the output of `awaykit info --json`.
 
 ## Contributing
 
@@ -242,5 +246,5 @@ pytest
 
 ## License
 
-[MIT](LICENSE). `awd2gltf` is not affiliated with the Away3D project or Adobe.
+[MIT](LICENSE). `awaykit` is not affiliated with the Away3D project or Adobe.
 Only convert assets you have the right to use.
