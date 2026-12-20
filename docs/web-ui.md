@@ -19,6 +19,14 @@ the edges between panels to resize them; <kbd>[</kbd> and <kbd>]</kbd> hide the
 side panels. In a window narrower than 760 pixels the panels are shown one at a
 time, with a switch at the top.
 
+**Open a folder.** The page starts on the folder the command was given.
+**File › Open a folder** (<kbd>Ctrl</kbd> <kbd>O</kbd>), the folder path in
+the status bar and the button on the start screen open another one: browse
+from your home folder, the drives or a folder opened lately, or paste a path.
+The path of a file opens its folder and shows the file. Converted files then
+go to `awd2gltf-out/` inside the new folder, unless the command named an
+output folder with `-o`.
+
 **Files** (left). The `.awd` models and the textures (`.atf`, `.png`, `.jpg`)
 under the folder, on two tabs and grouped by subfolder. Search matches every
 word against the path; <kbd>/</kbd> jumps to the search box and the arrow keys
@@ -32,8 +40,9 @@ zoom, right-drag to pan. The bar above it holds
   **Normals**;
 - **View**: look from the front, back, left, right, top or bottom, frame the
   model, switch between perspective and orthographic, start a turntable;
-- overlays: floor grid, axis lines, axis gizmo, statistics, bounding box, back
-  faces;
+- overlays: floor grid, axis lines, axis gizmo, statistics, bounding box,
+  skeleton (a dot on every joint, and a line to the joint it hangs from) and
+  back faces;
 - light strength and angle, field of view and the backdrop;
 - a button that saves the view as a PNG.
 
@@ -45,8 +54,11 @@ RGB, or red, green, blue and alpha on their own), 3 × 3 tiling to check seams
 and a choice of backdrop.
 
 **Outliner and properties** (right). The outliner is the tree of objects in the
-model. Click an object to select it (a box marks it in the view) and click its
-eye to hide it. Below it are three tabs:
+model: meshes, groups, markers and the joints of a skeleton, each with its own
+icon. Click an object to select it (a box marks it in the view; a joint or a
+marker gets a small set of axes) and click its eye to hide it. Branches fold
+with the arrow before their name; a skeleton starts folded. Below it are three
+tabs:
 
 - **Export**: the format and the options in the table below, the **Convert**
   button and, after a conversion, the files that were written with a download
@@ -72,12 +84,19 @@ what is written.
 | Scale                     | 1×       | Multiplies the size of the model. AWD has no unit; glTF means metres. |
 | Origin                    | Keep     | Keep the file's origin, or move the model so the origin is at its centre or at the middle of its base. |
 | Recompute normals         | off      | Replace the file's normals with smooth ones computed from the triangles. |
+| Markers                   | none     | Objects whose name starts with one of these are written as empty nodes: a place on the model (a gun mount, an engine), not a shape. Names are separated by commas. |
+| Leave out                 | none     | Objects whose name matches one of these patterns are not written, nor are their children. `*` stands for any text. |
 | Leave out hidden objects  | on       | Objects hidden in the outliner are not exported.          |
 | Find textures by file name | on      | Look for `<name>_<channel>.<ext>` files next to the model and in the `-t` folders. |
 | Double-sided              | off      | Mark every material as double-sided. glTF only.           |
 | Unlit                     | off      | Write shadeless materials (`KHR_materials_unlit`). glTF only. |
 | Texture size              | Original | Shrink textures whose longer side is above the limit.     |
+| Textures                  | found    | The image of each channel (diffuse, normal, specular, emissive, ambient, alpha, metallic, roughness). Choose another file from the folder, or no texture at all, for the open model. |
 | Animations                | all      | Leave all animations out, or untick single clips.         |
+
+The view is rebuilt as you change these, so it shows what will be written.
+Texture choices belong to the open model and are forgotten when you open
+another file.
 
 ATF textures convert to PNG at full size, with transparency kept.
 
@@ -93,6 +112,7 @@ model gets a folder of its own: `awd2gltf-out/models/ship/ship.gltf`.
 | Keys                                         | Action                              |
 |----------------------------------------------|-------------------------------------|
 | <kbd>Ctrl</kbd> <kbd>K</kbd>                 | Search files and commands           |
+| <kbd>Ctrl</kbd> <kbd>O</kbd>                 | Open a folder                       |
 | <kbd>/</kbd>                                 | Search the file list                |
 | <kbd>↑</kbd> <kbd>↓</kbd>                    | Previous or next file               |
 | <kbd>Ctrl</kbd> <kbd>Enter</kbd>             | Convert the open file               |
@@ -101,7 +121,7 @@ model gets a folder of its own: `awd2gltf-out/models/ship/ship.gltf`.
 | <kbd>1</kbd> <kbd>3</kbd> <kbd>7</kbd>       | Front, right, top view (with <kbd>Shift</kbd>: back, left, bottom) |
 | <kbd>5</kbd>                                 | Perspective or orthographic         |
 | <kbd>Z</kbd>                                 | Next shading mode                   |
-| <kbd>G</kbd>, <kbd>T</kbd>                   | Floor grid, turntable               |
+| <kbd>G</kbd>, <kbd>B</kbd>, <kbd>T</kbd>     | Floor grid, skeleton, turntable     |
 | <kbd>H</kbd>, <kbd>Alt</kbd> <kbd>H</kbd>    | Hide the selected object, show every object |
 | <kbd>Space</kbd>, <kbd>Home</kbd>            | Play or pause, back to the start    |
 | <kbd>[</kbd>, <kbd>]</kbd>                   | File list, outliner and properties  |
@@ -127,6 +147,10 @@ The server is meant for your own machine:
 - It listens on `127.0.0.1` only, unless you pass another `--host`.
 - It serves files from the shown folder and the output folder only; paths that
   leave them are refused.
+- While it listens on this machine only, the page may list the folders of the
+  machine and show another one, as any program you run can. With a `--host`
+  that other machines can reach, the server keeps to the folder it was started
+  on and refuses to browse or open another.
 - Requests must carry a local `Host` header, which blocks DNS rebinding.
 - Requests that write files (`POST`) must be same-origin JSON, which a
   foreign web page cannot send without a CORS preflight that the server does
@@ -140,7 +164,9 @@ The page talks to a small JSON API, which scripts can use too:
 
 | Method and path                    | Purpose                                                |
 |------------------------------------|--------------------------------------------------------|
-| `GET /api/state`                   | Version, the two folders and the output formats        |
+| `GET /api/state`                   | Version, the two folders, the output formats, the texture channels and whether another folder can be opened |
+| `GET /api/browse?path=`            | The folders inside a folder of this machine (the shown folder when `path` is empty), with its parent and a few starting places |
+| `POST /api/open`                   | Show another folder: `{"path": "/absolute/folder"}`. The path of a file opens its folder and returns the file in `select` |
 | `GET /api/files?kind=&q=&limit=`   | Listed files (`kind`: `model`, `texture` or empty for both) and counts |
 | `GET /api/info?path=`              | The `awd2gltf info --json` report of a file            |
 | `GET /api/preview?path=[&options]` | A GLB of a model, for previews                         |
@@ -168,11 +194,16 @@ textures. Models also accept:
 | `double_sided`      | boolean         | `false`  | Double-sided materials                     |
 | `unlit`             | boolean         | `false`  | `KHR_materials_unlit` materials            |
 | `max_texture_size`  | whole number    | `0`      | Longest texture side in pixels, 0 for no limit |
+| `markers`           | list of names   | none     | Name prefixes of the objects written as empty marker nodes |
+| `exclude`           | list of patterns | none    | Objects to leave out by name, `*` for any text |
+| `texture_overrides` | object          | none     | A file for a channel, as `{"diffuse": "textures/hull.png"}`; `null` leaves the channel empty |
 
 `GET /api/preview` takes `textures`, `scale`, `origin`, `recompute_normals`,
 `double_sided`, `unlit` and `max_texture_size` as query parameters, with `1`
-and `0` for the booleans. A value that cannot be used answers with status 400
-and `{"error": "..."}`.
+and `0` for the booleans. `marker` and `exclude` may be repeated, and
+`tex.<channel>=<file>` chooses a texture (an empty value leaves the channel
+empty). A value that cannot be used answers with status 400 and
+`{"error": "..."}`.
 
 The answer to a conversion lists the written files, their folder, a summary
 and any warnings:

@@ -19,6 +19,17 @@ All notable changes to this project are documented here. The format follows
   tori are built as triangles.
 - `info` names the kind of every animation clip and the block types that
   were skipped.
+- Web interface: open another folder from the page (**File › Open a
+  folder**, <kbd>Ctrl</kbd> <kbd>O</kbd>), with a folder browser and the
+  folders opened lately. A server that other machines can reach keeps to the
+  folder it was started on.
+- Web interface: choose the texture file of each channel for the open model,
+  or leave a channel empty, and see the result in the view at once.
+- Web interface: the `markers` and `exclude` options of `convert`.
+- Web interface: a skeleton overlay (<kbd>B</kbd>), joints and markers in the
+  outliner with their own icons, and branches that fold.
+- Web interface: a link to another file (`#models/ship.awd`) opens it without
+  reloading the page.
 
 ### Fixed
 

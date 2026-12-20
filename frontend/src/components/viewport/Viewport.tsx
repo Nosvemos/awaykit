@@ -60,7 +60,8 @@ function disposeScene(scene: THREE.Object3D) {
 function useModel(path: string): { gltf: GLTF | null; busy: boolean } {
   const [loaded, setLoaded] = useState<{ path: string; url: string; gltf: GLTF } | null>(null)
   // The preview is built with the export options, so the view shows the result.
-  const wanted = useSettings((s) => JSON.stringify(previewOptions(s.export)))
+  const textures = useApp((s) => s.textures)
+  const wanted = useSettings((s) => JSON.stringify(previewOptions(s.export, textures)))
   const [options, setOptions] = useState(wanted)
   useEffect(() => {
     // Wait for a dragged number to settle before asking for a new build.
@@ -170,6 +171,7 @@ function ViewportBar() {
             <ViewToggle label="Axis gizmo" checked={view.gizmo} onChange={(gizmo) => setView({ gizmo })} />
             <ViewToggle label="Statistics" checked={view.stats} onChange={(stats) => setView({ stats })} />
             <ViewToggle label="Bounding box" checked={view.bounds} onChange={(bounds) => setView({ bounds })} />
+            <ViewToggle label="Skeleton" checked={view.bones} onChange={(bones) => setView({ bones })} />
             <ViewToggle label="Back faces" checked={view.backfaces} onChange={(backfaces) => setView({ backfaces })} />
           </PopoverContent>
         </Popover>

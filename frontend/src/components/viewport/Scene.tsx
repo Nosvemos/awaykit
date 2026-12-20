@@ -1,7 +1,7 @@
 import { useLightBackdrop } from '@/lib/theme'
 import { GizmoHelper, GizmoViewport, Grid, Line, OrbitControls } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -72,7 +72,7 @@ function collectNodes(gltf: GLTF): { nodes: SceneNode[]; objects: Map<string, TH
       nodes.push({
         id,
         name: (object.userData.name as string | undefined) ?? object.name,
-        kind: meshes.length ? 'mesh' : 'group',
+        kind: meshes.length ? 'mesh' : (object as THREE.Bone).isBone ? 'bone' : object.userData.marker ? 'marker' : 'group',
         depth,
         parent,
         vertices,
@@ -107,6 +107,7 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
   const shading = useSettings((s) => s.view.shading)
   const backfaces = useSettings((s) => s.view.backfaces)
   const showBounds = useSettings((s) => s.view.bounds)
+  const showBones = useSettings((s) => s.view.bones)
   const hidden = useApp((s) => s.hidden)
   const selectedNode = useApp((s) => s.selectedNode)
   const clip = useApp((s) => s.clip)
@@ -128,6 +129,51 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
   }, [gltf])
   const selection = useMemo(() => new THREE.BoxHelper(new THREE.Object3D(), MARK), [])
   const boundsHelper = useMemo(() => new THREE.Box3Helper(box, new THREE.Color('#8fa0b5')), [box])
+  // Helpers are sized to the model: a twentieth of its diagonal reads at any scale.
+  const unit = box.isEmpty() ? 1 : box.getSize(new THREE.Vector3()).length() / 20
+  const skeleton = useMemo(() => {
+    const helper = new JointsHelper(gltf.scene)
+    return helper.count ? helper : null
+  }, [gltf])
+  // A bone or a marker has no shape of its own: a small set of axes stands for it.
+  const pin = useMemo(() => {
+    const helper = new THREE.AxesHelper(unit * 1.6)
+    helper.matrixAutoUpdate = false
+    helper.renderOrder = 10
+    const material = helper.material as THREE.LineBasicMaterial
+    material.depthTest = false
+    material.transparent = true
+    return helper
+  }, [unit])
+  const pinned = useRef<THREE.Object3D | null>(null)
+  /** Bring the helpers that sit on moving objects up to date with the pose. */
+  const follow = useCallback(() => {
+    if (pinned.current) placePin(pin, pinned.current)
+    skeleton?.refresh()
+  }, [pin, skeleton])
+  const markers = useMemo(() => {
+    const group = new THREE.Group()
+    gltf.scene.updateMatrixWorld(true)
+    gltf.scene.traverse((o) => {
+      if (!o.userData.marker) return
+      const helper = new THREE.AxesHelper(unit)
+      helper.matrixAutoUpdate = false
+      helper.matrix.copy(o.matrixWorld)
+      // The model's own scale must not shrink or stretch the helper.
+      helper.matrix.decompose(helper.position, helper.quaternion, helper.scale)
+      helper.matrix.compose(helper.position, helper.quaternion, new THREE.Vector3(1, 1, 1))
+      group.add(helper)
+    })
+    return group.children.length ? group : null
+  }, [gltf, unit])
+  useEffect(
+    () => () => {
+      skeleton?.dispose()
+      pin.dispose()
+      markers?.children.forEach((helper) => (helper as THREE.AxesHelper).dispose())
+    },
+    [skeleton, pin, markers],
+  )
   const active = useRef<THREE.AnimationAction[]>([])
 
   // Tell the panels what is in the scene.
@@ -169,10 +215,14 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
 
   useEffect(() => {
     const object = selectedNode ? objects.get(selectedNode) : undefined
-    selection.visible = Boolean(object)
-    if (object) selection.setFromObject(object)
+    const shapeless = Boolean(object) && new THREE.Box3().setFromObject(object!).isEmpty()
+    selection.visible = Boolean(object) && !shapeless
+    if (object && !shapeless) selection.setFromObject(object)
+    pinned.current = shapeless ? object! : null
+    pin.visible = shapeless
+    if (shapeless) placePin(pin, object!)
     invalidate()
-  }, [selectedNode, objects, selection, invalidate])
+  }, [selectedNode, objects, selection, pin, invalidate])
 
   // The chosen clip: every glTF animation with that name plays together.
   useEffect(() => {
@@ -181,9 +231,10 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
       .filter((a) => a.name === clip)
       .map((a) => mixer.clipAction(a).reset().play())
     mixer.update(0)
+    follow()
     useApp.getState().patch({ time: 0 })
     invalidate()
-  }, [clip, gltf, mixer, invalidate])
+  }, [clip, gltf, mixer, follow, invalidate])
 
   useEffect(() => {
     for (const action of active.current) {
@@ -204,12 +255,13 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
         action.time = time
       }
       mixer.update(0)
+      follow()
       useApp.getState().patch({ time })
       invalidate()
     }
     seekers.add(seek)
     return () => void seekers.delete(seek)
-  }, [mixer, invalidate])
+  }, [mixer, follow, invalidate])
 
   useFrame((_, delta) => {
     if (!playing || !active.current.length) return
@@ -221,6 +273,7 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
     mixer.update(delta * state.speed)
     state.patch({ time: active.current[0].time })
     if (selection.visible) selection.update()
+    follow()
   })
 
   return (
@@ -236,10 +289,103 @@ function Model({ gltf, box }: { gltf: GLTF; box: THREE.Box3 }) {
       />
       <group name="helpers">
         <primitive object={selection} />
+        <primitive object={pin} />
         {showBounds && !box.isEmpty() && <primitive object={boundsHelper} />}
+        {showBones && skeleton && <primitive object={skeleton} />}
+        {markers && <primitive object={markers} />}
       </group>
     </>
   )
+}
+
+/**
+ * The joints of a rigged model: a dot on each, and a line from a joint to the
+ * joint it hangs from. Files often keep every joint at the top level, so the
+ * dots are what always shows.
+ */
+class JointsHelper extends THREE.Group {
+  private bones: THREE.Object3D[] = []
+  private links: number[] = []
+  private dots: THREE.BufferAttribute
+  private lines: THREE.BufferAttribute
+
+  constructor(root: THREE.Object3D) {
+    super()
+    root.traverse((o) => void ((o as THREE.Bone).isBone && this.bones.push(o)))
+    this.bones.forEach((bone, i) => {
+      const parent = bone.parent ? this.bones.indexOf(bone.parent) : -1
+      if (parent >= 0) this.links.push(parent, i)
+    })
+    this.dots = new THREE.BufferAttribute(new Float32Array(this.bones.length * 3), 3)
+    this.lines = new THREE.BufferAttribute(new Float32Array(this.links.length * 3), 3)
+    const overlay = { depthTest: false, depthWrite: false, transparent: true }
+    const segments = new THREE.LineSegments(
+      new THREE.BufferGeometry().setAttribute('position', this.lines),
+      new THREE.LineBasicMaterial({ color: '#ffd76a', ...overlay }),
+    )
+    const points = new THREE.Points(
+      new THREE.BufferGeometry().setAttribute('position', this.dots),
+      new THREE.PointsMaterial({ map: dotTexture(), size: 9, sizeAttenuation: false, alphaTest: 0.1, ...overlay }),
+    )
+    for (const part of [segments, points]) {
+      part.frustumCulled = false
+      part.renderOrder = 9
+      part.raycast = () => {}
+      this.add(part)
+    }
+    this.refresh()
+  }
+
+  get count() {
+    return this.bones.length
+  }
+
+  refresh() {
+    const at = new THREE.Vector3()
+    this.bones.forEach((bone, i) => {
+      bone.updateWorldMatrix(true, false)
+      at.setFromMatrixPosition(bone.matrixWorld).toArray(this.dots.array, i * 3)
+    })
+    this.links.forEach((bone, i) => {
+      this.lines.array.set(this.dots.array.subarray(bone * 3, bone * 3 + 3), i * 3)
+    })
+    this.dots.needsUpdate = true
+    this.lines.needsUpdate = true
+  }
+
+  dispose() {
+    for (const part of this.children as (THREE.Points | THREE.LineSegments)[]) {
+      part.geometry.dispose()
+      const material = part.material as THREE.PointsMaterial
+      material.map?.dispose()
+      material.dispose()
+    }
+  }
+}
+
+/** A round dot with a dark rim, so a joint reads on light and dark surfaces. */
+function dotTexture(): THREE.Texture {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 32
+  const pen = canvas.getContext('2d')!
+  pen.beginPath()
+  pen.arc(16, 16, 11, 0, Math.PI * 2)
+  pen.fillStyle = '#ffb02e'
+  pen.fill()
+  pen.lineWidth = 4
+  pen.strokeStyle = '#1b1d22'
+  pen.stroke()
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  return texture
+}
+
+/** Put the axes that stand for a shapeless object where the object is now. */
+function placePin(pin: THREE.AxesHelper, object: THREE.Object3D) {
+  object.updateWorldMatrix(true, false)
+  object.matrixWorld.decompose(pin.position, pin.quaternion, pin.scale)
+  pin.matrix.compose(pin.position, pin.quaternion, pin.scale.set(1, 1, 1))
+  pin.matrixWorld.copy(pin.matrix)
 }
 
 const seekers = new Set<(time: number) => void>()

@@ -1,4 +1,4 @@
-import { Check, CircleAlert, Copy, Download, FolderOutput, Image, LoaderCircle, RotateCcw, TriangleAlert } from 'lucide-react'
+import { Check, CircleAlert, Copy, Download, Ellipsis, FolderOutput, Image, LoaderCircle, Plus, RotateCcw, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { api, type ModelInfo, type TextureInfo } from '@/lib/api'
@@ -9,6 +9,13 @@ import { Fact, NumberField, Section, SwitchRow, Tip } from '@/components/kit'
 import { ExportOptionsForm, FormatPicker } from '@/components/ExportOptions'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 
 type Tab = 'export' | 'object' | 'file'
 const AXES = ['X', 'Y', 'Z'] as const
@@ -151,6 +158,109 @@ function ConvertBar() {
   )
 }
 
+/**
+ * The image each texture channel gets. The converter finds them by file name;
+ * a channel can be given another file, or none, for this model.
+ */
+function TextureChoices({ info }: { info: ModelInfo }) {
+  const channels = useApp((s) => s.server?.channels ?? [])
+  const chosen = useApp((s) => s.textures)
+  const setTexture = useApp((s) => s.setTexture)
+  const pickTexture = useApp((s) => s.pickTexture)
+  const findTextures = useSettings((s) => s.export.findTextures)
+  const found = new Map(findTextures ? info.textures.map((t) => [t.channel, t.path]) : [])
+  const shown = channels.filter((channel) => found.has(channel) || channel in chosen)
+  const free = channels.filter((channel) => !shown.includes(channel))
+  const changes = Object.keys(chosen).length
+  return (
+    <Section
+      title="Textures"
+      defaultOpen={shown.length > 0}
+      aside={
+        changes > 0 && (
+          <Tip label="Go back to the textures found by file name" side="left">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Reset the texture choices"
+              className="animate-rise text-mark"
+              onClick={() => Object.keys(chosen).forEach((channel) => setTexture(channel, undefined))}
+            >
+              <RotateCcw />
+            </Button>
+          </Tip>
+        )
+      }
+    >
+      {shown.length === 0 && (
+        <p className="text-muted-foreground">
+          {findTextures ? 'No texture file is named after this model.' : 'Textures are not looked up by file name.'} The textures
+          the file itself links to are still used.
+        </p>
+      )}
+      <ul className="flex flex-col gap-1">
+        {shown.map((channel) => {
+          const own = channel in chosen
+          const path = own ? chosen[channel] : found.get(channel)
+          return (
+            <li key={channel} className="flex items-center gap-2">
+              {path ? (
+                <span className="checker size-8 shrink-0 overflow-hidden rounded-sm ring-1 ring-seam">
+                  <img src={api.imageUrl(path)} alt="" loading="lazy" className="size-full object-cover" />
+                </span>
+              ) : (
+                <span className="grid size-8 shrink-0 place-items-center rounded-sm bg-field text-muted-foreground ring-1 ring-seam">
+                  <Image className="size-3.5" />
+                </span>
+              )}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate capitalize">{channel}</span>
+                <span className={cn('block truncate text-[0.8rem]', own ? 'text-mark' : 'text-muted-foreground')} title={path ?? undefined}>
+                  {path ? baseName(path) : 'no texture'}
+                  {own ? '' : ', found by name'}
+                </span>
+              </span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon-xs" aria-label={`Change the ${channel} texture`}>
+                    <Ellipsis />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  <DropdownMenuItem onSelect={() => pickTexture(channel)}>Choose a file…</DropdownMenuItem>
+                  <DropdownMenuItem disabled={own && path === null} onSelect={() => setTexture(channel, null)}>
+                    No texture
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem disabled={!own} onSelect={() => setTexture(channel, undefined)}>
+                    {found.has(channel) ? 'The one found by name' : 'Leave it to the file'}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </li>
+          )
+        })}
+      </ul>
+      {free.length > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="xs" className="self-start">
+              <Plus /> Set a texture
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-44">
+            {free.map((channel) => (
+              <DropdownMenuItem key={channel} className="capitalize" onSelect={() => pickTexture(channel)}>
+                {channel}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </Section>
+  )
+}
+
 function ExportTab({ info }: { info: ModelInfo | TextureInfo | null }) {
   const options = useSettings((s) => s.export)
   const reset = useSettings((s) => s.reset)
@@ -187,6 +297,7 @@ function ExportTab({ info }: { info: ModelInfo | TextureInfo | null }) {
         <FormatPicker />
       </Section>
       <ExportOptionsForm hiddenCount={hiddenCount} />
+      <TextureChoices info={info} />
       <Animations info={info} />
     </>
   )
@@ -237,7 +348,7 @@ function ObjectTab() {
       <Section title="Object">
         <dl className="flex flex-col gap-1">
           <Fact label="Name">{node.name || 'unnamed'}</Fact>
-          <Fact label="Kind">{node.kind === 'mesh' ? 'Mesh' : 'Group'}</Fact>
+          <Fact label="Kind">{{ mesh: 'Mesh', group: 'Group', bone: 'Joint of a skeleton', marker: 'Marker' }[node.kind]}</Fact>
           {node.kind === 'mesh' && (
             <>
               <Fact label="Vertices">{count(node.vertices)}</Fact>

@@ -106,6 +106,38 @@ export function SwitchRow({
   )
 }
 
+/** A line of text with its label inside the field, like the number fields. */
+export function TextField({
+  label,
+  hint,
+  value,
+  onChange,
+  placeholder,
+}: {
+  label: string
+  hint?: string
+  value: string
+  onChange: (value: string) => void
+  placeholder?: string
+}) {
+  return (
+    <label
+      title={hint}
+      className="flex h-6 w-full items-center gap-2 rounded-[5px] border border-input/70 bg-field px-2 text-[0.86rem] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30 hover:border-input"
+    >
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <input
+        value={value}
+        spellCheck={false}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => e.key === 'Escape' && e.currentTarget.blur()}
+        className="min-w-0 flex-1 bg-transparent text-right outline-none placeholder:text-muted-foreground/55"
+      />
+    </label>
+  )
+}
+
 /** A read-only fact: name on the left, value on the right. */
 export function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (

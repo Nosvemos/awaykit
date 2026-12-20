@@ -13,12 +13,17 @@ export function StatusBar() {
   const open = useApp((s) => s.open)
   return (
     <footer className="flex h-6 shrink-0 items-center gap-4 border-t border-seam bg-bar px-2.5 text-[0.82rem] text-muted-foreground">
-      <span className="flex min-w-0 items-center gap-1.5" title={server?.root}>
+      <button
+        disabled={!server?.switchable}
+        title={server?.switchable ? `${server.root}: open another folder` : server?.root}
+        onClick={() => open('folder')}
+        className="flex min-w-0 items-center gap-1.5 rounded-sm outline-none enabled:hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+      >
         <Folder className="size-3 shrink-0" />
         <span className="truncate" dir="rtl">
           <bdi>{server?.root ?? '…'}</bdi>
         </span>
-      </span>
+      </button>
       {listing && (
         <span className="hidden shrink-0 sm:inline">
           {count(listing.counts.model)} models, {count(listing.counts.texture)} textures

@@ -105,6 +105,7 @@ function ViewportPage() {
         <SwitchRow label="Axis gizmo" checked={view.gizmo} onChange={(gizmo) => setView({ gizmo })} />
         <SwitchRow label="Statistics" checked={view.stats} onChange={(stats) => setView({ stats })} />
         <SwitchRow label="Bounding box" checked={view.bounds} onChange={(bounds) => setView({ bounds })} />
+        <SwitchRow label="Skeleton" hint="Draw the joints of a rigged model over it" checked={view.bones} onChange={(bones) => setView({ bones })} />
       </Section>
       <Section title="Light and backdrop">
         <NumberField label="Light" value={view.light} min={0} max={3} step={0.05} digits={2} onChange={(light) => setView({ light })} />

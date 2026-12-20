@@ -6,6 +6,7 @@ export const SHORTCUTS: { group: string; items: { keys: string[]; label: string 
     group: 'General',
     items: [
       { keys: ['Ctrl', 'K'], label: 'Search files and commands' },
+      { keys: ['Ctrl', 'O'], label: 'Open a folder' },
       { keys: ['/'], label: 'Search the file list' },
       { keys: ['↑', '↓'], label: 'Previous or next file' },
       { keys: ['Ctrl', 'Enter'], label: 'Convert the open file' },
@@ -23,6 +24,7 @@ export const SHORTCUTS: { group: string; items: { keys: string[]; label: string 
       { keys: ['5'], label: 'Perspective or orthographic' },
       { keys: ['Z'], label: 'Next shading mode' },
       { keys: ['G'], label: 'Floor grid' },
+      { keys: ['B'], label: 'Skeleton' },
       { keys: ['T'], label: 'Turntable' },
       { keys: ['H'], label: 'Hide the selected object' },
       { keys: ['Alt', 'H'], label: 'Show every object' },

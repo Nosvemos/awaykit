@@ -1,7 +1,7 @@
 import type { Origin } from '@/lib/api'
 import { FORMATS } from '@/lib/choices'
 import { useSettings } from '@/lib/store'
-import { NumberField, Row, Section, Segmented, SwitchRow } from '@/components/kit'
+import { NumberField, Row, Section, Segmented, SwitchRow, TextField } from '@/components/kit'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
 const ORIGINS: { value: Origin; label: string; title: string }[] = [
@@ -58,6 +58,22 @@ export function ExportOptionsForm({ hiddenCount }: { hiddenCount?: number }) {
           hint="Objects hidden in the outliner are not written to the file"
           checked={options.skipHidden}
           onChange={(skipHidden) => setExport({ skipHidden })}
+        />
+      </Section>
+      <Section title="Objects" defaultOpen={Boolean(options.markers || options.exclude)}>
+        <TextField
+          label="Markers"
+          hint="Objects whose name starts with one of these are written as empty nodes: a place on the model, not a shape. Separate names with commas."
+          value={options.markers}
+          placeholder="gun_, engine_"
+          onChange={(markers) => setExport({ markers })}
+        />
+        <TextField
+          label="Leave out"
+          hint="Objects whose name matches are not written, nor are their children. * stands for any text. Separate patterns with commas."
+          value={options.exclude}
+          placeholder="*_shadow, collision"
+          onChange={(exclude) => setExport({ exclude })}
         />
       </Section>
       <Section title="Materials">

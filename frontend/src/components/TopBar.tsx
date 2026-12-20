@@ -59,12 +59,32 @@ function Menus() {
   const result = useApp((s) => s.result)
   const canConvert = useApp((s) => s.info !== null && s.info.type !== 'image' && !s.converting)
   const hasFiles = useApp((s) => (s.listing?.files.length ?? 0) > 0)
+  const switchable = useApp((s) => s.server?.switchable ?? false)
+  const root = useApp((s) => s.server?.root)
+  const openFolder = useApp((s) => s.openFolder)
+  const recent = useSettings((s) => s.recent).filter((path) => path !== root)
   const trigger = 'h-6 rounded-[5px] px-2 font-normal text-foreground/85 data-[state=open]:bg-accent'
   return (
     <Menubar className="h-auto gap-0 border-0 bg-transparent p-0 shadow-none">
       <MenubarMenu>
         <MenubarTrigger className={trigger}>File</MenubarTrigger>
         <MenubarContent className="min-w-64">
+          <MenubarItem disabled={!switchable} onSelect={actions.openFolder}>
+            Open a folder… <MenubarShortcut>Ctrl O</MenubarShortcut>
+          </MenubarItem>
+          <MenubarSub>
+            <MenubarSubTrigger disabled={!switchable || !recent.length}>Open a recent folder</MenubarSubTrigger>
+            <MenubarSubContent className="max-w-96">
+              {recent.map((path) => (
+                <MenubarItem key={path} title={path} onSelect={() => void openFolder(path)}>
+                  <span className="truncate" dir="rtl">
+                    <bdi>{path}</bdi>
+                  </span>
+                </MenubarItem>
+              ))}
+            </MenubarSubContent>
+          </MenubarSub>
+          <MenubarSeparator />
           <MenubarItem disabled={!canConvert} onSelect={actions.convert}>
             Convert <MenubarShortcut>Ctrl Enter</MenubarShortcut>
           </MenubarItem>
@@ -129,6 +149,9 @@ function Menus() {
               </MenubarCheckboxItem>
               <MenubarCheckboxItem checked={view.bounds} onCheckedChange={() => actions.toggleView('bounds')}>
                 Bounding box
+              </MenubarCheckboxItem>
+              <MenubarCheckboxItem checked={view.bones} onCheckedChange={() => actions.toggleView('bones')}>
+                Skeleton <MenubarShortcut>B</MenubarShortcut>
               </MenubarCheckboxItem>
               <MenubarCheckboxItem checked={view.backfaces} onCheckedChange={() => actions.toggleView('backfaces')}>
                 Back faces
