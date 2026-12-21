@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-21
+
 ### Added
 
 - Web interface: every texture in the file list is shown with a small picture
@@ -345,6 +347,7 @@ All notable changes to this project are documented here. The format follows
 - A generated demo model in `docs/images/demo/` and a release workflow that
   publishes to PyPI through trusted publishing.
 
-[Unreleased]: https://github.com/Nosvemos/awaykit/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Nosvemos/awaykit/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/Nosvemos/awaykit/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Nosvemos/awaykit/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/Nosvemos/awaykit/releases/tag/v1.0.0
