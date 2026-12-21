@@ -9,8 +9,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from setuptools import setup
-
 HERE = Path(__file__).resolve().parent
 PAGES = "https://github.com/Nosvemos/awaykit"
 FILES = "https://raw.githubusercontent.com/Nosvemos/awaykit"
@@ -42,4 +40,7 @@ def long_description(readme: str | None = None, tag: str | None = None) -> str:
 
 
 if __name__ == "__main__":
+    # imported here so that the tests can read this file where setuptools is not installed
+    from setuptools import setup
+
     setup(long_description=long_description(), long_description_content_type="text/markdown")
