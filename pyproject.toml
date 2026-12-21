@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "awaykit"
-dynamic = ["version"]
+# The description is the README with its links made whole: see setup.py.
+dynamic = ["version", "readme"]
 description = "Convert Away3D AWD models, Adobe ATF textures and AWP particle effects to glTF, OBJ, pictures and sprite sheets"
-readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]

@@ -254,7 +254,7 @@ address and nothing else, and stops when its standard input closes:
 
 ```
 $ awaykit ui --embedded --port 0
-{"awaykit": "2.0.0", "url": "http://127.0.0.1:51724/", "port": 51724}
+{"awaykit": "2.1.0", "url": "http://127.0.0.1:51724/", "port": 51724}
 ```
 
 ## `open`
