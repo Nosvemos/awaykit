@@ -24,6 +24,12 @@ All notable changes to this project are documented here. The format follows
 - Web interface: the shading and channel switches above the view are as wide
   as their labels need, not squeezed.
 
+### Fixed
+
+- The description on PyPI shows its pictures, and its links lead to the files
+  of the version in the repository. In 2.0.0 the pictures were missing there
+  and the links to the guides led nowhere.
+
 ## [2.0.0] - 2026-12-20
 
 ### Added
